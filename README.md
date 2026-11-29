@@ -71,8 +71,15 @@ python3 tool/release.py publish --packages packages --root /srv/www/maokai --not
 
 ## 应用更新
 
-本地构建和 GitHub Actions 默认通过 `MAOKAI_UPDATE_REPOSITORY=renjiegod/maokai` 检查公开的 GitHub Releases。Flutter 构建可通过 `--dart-define=MAOKAI_UPDATE_REPOSITORY=owner/repo` 更换仓库。也可通过 `MAOKAI_UPDATE_URL` 或打包参数 `--update-url` 指定静态服务器的 `latest.json`。静态服务器使用 HTTPS，本机回环测试可用 HTTP。现有用户手动安装一次支持应用内更新的版本，后续即可在应用内更新。
+默认先向 [maokai-server](https://github.com/renjiegod/maokai-server) 的 `/v1/updates/latest.json` 查询正式版（国内可访问），服务器不可用时改为检查 `MAOKAI_UPDATE_REPOSITORY=renjiegod/maokai` 的 GitHub Releases。安装包仍从 GitHub 下载。在 GitHub 发布正式版后，需要在 maokai-server 仓库运行 `go run ./cmd/maokai-server release push`，把版本信息推送到服务器。Flutter 构建可通过 `--dart-define=MAOKAI_UPDATE_REPOSITORY=owner/repo` 更换仓库。也可通过 `MAOKAI_UPDATE_URL` 或打包参数 `--update-url` 指定静态服务器的 `latest.json`。静态服务器使用 HTTPS，本机回环测试可用 HTTP。现有用户手动安装一次支持应用内更新的版本，后续即可在应用内更新。
 
 Maokai 会在启动时和运行期间检查正式版，也可在「设置 → 关于 Maokai」手动检查。安装包下载后校验大小和 SHA-256，再打开系统安装程序。Windows 便携版会更新到现有目录并保留便携模式。
+
+## Maokai 账号、同步和遥控
+
+在「设置 → Maokai 账号」用用户名和密码注册或登录。账号由 [maokai-server](https://github.com/renjiegod/maokai-server) 提供，默认地址 `https://123.57.160.164/maokai`，构建时可用 `--dart-define=MAOKAI_SERVER_URL=…` 更换（本机调试可用 `http://127.0.0.1:8791`）。
+
+- **多端同步**：同步 Emby 服务器地址、代理线路和播放设置。新设备登录后，在「连接 Emby」页选择其他设备上的服务器，输入 Emby 密码即可登录；已登录的服务器会自动补上其他设备添加的线路。Emby 密码和访问令牌不上传；代理线路的用户名和密码会随线路同步。
+- **遥控**：同一账号下在线的设备互相可见。手机在「设置 → 遥控其他设备」（或右下角的遥控按钮）中控制电视和电脑的播放、暂停、进度、上一集和下一集；在影片详情页点「投放」，可让电视或电脑直接播放这部影片，目标设备需已登录同一台 Emby。
 
 [开源调研和技术方案](docs/emby-client-technical-proposal.md)

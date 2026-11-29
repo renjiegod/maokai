@@ -125,7 +125,15 @@ class PlaybackController extends ChangeNotifier {
     return current > Duration.zero ? current : negotiated;
   }
 
-  Future<void> begin({required bool resume, String? sourceId}) async {
+  Future<void> begin({
+    required bool resume,
+    String? sourceId,
+    Duration? start,
+  }) async {
+    if (start != null) {
+      await _load(item, start, sourceId: sourceId);
+      return;
+    }
     final generation = _generation;
     final stored = resume && !item.userData.played
         ? await store.resumePoint(account, item.id).catchError((

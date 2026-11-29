@@ -1,9 +1,11 @@
 import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
+import '../cloud/cloud_sync.dart';
 import '../diagnostics.dart';
 import '../emby/emby.dart';
 import 'app_controller.dart';
+import 'cloud_view.dart';
 import 'theme.dart';
 import 'update_view.dart';
 import 'widgets.dart';
@@ -97,6 +99,23 @@ class _ServerFormPageState extends State<ServerFormPage> {
       username: username.isEmpty ? null : username,
       password: username.isEmpty ? null : password,
     );
+  }
+
+  /// Fills the form with a server saved on another device of the Maokai account.
+  void _applySynced(SyncedServer server) {
+    final route = server.routes.first;
+    setState(() {
+      _address.text = route.baseUri;
+      _username.text = server.userName;
+      _password.clear();
+      _useProxy = route.proxyHost != null;
+      _proxyHost.text = route.proxyHost ?? '';
+      _proxyPort.text = route.proxyPort?.toString() ?? '';
+      _proxyUser.text = route.proxyUsername ?? '';
+      _proxyPassword.text = route.proxyPassword ?? '';
+      _failure = null;
+      _notice = '已填入 ${server.name}，请输入 Emby 密码后登录。';
+    });
   }
 
   void _clearNotice(String _) {
@@ -325,6 +344,11 @@ class _ServerFormPageState extends State<ServerFormPage> {
               style: const TextStyle(color: MaokaiColors.muted),
             ),
           ],
+          if (!_routeOnly)
+            CloudServerPicker(
+              television: widget.television,
+              onPick: _applySynced,
+            ),
           const SizedBox(height: 24),
           _field(
             _address,

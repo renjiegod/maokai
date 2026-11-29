@@ -1,0 +1,741 @@
+import 'dart:async';
+import 'dart:convert';
+import 'dart:io';
+
+import 'package:flutter/services.dart';
+import 'package:flutter/widgets.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:flutter_secure_storage/flutter_secure_storage.dart';
+import 'package:shared_preferences/shared_preferences.dart';
+import 'package:uuid/uuid.dart';
+
+import '../diagnostics.dart';
+import '../emby/emby.dart';
+import '../ui/app_controller.dart';
+import '../updates/update_controller.dart';
+import 'cloud_api.dart';
+import 'cloud_sync.dart';
+import 'remote.dart';
+
+final cloudControllerProvider = Provider<CloudController>((ref) {
+  final updates = ref.read(updateControllerProvider);
+  final cloud = CloudController(
+    CloudApi(cloudServerUrl),
+    ref.read(appControllerProvider),
+    appVersion: () async {
+      await updates.loadVersion();
+      return updates.version;
+    },
+  );
+  ref.onDispose(cloud.dispose);
+  unawaited(cloud.start());
+  return cloud;
+});
+
+enum CloudConnection { offline, connecting, online }
+
+/// Maokai account: session, multi-device sync and the remote-control link.
+class CloudController extends ChangeNotifier {
+  CloudController(
+    this.api,
+    this.app, {
+    FlutterSecureStorage? secureStorage,
+    this._preferences,
+    RemotePlayback? playback,
+    this.appVersion,
+  }) : _secrets =
+           secureStorage ??
+           const FlutterSecureStorage(
+             mOptions: MacOsOptions(usesDataProtectionKeychain: false),
+           ),
+       playback = playback ?? RemotePlayback.instance;
+
+  static const _tokenKey = 'maokai_cloud_token';
+  static const _userKey = 'maokai_cloud_user';
+  static const _deviceNameKey = 'maokai_cloud_device_name';
+  static const _settingsAtKey = 'maokai_cloud_settings_at';
+  static const _commandTimeout = Duration(seconds: 12);
+
+  final CloudApi api;
+  final AppController app;
+  final RemotePlayback playback;
+  final Future<String?> Function()? appVersion;
+  final FlutterSecureStorage _secrets;
+  final SharedPreferencesAsync? _preferences;
+  late final _prefs = _preferences ?? SharedPreferencesAsync();
+
+  CloudUser? user;
+  String? deviceId;
+  String deviceName = '';
+  bool starting = true;
+  CloudConnection connection = CloudConnection.offline;
+  DateTime? lastSynced;
+  AppDiagnostic? syncError;
+
+  /// Online devices of the account, including this one.
+  Map<String, CloudDevice> peers = const {};
+
+  /// The `servers` document as last read from or written to the server.
+  Map<String, SyncedServer> syncedServers = const {};
+
+  String? _token;
+  int _serversVersion = 0;
+  int _settingsVersion = 0;
+  Map<String, SyncedServer>? _localServers;
+  SyncedSettings? _localSettings;
+  Future<void> _queue = Future.value();
+  Timer? _localCheck;
+  WebSocket? _socket;
+  StreamSubscription<Object?>? _frames;
+  bool _connecting = false;
+  Timer? _reconnect;
+  Duration _backoff = const Duration(seconds: 1);
+  final _pending = <String, Completer<void>>{};
+  RemoteState? _sentState;
+  DateTime _sentAt = DateTime.fromMillisecondsSinceEpoch(0);
+  Timer? _stateTimer;
+  AppLifecycleListener? _lifecycle;
+  bool _disposed = false;
+
+  bool get signedIn => _token != null && user != null;
+
+  String get kind =>
+      Platform.isAndroid ? (appFlavor == 'tv' ? 'tv' : 'phone') : 'desktop';
+
+  /// Online devices other than this one.
+  List<CloudDevice> get otherDevices => [
+    for (final device in peers.values)
+      if (device.id != deviceId) device,
+  ]..sort((a, b) => a.name.compareTo(b.name));
+
+  /// Servers signed in on another device but not on this one.
+  List<SyncedServer> get pendingServers {
+    final local = {for (final account in app.accounts) account.serverId};
+    return [
+      for (final server in syncedServers.values)
+        if (!server.deleted &&
+            server.routes.isNotEmpty &&
+            !local.contains(server.serverId))
+          server,
+    ]..sort((a, b) => a.name.compareTo(b.name));
+  }
+
+  void _changed() {
+    if (!_disposed) notifyListeners();
+  }
+
+  String _defaultName() {
+    if (Platform.isAndroid) return appFlavor == 'tv' ? '电视' : '手机';
+    var host = '';
+    try {
+      host = Platform.localHostname.replaceFirst(RegExp(r'\.local$'), '');
+    } catch (_) {}
+    if (host.isNotEmpty && host.length <= 64) return host;
+    return Platform.isMacOS ? 'Mac' : '电脑';
+  }
+
+  Future<void> start() async {
+    deviceName = _defaultName();
+    try {
+      _token = await _secrets.read(key: _tokenKey);
+      if (_token != null) {
+        deviceId = await app.store.deviceId();
+        deviceName = await _prefs.getString(_deviceNameKey) ?? deviceName;
+        final stored = await _prefs.getString(_userKey);
+        try {
+          user = CloudUser.fromJson(jsonDecode(stored ?? ''));
+        } on Object {
+          _token = null;
+        }
+      }
+    } on MissingPluginException {
+      // No secure storage on this platform (e.g. tests): no saved session.
+      _token = null;
+    } catch (error, stack) {
+      _token = null;
+      recordFailure(error, stack, operation: '读取 Maokai 账号');
+    } finally {
+      starting = false;
+      _changed();
+    }
+    app.addListener(_scheduleLocalCheck);
+    playback.addListener(_onPlaybackChanged);
+    _lifecycle = AppLifecycleListener(onResume: _onResume);
+    if (signedIn) {
+      _scheduleLocalCheck();
+      unawaited(_connect());
+    }
+  }
+
+  Future<CloudDeviceInfo> _deviceInfo() async {
+    deviceName = await _prefs.getString(_deviceNameKey) ?? deviceName;
+    String version = '';
+    try {
+      version = await appVersion?.call() ?? '';
+    } catch (_) {}
+    return CloudDeviceInfo(
+      id: deviceId ?? await app.store.deviceId(),
+      name: deviceName.isEmpty ? _defaultName() : deviceName,
+      kind: kind,
+      platform: Platform.operatingSystem,
+      appVersion: RegExp(r'^[0-9A-Za-z.+-]{0,32}$').hasMatch(version)
+          ? version
+          : '',
+    );
+  }
+
+  /// Signs in, or creates the account first when [register] is set.
+  Future<void> signIn(
+    String username,
+    String password, {
+    bool register = false,
+  }) async {
+    final info = await _deviceInfo();
+    final session = register
+        ? await api.register(username.trim(), password, info)
+        : await api.login(username.trim(), password, info);
+    await _secrets.write(key: _tokenKey, value: session.token);
+    await _prefs.setString(
+      _userKey,
+      jsonEncode({'id': session.user.id, 'username': session.user.username}),
+    );
+    _token = session.token;
+    user = session.user;
+    deviceId = info.id;
+    _localServers = null;
+    _localSettings = null;
+    syncedServers = const {};
+    _serversVersion = 0;
+    _settingsVersion = 0;
+    syncError = null;
+    _changed();
+    _scheduleLocalCheck(immediately: true);
+    unawaited(_connect());
+  }
+
+  Future<void> signOut() async {
+    final token = _token;
+    if (token != null) {
+      try {
+        await api.logout(token);
+      } on CloudException {
+        // The session is forgotten locally even when the server is unreachable.
+      }
+    }
+    await _forget();
+  }
+
+  Future<void> _forget() async {
+    _token = null;
+    user = null;
+    await _secrets.delete(key: _tokenKey);
+    await _prefs.remove(_userKey);
+    _closeSocket();
+    _reconnect?.cancel();
+    peers = const {};
+    syncedServers = const {};
+    _localServers = null;
+    _localSettings = null;
+    _serversVersion = 0;
+    _settingsVersion = 0;
+    lastSynced = null;
+    syncError = null;
+    connection = CloudConnection.offline;
+    _changed();
+  }
+
+  Future<void> rename(String name) async {
+    final value = name.trim();
+    if (value.isEmpty || value.characters.length > 64) {
+      throw const CloudException('bad_device', '设备名称需要 1 到 64 个字符。');
+    }
+    final token = _token;
+    if (token != null) await api.renameDevice(token, value);
+    deviceName = value;
+    await _prefs.setString(_deviceNameKey, value);
+    _changed();
+  }
+
+  Future<void> changePassword(String current, String next) async {
+    final token = _token;
+    if (token == null) return;
+    await api.changePassword(token, current, next);
+  }
+
+  /// Pulls every document now, then pushes local changes.
+  Future<void> syncNow() => _serial(() async {
+    await _pull();
+    await _pushLocal();
+  });
+
+  // ---- sync ----
+
+  Future<void> _serial(Future<void> Function() task) {
+    final result = _queue.then((_) => task());
+    _queue = result.catchError((Object _) {});
+    return result;
+  }
+
+  void _scheduleLocalCheck({bool immediately = false}) {
+    if (!signedIn || _disposed) return;
+    _localCheck?.cancel();
+    _localCheck = Timer(
+      immediately ? Duration.zero : const Duration(milliseconds: 600),
+      () => unawaited(_runSync(pull: _localServers == null)),
+    );
+  }
+
+  Future<void> _runSync({required bool pull}) => _serial(() async {
+    if (!signedIn || app.loading) return;
+    try {
+      if (pull) await _pull();
+      await _pushLocal();
+      syncError = null;
+    } on CloudException catch (error, stack) {
+      if (error.unauthorized) {
+        await _forget();
+        return;
+      }
+      syncError = recordFailure(error, stack, operation: '同步 Maokai 数据');
+    } catch (error, stack) {
+      syncError = recordFailure(error, stack, operation: '同步 Maokai 数据');
+    }
+    _changed();
+  });
+
+  Future<Map<String, SyncedServer>> _localSnapshot() async {
+    final servers = <String, SyncedServer>{};
+    final active = app.account;
+    final accounts = [
+      ?active,
+      for (final account in app.accounts)
+        if (account.key != active?.key) account,
+    ];
+    for (final account in accounts) {
+      if (servers.containsKey(account.serverId)) continue;
+      List<EmbyRoute> routes;
+      try {
+        routes = await app.store.routes(account);
+      } catch (_) {
+        routes = [account.route];
+      }
+      servers[account.serverId] = SyncedServer(
+        serverId: account.serverId,
+        name: account.serverName,
+        userName: account.userName,
+        routes: [for (final route in routes) SyncedRoute.fromRoute(route)],
+      );
+    }
+    return servers;
+  }
+
+  SyncedSettings _settingsSnapshot() => SyncedSettings(
+    originalOnly: app.playback.originalOnly,
+    autoplay: app.playback.autoplay,
+    bitrate: app.playback.bitrate,
+  );
+
+  Future<void> _pull() async {
+    final token = _token;
+    if (token == null) return;
+    final docs = await api.docs(token);
+    for (final doc in docs) {
+      if (doc.key == serversDocKey) {
+        _serversVersion = doc.version;
+        syncedServers = decodeServers(doc.data);
+        await _applyRoutes();
+      } else if (doc.key == settingsDocKey) {
+        _settingsVersion = doc.version;
+        await _applySettings(SyncedSettings.fromJson(doc.data));
+      }
+    }
+    lastSynced = DateTime.now();
+    _changed();
+  }
+
+  /// Adds routes saved on other devices to servers signed in here.
+  Future<void> _applyRoutes() async {
+    for (final account in app.accounts) {
+      final remote = syncedServers[account.serverId];
+      if (remote == null || remote.deleted) continue;
+      final local = await app.store.routes(account);
+      for (final route in missingRoutes(remote, local)) {
+        try {
+          await app.store.saveRoute(
+            account,
+            EmbyServer(
+              route: route.toRoute(),
+              id: account.serverId,
+              name: account.serverName,
+              version: '',
+            ),
+          );
+        } on EmbyException {
+          // Skip a route this device cannot use; the others still apply.
+        }
+      }
+    }
+  }
+
+  Future<void> _applySettings(SyncedSettings? remote) async {
+    if (remote == null) return;
+    final appliedAt = await _prefs.getInt(_settingsAtKey) ?? 0;
+    if (remote.updatedAt <= appliedAt) return;
+    await _prefs.setInt(_settingsAtKey, remote.updatedAt);
+    _localSettings = remote;
+    if (!remote.sameContent(_settingsSnapshot())) {
+      await app.updatePlayback(
+        PlaybackPreferences(
+          originalOnly: remote.originalOnly,
+          autoplay: remote.autoplay,
+          bitrate: remote.bitrate,
+        ),
+      );
+    }
+  }
+
+  Future<void> _pushLocal() async {
+    final now = DateTime.now().millisecondsSinceEpoch;
+    final current = await _localSnapshot();
+    final previous = _localServers;
+    _localServers = current;
+    final Map<String, SyncedServer> changes;
+    if (previous == null) {
+      // First look after sign-in or start: upload servers the account lacks.
+      changes = {
+        for (final server in current.values)
+          if (!syncedServers.containsKey(server.serverId))
+            server.serverId: server.stamped(now),
+      };
+    } else {
+      changes = localServerChanges(previous, current, now);
+    }
+    if (changes.isNotEmpty) await _putServers(changes);
+
+    final settings = _settingsSnapshot();
+    final before = _localSettings;
+    _localSettings = settings;
+    if (before == null) {
+      // Only seed the account's settings; an existing copy wins at start.
+      if (_settingsVersion == 0) await _putSettings(settings.stamped(now));
+    } else if (!before.sameContent(settings)) {
+      await _putSettings(settings.stamped(now));
+    }
+  }
+
+  Future<void> _putServers(Map<String, SyncedServer> changes) async {
+    final token = _token;
+    if (token == null) return;
+    for (var attempt = 0; attempt < 4; attempt++) {
+      final merged = mergeServers(syncedServers, changes);
+      try {
+        final doc = await api.putDoc(
+          token,
+          serversDocKey,
+          _serversVersion,
+          encodeServers(merged),
+        );
+        _serversVersion = doc.version;
+        syncedServers = merged;
+        lastSynced = DateTime.now();
+        return;
+      } on CloudConflict catch (conflict) {
+        _serversVersion = conflict.current.version;
+        syncedServers = decodeServers(conflict.current.data);
+      }
+    }
+    throw const CloudException('conflict', '同步冲突未能解决，请稍后重试。');
+  }
+
+  Future<void> _putSettings(SyncedSettings settings) async {
+    final token = _token;
+    if (token == null) return;
+    for (var attempt = 0; attempt < 4; attempt++) {
+      try {
+        final doc = await api.putDoc(
+          token,
+          settingsDocKey,
+          _settingsVersion,
+          settings.toJson(),
+        );
+        _settingsVersion = doc.version;
+        await _prefs.setInt(_settingsAtKey, settings.updatedAt);
+        return;
+      } on CloudConflict catch (conflict) {
+        _settingsVersion = conflict.current.version;
+        final remote = SyncedSettings.fromJson(conflict.current.data);
+        if (remote != null && remote.updatedAt > settings.updatedAt) {
+          await _applySettings(remote);
+          return;
+        }
+      }
+    }
+    throw const CloudException('conflict', '同步冲突未能解决，请稍后重试。');
+  }
+
+  // ---- remote-control link ----
+
+  void _onResume() {
+    if (!signedIn) return;
+    if (_socket == null) {
+      _reconnect?.cancel();
+      _backoff = const Duration(seconds: 1);
+      unawaited(_connect());
+    }
+    unawaited(_runSync(pull: true));
+  }
+
+  Future<void> _connect() async {
+    final token = _token;
+    if (token == null || _socket != null || _connecting || _disposed) return;
+    _connecting = true;
+    _reconnect?.cancel();
+    connection = CloudConnection.connecting;
+    _changed();
+    try {
+      final socket = await WebSocket.connect(
+        api.webSocketUri.toString(),
+        headers: {'authorization': 'Bearer $token'},
+      ).timeout(const Duration(seconds: 15));
+      if (_disposed || _token != token) {
+        unawaited(socket.close());
+        return;
+      }
+      socket.pingInterval = const Duration(seconds: 30);
+      _socket = socket;
+      _backoff = const Duration(seconds: 1);
+      connection = CloudConnection.online;
+      _frames = socket.listen(
+        _onFrame,
+        onDone: _onClosed,
+        onError: (Object _) => _onClosed(),
+        cancelOnError: true,
+      );
+      _sentState = null;
+      _sendState();
+    } catch (error) {
+      connection = CloudConnection.offline;
+      if ('$error'.contains('401')) {
+        try {
+          await api.me(token);
+        } on CloudException catch (check) {
+          if (check.unauthorized) {
+            await _forget();
+            return;
+          }
+        }
+      }
+      _scheduleReconnect();
+    } finally {
+      _connecting = false;
+      _changed();
+    }
+  }
+
+  void _scheduleReconnect() {
+    if (_disposed || !signedIn) return;
+    _reconnect?.cancel();
+    _reconnect = Timer(_backoff, () => unawaited(_connect()));
+    final next = _backoff * 2;
+    _backoff = next > const Duration(seconds: 60)
+        ? const Duration(seconds: 60)
+        : next;
+  }
+
+  void _closeSocket() {
+    final socket = _socket;
+    _socket = null;
+    unawaited(_frames?.cancel());
+    _frames = null;
+    if (socket != null) unawaited(socket.close());
+    for (final pending in _pending.values) {
+      if (!pending.isCompleted) {
+        pending.completeError(const RemoteFailure('与 Maokai 服务器的连接已断开。'));
+      }
+    }
+    _pending.clear();
+  }
+
+  void _onClosed() {
+    if (_socket == null) return;
+    _closeSocket();
+    peers = const {};
+    connection = CloudConnection.offline;
+    _changed();
+    _scheduleReconnect();
+  }
+
+  void _send(Map<String, Object?> message) {
+    _socket?.add(jsonEncode(message));
+  }
+
+  void _setPeers(Object? devices) {
+    if (devices is! List) return;
+    peers = {
+      for (final device in devices.map(CloudDevice.fromJson).nonNulls)
+        device.id: device,
+    };
+  }
+
+  void _onFrame(Object? frame) {
+    if (frame is! String) return;
+    final Object? message;
+    try {
+      message = jsonDecode(frame);
+    } on FormatException {
+      return;
+    }
+    if (message is! Map) return;
+    switch (message['type']) {
+      case 'hello':
+        _setPeers(message['devices']);
+        _changed();
+        unawaited(_runSync(pull: true));
+      case 'presence':
+        _setPeers(message['devices']);
+        _changed();
+      case 'state':
+        final from = message['from'];
+        final device = peers[from];
+        final state = RemoteState.fromJson(
+          message['state'],
+          at: DateTime.now(),
+        );
+        if (device != null && state != null) {
+          peers = {...peers, device.id: device.copyWith(state: state)};
+          _changed();
+        }
+      case 'command':
+        unawaited(_execute(message));
+      case 'result':
+        final pending = _pending.remove(message['id']);
+        if (pending != null && !pending.isCompleted) {
+          if (message['ok'] == true) {
+            pending.complete();
+          } else {
+            final text = message['message'];
+            pending.completeError(
+              RemoteFailure(
+                text is String && text.isNotEmpty ? text : '目标设备未能执行指令。',
+              ),
+            );
+          }
+        }
+      case 'error':
+        final pending = _pending.remove(message['id']);
+        final text = message['message'];
+        if (pending != null && !pending.isCompleted) {
+          pending.completeError(
+            RemoteFailure(text is String ? text : '遥控指令发送失败。'),
+          );
+        }
+      case 'sync':
+        final key = message['key'];
+        final version = message['version'];
+        final known = key == serversDocKey
+            ? _serversVersion
+            : key == settingsDocKey
+            ? _settingsVersion
+            : null;
+        if (known != null && version is int && version > known) {
+          unawaited(_runSync(pull: true));
+        }
+    }
+  }
+
+  Future<void> _execute(Map<Object?, Object?> message) async {
+    final id = message['id'];
+    final from = message['from'];
+    final command = message['command'];
+    if (id is! String || from is! String || command is! String) return;
+    final args = message['args'];
+    var ok = true;
+    var text = '';
+    try {
+      await playback.execute(command, {
+        if (args is Map)
+          for (final entry in args.entries) '${entry.key}': entry.value,
+      });
+    } on RemoteFailure catch (failure) {
+      ok = false;
+      text = failure.message;
+    } catch (error, stack) {
+      ok = false;
+      final failure = recordFailure(error, stack, operation: '执行遥控指令');
+      text = failure.message;
+    }
+    _send({'type': 'result', 'id': id, 'to': from, 'ok': ok, 'message': text});
+  }
+
+  /// Sends [command] to another device and waits for it to finish.
+  Future<void> sendCommand(
+    String target,
+    String command, [
+    Map<String, Object?> args = const {},
+  ]) async {
+    if (_socket == null) {
+      throw const RemoteFailure('未连接 Maokai 服务器，请稍后重试。');
+    }
+    final id = const Uuid().v4();
+    final done = Completer<void>();
+    _pending[id] = done;
+    _send({
+      'type': 'command',
+      'id': id,
+      'to': target,
+      'command': command,
+      if (args.isNotEmpty) 'args': args,
+    });
+    try {
+      await done.future.timeout(
+        command == 'playItem' ? _commandTimeout * 2 : _commandTimeout,
+      );
+    } on TimeoutException {
+      throw const RemoteFailure('目标设备没有响应。');
+    } finally {
+      _pending.remove(id);
+    }
+  }
+
+  void _onPlaybackChanged() {
+    if (_socket == null) return;
+    final state = playback.state;
+    final previous = _sentState;
+    final elapsed = DateTime.now().difference(_sentAt);
+    if (previous == null ||
+        (state.differsMaterially(previous) &&
+            elapsed > const Duration(milliseconds: 300)) ||
+        elapsed > const Duration(seconds: 5)) {
+      _sendState();
+    } else {
+      _stateTimer ??= Timer(const Duration(seconds: 1), () {
+        _stateTimer = null;
+        _onPlaybackChanged();
+      });
+    }
+  }
+
+  void _sendState() {
+    _stateTimer?.cancel();
+    _stateTimer = null;
+    if (_socket == null) return;
+    final state = playback.state;
+    _sentState = state;
+    _sentAt = DateTime.now();
+    _send({'type': 'state', 'state': state.toJson()});
+  }
+
+  @override
+  void dispose() {
+    _disposed = true;
+    app.removeListener(_scheduleLocalCheck);
+    playback.removeListener(_onPlaybackChanged);
+    _lifecycle?.dispose();
+    _localCheck?.cancel();
+    _reconnect?.cancel();
+    _stateTimer?.cancel();
+    _closeSocket();
+    api.close();
+    super.dispose();
+  }
+}

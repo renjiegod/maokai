@@ -60,6 +60,54 @@ class _Adapter implements HttpClientAdapter {
 }
 
 void main() {
+  test('maokai-server manifest lists absolute GitHub package URLs', () {
+    Map<String, Object> manifest(String name, String url) => {
+      'schema': 2,
+      'version': '0.10.0',
+      'tag': 'v0.10.0',
+      'notes': '新版本',
+      'assets': [
+        {..._asset(name), 'url': url},
+      ],
+    };
+    const github =
+        'https://github.com/renjiegod/maokai/releases/download/v0.10.0/';
+    final release = _select(manifest(_tv, '$github$_tv'))!;
+    expect(release.url.toString(), '$github$_tv');
+    expect(release.checksum, _checksum);
+    expect(release.notes, '新版本');
+
+    final alias = _select(
+      manifest(
+        'Maokai-Android-TV-arm64-v8a.apk',
+        '${github}Maokai-Android-TV-arm64-v8a.apk',
+      ),
+    )!;
+    expect(alias.name, 'Maokai-Android-TV-arm64-v8a.apk');
+
+    expect(_select(manifest(_tv, '$github$_tv'), version: '0.10.0'), isNull);
+    expect(
+      () => _select(manifest(_tv, 'https://evil.example/$_tv')),
+      throwsA(
+        isA<UpdateFailure>().having(
+          (e) => e.code,
+          'code',
+          'missing_update_asset',
+        ),
+      ),
+    );
+    expect(
+      () => _select(manifest(_tv, 'http://github.com/$_tv')),
+      throwsA(isA<UpdateFailure>()),
+    );
+    expect(
+      _select(manifest(_tv, 'https://updates.example.test/files/$_tv'))!
+          .url
+          .host,
+      'updates.example.test',
+    );
+  });
+
   test(
     'checks stable versions numerically and selects only the build’s asset',
     () {

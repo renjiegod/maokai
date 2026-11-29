@@ -4,6 +4,7 @@ import 'package:material_ui/material_ui.dart';
 import '../emby/emby.dart';
 import '../playback/player_page.dart';
 import 'app_controller.dart';
+import 'cloud_view.dart';
 import 'theme.dart';
 import 'widgets.dart';
 
@@ -15,6 +16,7 @@ Future<void> openPlayer(
   List<EmbyItem> queue = const [],
   bool resume = true,
   String? mediaSourceId,
+  Duration? startPosition,
 }) async {
   final settings = controller.playback;
   await Navigator.of(context).push<void>(
@@ -29,6 +31,7 @@ Future<void> openPlayer(
         bitrate: settings.bitrate,
         resume: resume,
         mediaSourceId: mediaSourceId,
+        startPosition: startPosition,
       ),
     ),
   );
@@ -373,6 +376,8 @@ class _MediaDetailPageState extends State<MediaDetailPage> {
                     icon: const Icon(Icons.restart_alt_rounded),
                     label: const Text('从头播放'),
                   ),
+                if (item.isPlayable && !widget.television)
+                  CastButton(account: _account, item: item),
                 OutlinedButton.icon(
                   onPressed: _updating ? null : () => _setFavorite(item),
                   icon: Icon(

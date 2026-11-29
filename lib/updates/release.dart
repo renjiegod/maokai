@@ -113,6 +113,28 @@ UpdateRelease _offer({
   );
 }
 
+/// Finds the asset for this build, accepting the public Android file names.
+({String name, Map<Object?, Object?>? asset}) _releaseAsset(
+  List<Object?> assets,
+  String assetName,
+) {
+  var name = assetName;
+  var asset = _namedAsset(assets, name);
+  final android = _androidAsset.firstMatch(assetName);
+  if (asset == null && android != null) {
+    final platform = android[2] == 'tv' ? 'Android-TV' : 'Android';
+    name = 'Maokai-$platform-${android[1]}.apk';
+    asset = _namedAsset(assets, name);
+  }
+  return (name: name, asset: asset);
+}
+
+bool _isGitHubAsset(Uri uri) =>
+    uri.scheme == 'https' &&
+    uri.port == 443 &&
+    uri.userInfo.isEmpty &&
+    _githubAssetHosts.contains(uri.host);
+
 UpdateRelease? selectUpdate(
   Object? value, {
   required Uri manifestUri,
@@ -139,6 +161,33 @@ UpdateRelease? selectUpdate(
       notes: value['notes'],
     );
   }
+  // maokai-server: the manifest names each package's absolute URL.
+  if (value case {
+    'schema': 2,
+    'version': final String version,
+    'assets': final List<Object?> assets,
+  }) {
+    if (!_isNewer(version, installedVersion)) return null;
+    final (:name, :asset) = _releaseAsset(assets, assetName);
+    final url = Uri.tryParse('${asset?['url']}');
+    if (asset == null ||
+        url == null ||
+        url.hasFragment ||
+        !(_isGitHubAsset(url) ||
+            (url.scheme == manifestUri.scheme &&
+                url.host == manifestUri.host &&
+                url.port == manifestUri.port))) {
+      throw _missingAsset;
+    }
+    return _offer(
+      version: version,
+      name: name,
+      url: url,
+      size: asset['size'],
+      digest: asset['sha256'],
+      notes: value['notes'],
+    );
+  }
   throw _invalidRelease;
 }
 
@@ -158,15 +207,7 @@ UpdateRelease? _selectGitHubUpdate(
       when tag.startsWith('v')) {
     final version = tag.substring(1);
     if (!_isNewer(version, installedVersion)) return null;
-    var name = assetName;
-    var asset = _namedAsset(assets, name);
-    final android = _androidAsset.firstMatch(assetName);
-    if (asset == null && android != null) {
-      final platform = android[2] == 'tv' ? 'Android-TV' : 'Android';
-      final abi = android[1];
-      name = 'Maokai-$platform-$abi.apk';
-      asset = _namedAsset(assets, name);
-    }
+    final (:name, :asset) = _releaseAsset(assets, assetName);
     if (asset?['state'] != 'uploaded') throw _missingAsset;
     final digest = asset?['digest'];
     return _offer(
@@ -324,12 +365,12 @@ class UpdateClient {
   }) async* {
     final github = _githubRepository(manifestUri) != null;
     for (var redirects = 0; redirects <= 5; redirects++) {
-      final trusted = github
-          ? (download
-                ? uri.scheme == 'https' &&
-                      uri.port == 443 &&
-                      _githubAssetHosts.contains(uri.host)
-                : uri == manifestUri)
+      // Packages may live on GitHub whichever source listed them; every
+      // download is checked against the manifest's size and SHA-256.
+      final trusted = download && _isGitHubAsset(uri)
+          ? true
+          : github
+          ? uri == manifestUri && !download
           : uri.scheme == manifestUri.scheme &&
                 uri.host == manifestUri.host &&
                 uri.port == manifestUri.port;

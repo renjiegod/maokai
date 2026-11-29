@@ -4,9 +4,12 @@ import 'package:material_ui/material_ui.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
+import '../cloud/cloud_controller.dart';
+import '../cloud/remote.dart';
 import '../emby/emby.dart';
 import '../updates/update_controller.dart';
 import 'app_controller.dart';
+import 'cloud_view.dart';
 import 'library_views.dart';
 import 'media_detail.dart';
 import 'server_form.dart';
@@ -31,6 +34,8 @@ class _MaokaiAppState extends ConsumerState<MaokaiApp> {
   @override
   void initState() {
     super.initState();
+    // Signs in to maokai-server and keeps the remote-control link open.
+    ref.read(cloudControllerProvider);
     final updates = ref.read(updateControllerProvider);
     if (!updates.configured) return;
     void check() => unawaited(updates.check(automatic: true));
@@ -152,6 +157,65 @@ class _LibraryShellState extends State<_LibraryShell> {
   AppController get _controller => widget.controller;
   EmbyAccount get _account => widget.account;
   bool get _television => widget.television;
+
+  @override
+  void initState() {
+    super.initState();
+    RemotePlayback.instance.launcher = _playFromRemote;
+  }
+
+  @override
+  void dispose() {
+    if (RemotePlayback.instance.launcher == _playFromRemote) {
+      RemotePlayback.instance.launcher = null;
+    }
+    super.dispose();
+  }
+
+  /// Opens a title that another device of the Maokai account sent here.
+  Future<void> _playFromRemote({
+    required String serverId,
+    required String itemId,
+    Duration? position,
+  }) async {
+    final account = _account.serverId == serverId
+        ? _account
+        : _controller.accounts
+              .where((entry) => entry.serverId == serverId)
+              .firstOrNull;
+    if (account == null) {
+      throw const RemoteFailure('这台设备没有登录该 Emby 服务器。');
+    }
+    final EmbyItem item;
+    try {
+      item = await _controller.api.detail(account, itemId);
+    } on EmbyException catch (error) {
+      throw RemoteFailure('无法读取影片信息：${error.message}');
+    }
+    if (!item.isPlayable) throw const RemoteFailure('这个条目不能直接播放。');
+    var queue = const <EmbyItem>[];
+    final seriesId = item.seriesId;
+    if (seriesId != null) {
+      try {
+        queue = await _controller.api.episodes(account, seriesId);
+      } on EmbyException {
+        // Playback can continue when the next episodes are unavailable.
+      }
+    }
+    if (!mounted) throw const RemoteFailure('这台设备暂时无法播放。');
+    Navigator.of(context).popUntil((route) => route.isFirst);
+    unawaited(
+      openPlayer(
+        context,
+        controller: _controller,
+        account: account,
+        item: item,
+        queue: queue,
+        resume: position == null,
+        startPosition: position,
+      ).then((_) => _refreshActivity()),
+    );
+  }
 
   void _select(int index) {
     if (index == _section) return;
@@ -363,6 +427,9 @@ class _LibraryShellState extends State<_LibraryShell> {
           ],
         ),
       ),
+      floatingActionButton: wide || _television
+          ? null
+          : const RemoteShortcut(floating: true),
       bottomNavigationBar: wide
           ? null
           : NavigationBar(
@@ -450,6 +517,7 @@ class _LibraryShellState extends State<_LibraryShell> {
                   },
                 ),
               ),
+              if (!_television) const RemoteShortcut(),
               const UpdateEntry(noticeOnly: true),
               const Divider(),
               const SizedBox(height: 8),

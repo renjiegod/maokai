@@ -2,6 +2,7 @@ import 'package:material_ui/material_ui.dart';
 
 import '../emby/emby.dart';
 import 'app_controller.dart';
+import 'cloud_view.dart';
 import 'connection_routes.dart';
 import 'server_form.dart';
 import 'theme.dart';
@@ -176,6 +177,11 @@ class _SettingsViewState extends State<SettingsView> {
                 ),
               ),
           ],
+        ),
+        const SizedBox(height: 17),
+        _SettingsGroup(
+          title: 'Maokai 账号',
+          children: [CloudAccountSection(television: widget.television)],
         ),
         const SizedBox(height: 17),
         _SettingsGroup(

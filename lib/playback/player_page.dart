@@ -5,6 +5,7 @@ import 'package:material_ui/material_ui.dart';
 import 'package:flutter/services.dart';
 import 'package:window_manager/window_manager.dart';
 
+import '../cloud/remote.dart';
 import '../emby/emby.dart';
 import '../ui/app_controller.dart';
 import '../ui/connection_routes.dart';
@@ -14,6 +15,7 @@ import 'desktop_player.dart';
 import 'playback_controller.dart';
 import 'playback_plan.dart';
 import 'player_engine.dart';
+import 'playback_remote.dart';
 
 class PlayerPage extends StatefulWidget {
   const PlayerPage({
@@ -27,6 +29,7 @@ class PlayerPage extends StatefulWidget {
     this.originalOnly = false,
     this.bitrate,
     this.mediaSourceId,
+    this.startPosition,
     this.engine,
   });
 
@@ -39,6 +42,10 @@ class PlayerPage extends StatefulWidget {
   final bool originalOnly;
   final int? bitrate;
   final String? mediaSourceId;
+
+  /// Starts here instead of the saved resume point, e.g. when another device
+  /// hands playback over.
+  final Duration? startPosition;
   final PlayerEngine? engine;
 
   @override
@@ -47,6 +54,7 @@ class PlayerPage extends StatefulWidget {
 
 class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
   late final PlaybackController _player;
+  late final PlaybackRemote _remote;
   late final Widget _surface;
   final _shortcutsFocus = FocusNode();
   final _playFocus = FocusNode();
@@ -80,10 +88,16 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
       originalOnly: widget.originalOnly,
       bitrate: widget.bitrate,
     );
+    _remote = PlaybackRemote(_player, close: _closeFromRemote);
+    RemotePlayback.instance.attach(_remote);
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (!mounted) return;
       unawaited(
-        _player.begin(resume: widget.resume, sourceId: widget.mediaSourceId),
+        _player.begin(
+          resume: widget.resume,
+          sourceId: widget.mediaSourceId,
+          start: widget.startPosition,
+        ),
       );
       if (_tv) _playFocus.requestFocus();
       _armHide();
@@ -761,8 +775,18 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
     ),
   );
 
+  Future<void> _closeFromRemote() async {
+    if (!mounted) return;
+    final route = ModalRoute.of(context);
+    if (route == null) return;
+    final navigator = Navigator.of(context);
+    navigator.popUntil((entry) => entry == route);
+    if (mounted) navigator.pop();
+  }
+
   @override
   void dispose() {
+    RemotePlayback.instance.detach(_remote);
     WidgetsBinding.instance.removeObserver(this);
     _hideTimer?.cancel();
     _shortcutsFocus.dispose();

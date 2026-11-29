@@ -6,6 +6,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:path/path.dart' as p;
 import 'package:path_provider/path_provider.dart';
 
+import '../cloud/cloud_api.dart';
 import '../diagnostics.dart';
 import 'release.dart';
 
@@ -15,11 +16,14 @@ final updateControllerProvider = Provider<UpdateController>((ref) {
     defaultValue: 'renjiegod/maokai',
   );
   const updateUrl = String.fromEnvironment('MAOKAI_UPDATE_URL');
-  final updates = UpdateController(
-    updateUrl.isEmpty
-        ? UpdateClient.github(repository)
-        : UpdateClient(updateUrl),
-  );
+  // By default ask maokai-server first (reachable from mainland China) and
+  // fall back to GitHub Releases when it is unavailable.
+  final updates = updateUrl.isEmpty
+      ? UpdateController(
+          UpdateClient('$cloudServerUrl/v1/updates/latest.json'),
+          fallback: repository.isEmpty ? null : UpdateClient.github(repository),
+        )
+      : UpdateController(UpdateClient(updateUrl));
   ref.onDispose(updates.dispose);
   return updates;
 });
@@ -27,10 +31,14 @@ final updateControllerProvider = Provider<UpdateController>((ref) {
 enum UpdateInstallPhase { preparing, downloading, verifying, opening }
 
 class UpdateController extends ChangeNotifier {
-  UpdateController(this._client);
+  UpdateController(this._client, {this._fallback}) : _source = _client;
 
   static const _channel = MethodChannel('maokai/update');
   final UpdateClient _client;
+  final UpdateClient? _fallback;
+
+  /// The client that listed [release]; downloads go through it.
+  UpdateClient _source;
   Future<({String version, String asset})>? _build;
   DateTime? _nextCheck;
   File? _cachedFile;
@@ -92,10 +100,26 @@ class UpdateController extends ChangeNotifier {
     _changed();
     try {
       final build = await _loadBuild();
-      final next = await _client.check(
-        version: build.version,
-        asset: build.asset,
-      );
+      UpdateRelease? next;
+      var source = _client;
+      try {
+        next = await _client.check(version: build.version, asset: build.asset);
+      } catch (error) {
+        final fallback = _fallback;
+        if (fallback == null || error is UpdateFailure && !_retryable(error)) {
+          rethrow;
+        }
+        try {
+          next = await fallback.check(
+            version: build.version,
+            asset: build.asset,
+          );
+          source = fallback;
+        } catch (_) {
+          throw error;
+        }
+      }
+      _source = source;
       if (next?.checksum != release?.checksum ||
           next?.version != release?.version) {
         installMessage = null;
@@ -169,7 +193,7 @@ class UpdateController extends ChangeNotifier {
       try {
         installing = UpdateInstallPhase.verifying;
         _changed();
-        await _client.verify(target, previous);
+        await _source.verify(target, previous);
         return previous;
       } on FileSystemException {
         // The OS may clear the cache before the next attempt.
@@ -192,7 +216,7 @@ class UpdateController extends ChangeNotifier {
     }
     installing = UpdateInstallPhase.downloading;
     _changed();
-    final file = await _client.download(
+    final file = await _source.download(
       target,
       cache,
       onProgress: (bytes) {
@@ -245,10 +269,15 @@ class UpdateController extends ChangeNotifier {
     if (!_disposed) notifyListeners();
   }
 
+  /// Whether another source may answer when the primary one failed.
+  static bool _retryable(UpdateFailure failure) =>
+      failure.code != 'invalid_version' && failure.code != 'unknown_build';
+
   @override
   void dispose() {
     _disposed = true;
     _client.close();
+    _fallback?.close();
     super.dispose();
   }
 }
