@@ -1,0 +1,136 @@
+import 'dart:async';
+
+import 'package:flutter/foundation.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:shared_preferences/shared_preferences.dart';
+
+import '../diagnostics.dart';
+import '../emby/emby.dart';
+
+final appControllerProvider = Provider<AppController>((ref) {
+  final controller = AppController(EmbyApi(), EmbyStore());
+  ref.onDispose(controller.dispose);
+  unawaited(controller.load());
+  return controller;
+});
+
+class PlaybackPreferences {
+  const PlaybackPreferences({
+    this.originalOnly = false,
+    this.autoplay = true,
+    this.bitrate,
+  });
+
+  final bool originalOnly;
+  final bool autoplay;
+  final int? bitrate;
+}
+
+class AppController extends ChangeNotifier {
+  AppController(this.api, this.store);
+
+  final EmbyApi api;
+  final EmbyStore store;
+  late final _prefs = SharedPreferencesAsync();
+
+  List<EmbyAccount> accounts = const [];
+  EmbyAccount? account;
+  PlaybackPreferences playback = const PlaybackPreferences();
+  bool loading = true;
+  AppDiagnostic? startupError;
+  int connectionVersion = 0;
+  bool _disposed = false;
+
+  void _changed() {
+    if (!_disposed) notifyListeners();
+  }
+
+  Future<void> load() async {
+    startupError = null;
+    loading = true;
+    _changed();
+    try {
+      accounts = await store.accounts();
+      account = await store.activeAccount();
+      playback = PlaybackPreferences(
+        originalOnly: await _prefs.getBool('original_only') ?? false,
+        autoplay: await _prefs.getBool('autoplay_next') ?? true,
+        bitrate: await _prefs.getInt('playback_bitrate'),
+      );
+    } catch (error, stack) {
+      startupError = recordFailure(error, stack, operation: '读取本地账号和播放设置');
+    } finally {
+      loading = false;
+      _changed();
+    }
+  }
+
+  Future<void> signIn(
+    EmbyServer server, {
+    required String username,
+    required String password,
+  }) async {
+    final authenticated = await api.login(
+      server,
+      username: username,
+      password: password,
+      deviceId: await store.deviceId(),
+    );
+    await store.saveAccount(authenticated);
+    await _activate(authenticated);
+  }
+
+  Future<void> select(EmbyAccount selected) async {
+    await store.setActive(selected);
+    await _activate(selected);
+  }
+
+  Future<void> _activate(EmbyAccount selected) async {
+    accounts = await store.accounts();
+    account = selected;
+    connectionVersion++;
+    _changed();
+  }
+
+  Future<void> signOut(EmbyAccount selected) async {
+    try {
+      await api.logout(selected);
+    } on EmbyException {
+      // A disconnected or expired account can still be removed on this device.
+    }
+    await store.removeAccount(selected);
+    accounts = await store.accounts();
+    account = await store.activeAccount();
+    if (account == null && accounts.isNotEmpty) {
+      account = accounts.first;
+      await store.setActive(accounts.first);
+    }
+    connectionVersion++;
+    _changed();
+  }
+
+  Future<void> updatePlayback(PlaybackPreferences preferences) async {
+    await _prefs.setBool('original_only', preferences.originalOnly);
+    await _prefs.setBool('autoplay_next', preferences.autoplay);
+    final bitrate = preferences.bitrate;
+    if (bitrate == null) {
+      await _prefs.remove('playback_bitrate');
+    } else {
+      await _prefs.setInt('playback_bitrate', bitrate);
+    }
+    playback = preferences;
+    _changed();
+  }
+
+  @override
+  void dispose() {
+    _disposed = true;
+    api.close();
+    unawaited(
+      store.close().catchError((Object error, StackTrace stack) {
+        recordFailure(error, stack, operation: '关闭本地数据库');
+      }),
+    );
+    super.dispose();
+  }
+}

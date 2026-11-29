@@ -1,0 +1,63 @@
+import 'dart:io';
+import 'dart:ui';
+
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:material_ui/material_ui.dart';
+import 'package:media_kit/media_kit.dart';
+import 'package:window_manager/window_manager.dart';
+
+import 'diagnostics.dart';
+import 'emby/models.dart';
+import 'ui/app.dart';
+import 'ui/widgets.dart';
+
+Future<void> main() async {
+  WidgetsFlutterBinding.ensureInitialized();
+  final frameworkFailures = Expando<AppDiagnostic>();
+  AppDiagnostic frameworkFailure(FlutterErrorDetails details) =>
+      frameworkFailures[details] ??= recordFailure(
+        details.exception,
+        details.stack,
+        operation: 'Flutter 界面运行',
+        message: '应用界面出现异常。',
+      );
+
+  FlutterError.onError = frameworkFailure;
+  ErrorWidget.builder = (details) {
+    final failure = frameworkFailure(details);
+    return ErrorWidget.withDetails(
+      message: '${failure.message}\n诊断编号 · ${failure.id}',
+    );
+  };
+  PlatformDispatcher.instance.onError = (error, stack) {
+    recordFailure(error, stack, operation: '应用异步任务');
+    return true;
+  };
+  await _start();
+}
+
+Future<void> _start() async {
+  try {
+    if (Platform.isMacOS || Platform.isWindows) {
+      MediaKit.ensureInitialized();
+      await windowManager.ensureInitialized();
+      await windowManager.setMinimumSize(const Size(680, 480));
+      await windowManager.setTitle('Maokai');
+    }
+    runApp(const ProviderScope(child: MaokaiApp()));
+  } catch (error, stack) {
+    final failure = recordFailure(
+      error,
+      stack,
+      operation: '初始化应用',
+      message: 'Maokai 启动失败。',
+    );
+    runApp(
+      MaterialApp(
+        home: Scaffold(
+          body: RetryMessage(error: failure, retry: _start),
+        ),
+      ),
+    );
+  }
+}

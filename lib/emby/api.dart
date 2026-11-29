@@ -1,0 +1,935 @@
+import 'dart:convert';
+import 'dart:io';
+import 'dart:typed_data';
+
+import 'package:dio/dio.dart';
+
+import '../diagnostics.dart';
+import 'models.dart';
+import 'transport.dart';
+
+const _catalogFields = 'Overview,SeriesPrimaryImage,ParentId,MediaSources';
+const _publicPath = 'System/Info/Public';
+const _apiPrefix = 'emby';
+const _maxRedirects = 4;
+
+class EmbyApi {
+  EmbyApi({EmbyTransport? transport, DiagnosticLog? diagnostics})
+    : _transport = transport ?? DioEmbyTransport(),
+      _diagnostics = diagnostics ?? DiagnosticLog.shared;
+
+  final EmbyTransport _transport;
+  final DiagnosticLog _diagnostics;
+  final _images = <String, Uint8List>{};
+  int _imageBytes = 0;
+
+  Future<EmbyServer> probe(
+    String url, {
+    EmbyProxy? proxy,
+    CancelToken? cancelToken,
+  }) async {
+    final id = DiagnosticLog.newId();
+    final Uri address;
+    try {
+      proxy?.validate();
+      address = _serverAddress(url);
+    } catch (error, stack) {
+      _throwFailure(
+        error,
+        stack,
+        operation: 'Emby 服务器探测',
+        id: id,
+        context: {'stage': 'validate_address'},
+      );
+    }
+    final candidates = [
+      if (address.pathSegments
+              .lastWhere((segment) => segment.isNotEmpty, orElse: () => '')
+              .toLowerCase() !=
+          _apiPrefix)
+        _endpoint(address, '$_apiPrefix/'),
+      address,
+    ];
+    EmbyException? rejected;
+    for (final (index, base) in candidates.indexed) {
+      try {
+        final route = EmbyRoute(baseUri: base, proxy: proxy);
+        return await _request(
+          route,
+          _endpoint(base, _publicPath),
+          _publicPath,
+          (response, uri) => _readServer(response, uri, proxy),
+          id: id,
+          context: {
+            'candidate': index + 1,
+            'probePath': base == address ? 'supplied_path' : 'emby_subpath',
+          },
+          publicBase: address,
+          cancelToken: cancelToken,
+        );
+      } on EmbyException catch (error) {
+        if (error.kind != EmbyErrorKind.notFound &&
+            error.kind != EmbyErrorKind.invalidResponse) {
+          rethrow;
+        }
+        rejected = error;
+      }
+    }
+    throw rejected ??
+        const EmbyException(EmbyErrorKind.invalidAddress, '找不到 Emby 的服务端接口。');
+  }
+
+  static EmbyServer _readServer(
+    EmbyTransportResponse response,
+    Uri uri,
+    EmbyProxy? proxy,
+  ) {
+    final info = _jsonObject(response);
+    final serverId = embyString(info['Id']);
+    final version = embyString(info['Version']);
+    final jellyfin =
+        embyString(info['ProductName'])?.toLowerCase().contains('jellyfin') ??
+        false;
+    if (serverId == null || version == null || jellyfin) {
+      throw EmbyException(
+        EmbyErrorKind.invalidResponse,
+        '这个地址没有返回有效的 Emby 服务器信息。',
+        details: {
+          if (serverId == null) 'missingId': true,
+          if (version == null) 'missingVersion': true,
+          if (jellyfin) 'serverProduct': 'jellyfin',
+        },
+      );
+    }
+    if (!uri.path.toLowerCase().endsWith('/${_publicPath.toLowerCase()}')) {
+      throw const EmbyException(EmbyErrorKind.invalidAddress, '服务器探测跳转到了其它服务。');
+    }
+    final canonical = uri
+        .replace(
+          path: uri.path.substring(0, uri.path.length - _publicPath.length),
+        )
+        .normalizePath();
+    return EmbyServer(
+      route: EmbyRoute(baseUri: _withoutQuery(canonical), proxy: proxy),
+      id: serverId,
+      name: embyString(info['ServerName']) ?? canonical.host,
+      version: version,
+    );
+  }
+
+  Future<EmbyAccount> login(
+    EmbyServer server, {
+    required String username,
+    required String password,
+    required String deviceId,
+    CancelToken? cancelToken,
+  }) => _request(
+    server.route,
+    _endpoint(server.route.baseUri, 'Users/AuthenticateByName'),
+    'Users/AuthenticateByName',
+    (response, _) => _readLogin(response, server, username, deviceId),
+    method: 'POST',
+    headers: _headers(deviceId: deviceId),
+    data: {'Username': username.trim(), 'Pw': password},
+    cancelToken: cancelToken,
+  );
+
+  static EmbyAccount _readLogin(
+    EmbyTransportResponse response,
+    EmbyServer server,
+    String username,
+    String deviceId,
+  ) {
+    final info = _jsonObject(response);
+    final user = embyObject(info['User']);
+    final userId = embyString(user['Id']);
+    final token = embyString(info['AccessToken']);
+    final serverId = embyString(info['ServerId']) ?? server.id;
+    if (serverId != server.id) {
+      throw const EmbyException(
+        EmbyErrorKind.wrongServer,
+        '登录响应来自另一台 Emby 服务器。',
+      );
+    }
+    if (userId == null || token == null) {
+      throw EmbyException(
+        EmbyErrorKind.invalidResponse,
+        'Emby 登录响应缺少账号或访问令牌。',
+        details: {
+          if (userId == null) 'missingUserId': true,
+          if (token == null) 'missingAccessToken': true,
+        },
+      );
+    }
+    return EmbyAccount(
+      serverId: server.id,
+      userId: userId,
+      serverName: server.name,
+      userName: embyString(user['Name']) ?? username.trim(),
+      token: token,
+      route: server.route,
+      deviceId: deviceId,
+    );
+  }
+
+  Future<void> logout(EmbyAccount account) async {
+    await _call(account, 'Sessions/Logout', _ignore, method: 'POST');
+  }
+
+  Future<List<EmbyItem>> views(
+    EmbyAccount account, {
+    CancelToken? cancelToken,
+  }) => _list(
+    account,
+    '${_user(account)}/Views',
+    'Users/{userId}/Views',
+    cancelToken: cancelToken,
+  );
+
+  Future<List<EmbyItem>> resume(
+    EmbyAccount account, {
+    int limit = 20,
+    CancelToken? cancelToken,
+  }) => _list(
+    account,
+    '${_user(account)}/Items/Resume',
+    'Users/{userId}/Items/Resume',
+    query: {
+      'Limit': limit,
+      'IncludeItemTypes': 'Movie,Episode',
+      'Fields': _catalogFields,
+      'EnableUserData': true,
+    },
+    cancelToken: cancelToken,
+  );
+
+  Future<List<EmbyItem>> latest(
+    EmbyAccount account, {
+    String? parentId,
+    int limit = 20,
+    CancelToken? cancelToken,
+  }) => _list(
+    account,
+    '${_user(account)}/Items/Latest',
+    'Users/{userId}/Items/Latest',
+    query: {
+      'ParentId': parentId,
+      'Limit': limit,
+      'IncludeItemTypes': 'Movie,Episode',
+      'GroupItems': true,
+      'Fields': _catalogFields,
+      'EnableUserData': true,
+    },
+    cancelToken: cancelToken,
+  );
+
+  Future<List<EmbyItem>> items(
+    EmbyAccount account, {
+    String? parentId,
+    String? searchTerm,
+    List<String> includeTypes = const ['Movie', 'Series'],
+    int startIndex = 0,
+    int limit = 40,
+    bool? isFavorite,
+    CancelToken? cancelToken,
+  }) => _list(
+    account,
+    '${_user(account)}/Items',
+    'Users/{userId}/Items',
+    query: {
+      'ParentId': parentId,
+      'SearchTerm': searchTerm,
+      'IncludeItemTypes': includeTypes.isEmpty ? null : includeTypes.join(','),
+      'Recursive': true,
+      'StartIndex': startIndex,
+      'Limit': limit,
+      'SortBy': searchTerm == null ? 'SortName' : null,
+      'SortOrder': searchTerm == null ? 'Ascending' : null,
+      'Filters': isFavorite == true ? 'IsFavorite' : null,
+      'IsFavorite': isFavorite == false ? false : null,
+      'Fields': _catalogFields,
+      'EnableUserData': true,
+    },
+    cancelToken: cancelToken,
+  );
+
+  Future<EmbyItem> detail(
+    EmbyAccount account,
+    String itemId, {
+    CancelToken? cancelToken,
+  }) => _call(
+    account,
+    '${_user(account)}/Items/${_id(itemId)}',
+    (response) {
+      final item = EmbyItem.fromJson(_jsonObject(response));
+      if (item.id.isEmpty) {
+        throw const EmbyException(EmbyErrorKind.invalidResponse, 'Emby 未返回条目。');
+      }
+      return item;
+    },
+    endpoint: 'Users/{userId}/Items/{itemId}',
+    cancelToken: cancelToken,
+  );
+
+  Future<List<EmbyItem>> seasons(
+    EmbyAccount account,
+    String seriesId, {
+    CancelToken? cancelToken,
+  }) => _list(
+    account,
+    'Shows/${_id(seriesId)}/Seasons',
+    'Shows/{seriesId}/Seasons',
+    query: {
+      'UserId': account.userId,
+      'Fields': _catalogFields,
+      'EnableUserData': true,
+    },
+    cancelToken: cancelToken,
+  );
+
+  Future<List<EmbyItem>> episodes(
+    EmbyAccount account,
+    String seriesId, {
+    String? seasonId,
+    CancelToken? cancelToken,
+  }) => _list(
+    account,
+    'Shows/${_id(seriesId)}/Episodes',
+    'Shows/{seriesId}/Episodes',
+    query: {
+      'UserId': account.userId,
+      'SeasonId': seasonId,
+      'Fields': _catalogFields,
+      'EnableUserData': true,
+    },
+    cancelToken: cancelToken,
+  );
+
+  Future<void> setFavorite(
+    EmbyAccount account,
+    String itemId,
+    bool favorite,
+  ) async {
+    await _call(
+      account,
+      '${_user(account)}/FavoriteItems/${_id(itemId)}',
+      _ignore,
+      endpoint: 'Users/{userId}/FavoriteItems/{itemId}',
+      method: favorite ? 'POST' : 'DELETE',
+    );
+  }
+
+  Future<void> setPlayed(
+    EmbyAccount account,
+    String itemId,
+    bool played,
+  ) async {
+    await _call(
+      account,
+      '${_user(account)}/PlayedItems/${_id(itemId)}',
+      _ignore,
+      endpoint: 'Users/{userId}/PlayedItems/{itemId}',
+      method: played ? 'POST' : 'DELETE',
+    );
+  }
+
+  Future<Uint8List?> image(
+    EmbyAccount account,
+    EmbyItem item, {
+    String type = 'Primary',
+    int width = 320,
+    CancelToken? cancelToken,
+  }) async {
+    var imageId = item.id;
+    var tag = type == 'Backdrop' ? item.backdropImageTag : item.primaryImageTag;
+    if (tag == null &&
+        type == 'Backdrop' &&
+        item.parentBackdropItemId != null &&
+        item.parentBackdropImageTag != null) {
+      imageId = item.parentBackdropItemId!;
+      tag = item.parentBackdropImageTag;
+    } else if (tag == null &&
+        type == 'Primary' &&
+        item.seriesId != null &&
+        item.seriesPrimaryImageTag != null) {
+      imageId = item.seriesId!;
+      tag = item.seriesPrimaryImageTag;
+    }
+    final key = embyStorageKey([
+      account.key,
+      account.route.key,
+      imageId,
+      type,
+      width,
+      tag,
+    ]);
+    final cached = _images.remove(key);
+    if (cached != null) {
+      _images[key] = cached;
+      return cached;
+    }
+    try {
+      final bytes = await _call(
+        account,
+        'Items/${_id(imageId)}/Images/${_id(type)}',
+        (response) {
+          if (!(response
+                  .header('content-type')
+                  ?.toLowerCase()
+                  .startsWith('image/') ??
+              false)) {
+            throw const EmbyException(
+              EmbyErrorKind.invalidResponse,
+              'Emby 海报接口没有返回图片。',
+            );
+          }
+          return response.body;
+        },
+        endpoint: 'Items/{itemId}/Images/{type}',
+        query: {'MaxWidth': width, 'Quality': 88, 'Tag': tag},
+        accept: 'image/*',
+        ignoreNotFound: true,
+        cancelToken: cancelToken,
+      );
+      const maxCacheBytes = 32 * 1024 * 1024;
+      if (tag != null && bytes.isNotEmpty && bytes.length < maxCacheBytes) {
+        _imageBytes -= _images.remove(key)?.length ?? 0;
+        while (_imageBytes + bytes.length > maxCacheBytes ||
+            _images.length >= 192) {
+          _imageBytes -= _images.remove(_images.keys.first)!.length;
+        }
+        _images[key] = bytes;
+        _imageBytes += bytes.length;
+      }
+      return bytes.isEmpty ? null : bytes;
+    } on EmbyException catch (error) {
+      if (error.kind == EmbyErrorKind.notFound ||
+          (error.kind == EmbyErrorKind.invalidResponse &&
+              error.diagnostic?.context['stage'] == 'decode_response')) {
+        return null;
+      }
+      rethrow;
+    }
+  }
+
+  Future<EmbyPlaybackInfo> playbackInfo(
+    EmbyAccount account,
+    String itemId, {
+    required Map<String, Object?> deviceProfile,
+    String? mediaSourceId,
+    int? positionTicks,
+    int? audioStreamIndex,
+    int? subtitleStreamIndex,
+    int? maxStreamingBitrate,
+    bool allowTranscoding = true,
+    bool directPlayOnly = false,
+    bool forceTranscode = false,
+    CancelToken? cancelToken,
+    String? diagnosticId,
+  }) {
+    final properties = <String, Object?>{
+      'UserId': account.userId,
+      'MediaSourceId': mediaSourceId,
+      'StartTimeTicks': positionTicks,
+      'AudioStreamIndex': audioStreamIndex,
+      'SubtitleStreamIndex': subtitleStreamIndex,
+      'MaxStreamingBitrate': maxStreamingBitrate,
+    }..removeWhere((_, value) => value == null);
+    return _call(
+      account,
+      'Items/${_id(itemId)}/PlaybackInfo',
+      _readPlaybackInfo,
+      endpoint: 'Items/{itemId}/PlaybackInfo',
+      diagnosticId: diagnosticId,
+      method: 'POST',
+      query: properties,
+      data: {
+        ...properties,
+        'DeviceProfile': deviceProfile,
+        'EnableDirectPlay': !forceTranscode,
+        'EnableDirectStream': !directPlayOnly && !forceTranscode,
+        'EnableTranscoding': !directPlayOnly && allowTranscoding,
+        if (forceTranscode) 'AllowVideoStreamCopy': false,
+        if (forceTranscode) 'AllowAudioStreamCopy': false,
+        'IsPlayback': true,
+        'AutoOpenLiveStream': false,
+      },
+      cancelToken: cancelToken,
+    );
+  }
+
+  static EmbyPlaybackInfo _readPlaybackInfo(EmbyTransportResponse response) {
+    final payload = _jsonObject(response);
+    final error = embyString(payload['ErrorCode']);
+    if (error != null && error != '0' && error.toLowerCase() != 'none') {
+      throw EmbyException(
+        EmbyErrorKind.server,
+        'Emby 未能协商出可播放的片源。请检查转码权限或尝试其它版本。',
+        details: {
+          'serverErrorCode': switch (error) {
+            'NotAllowed' ||
+            'NoCompatibleStream' ||
+            'RateLimitExceeded' => error,
+            _ => int.tryParse(error) ?? 'unrecognized',
+          },
+        },
+      );
+    }
+    return EmbyPlaybackInfo.fromJson(payload);
+  }
+
+  Future<void> report(
+    EmbyAccount account,
+    EmbyPlaybackEvent event,
+    Map<String, Object?> payload, {
+    String? diagnosticId,
+  }) async {
+    final suffix = switch (event) {
+      EmbyPlaybackEvent.started => '',
+      EmbyPlaybackEvent.progress => '/Progress',
+      EmbyPlaybackEvent.stopped => '/Stopped',
+    };
+    await _call(
+      account,
+      'Sessions/Playing$suffix',
+      _ignore,
+      method: 'POST',
+      data: payload,
+      diagnosticId: diagnosticId,
+    );
+  }
+
+  Future<void> stopEncodings(
+    EmbyAccount account,
+    String playSessionId, {
+    String? diagnosticId,
+  }) async {
+    if (playSessionId.isEmpty) return;
+    await _call(
+      account,
+      'Videos/ActiveEncodings',
+      _ignore,
+      method: 'DELETE',
+      query: {'DeviceId': account.deviceId, 'PlaySessionId': playSessionId},
+      diagnosticId: diagnosticId,
+    );
+  }
+
+  Uri resolveMediaUri(EmbyAccount account, String path) {
+    final route = account.route;
+    final parsed = Uri.tryParse(path);
+    if (parsed == null || parsed.path.isEmpty || parsed.hasFragment) {
+      throw const EmbyException(
+        EmbyErrorKind.invalidResponse,
+        'Emby 返回了无效的媒体地址。',
+      );
+    }
+    Uri resolved;
+    if (parsed.hasScheme || parsed.hasAuthority) {
+      resolved = route.baseUri.resolveUri(parsed);
+    } else if (path.startsWith('/') &&
+        route.allows(route.baseUri.resolveUri(parsed))) {
+      resolved = route.baseUri.resolveUri(parsed);
+    } else {
+      final segments = parsed.pathSegments.toList();
+      if (segments.firstOrNull?.toLowerCase() == _apiPrefix &&
+          route.baseUri.pathSegments
+                  .where((segment) => segment.isNotEmpty)
+                  .lastOrNull
+                  ?.toLowerCase() ==
+              _apiPrefix) {
+        segments.removeAt(0);
+      }
+      resolved = _endpoint(
+        route.baseUri,
+        segments.map(Uri.encodeComponent).join('/'),
+      ).replace(query: parsed.hasQuery ? parsed.query : null);
+    }
+    if (!route.allows(resolved)) {
+      throw const EmbyException(
+        EmbyErrorKind.invalidAddress,
+        '媒体地址超出了当前 Emby 服务器的受信范围。',
+      );
+    }
+    return resolved;
+  }
+
+  Map<String, String> mediaHeaders(EmbyAccount account, Uri uri) {
+    if (!account.route.allows(uri)) {
+      throw const EmbyException(
+        EmbyErrorKind.invalidAddress,
+        '媒体地址超出了当前 Emby 服务器的受信范围。',
+      );
+    }
+    return _headers(account: account);
+  }
+
+  Uri staticMediaUri(
+    EmbyAccount account,
+    String itemId, {
+    required String mediaSourceId,
+    required String playSessionId,
+  }) => _endpoint(account.route.baseUri, 'Videos/${_id(itemId)}/stream', {
+    'Static': true,
+    'MediaSourceId': mediaSourceId,
+    'PlaySessionId': playSessionId,
+    'DeviceId': account.deviceId,
+  });
+
+  Future<List<EmbyItem>> _list(
+    EmbyAccount account,
+    String path,
+    String endpoint, {
+    Map<String, Object?> query = const {},
+    CancelToken? cancelToken,
+  }) => _call(
+    account,
+    path,
+    _readList,
+    endpoint: endpoint,
+    query: query,
+    cancelToken: cancelToken,
+  );
+
+  static List<EmbyItem> _readList(EmbyTransportResponse response) {
+    final decoded = _json(response);
+    final items = decoded is List ? decoded : embyObject(decoded)['Items'];
+    if (items is! List) {
+      throw const EmbyException(
+        EmbyErrorKind.invalidResponse,
+        'Emby 返回了无效的媒体列表。',
+      );
+    }
+    return embyObjects(items)
+        .map(EmbyItem.fromJson)
+        .where((item) => item.id.isNotEmpty)
+        .toList();
+  }
+
+  static void _ignore(EmbyTransportResponse _) {}
+
+  Future<T> _call<T>(
+    EmbyAccount account,
+    String path,
+    T Function(EmbyTransportResponse) read, {
+    String? endpoint,
+    String? diagnosticId,
+    String method = 'GET',
+    Map<String, Object?> query = const {},
+    Map<String, Object?>? data,
+    String accept = 'application/json',
+    bool ignoreNotFound = false,
+    CancelToken? cancelToken,
+  }) async {
+    final route = account.route;
+    return _request(
+      route,
+      _endpoint(route.baseUri, path, query),
+      endpoint ?? path,
+      (response, _) => read(response),
+      id: diagnosticId,
+      method: method,
+      headers: {
+        ..._headers(account: account),
+        'Accept': accept,
+      },
+      data: data,
+      ignoreNotFound: ignoreNotFound,
+      cancelToken: cancelToken,
+    );
+  }
+
+  Future<T> _request<T>(
+    EmbyRoute route,
+    Uri uri,
+    String endpoint,
+    T Function(EmbyTransportResponse, Uri) read, {
+    String method = 'GET',
+    Map<String, String> headers = const {'Accept': 'application/json'},
+    Map<String, Object?>? data,
+    Uri? publicBase,
+    CancelToken? cancelToken,
+    String? id,
+    Map<String, Object?> context = const {},
+    bool ignoreNotFound = false,
+  }) async {
+    final elapsed = Stopwatch()..start();
+    var effectiveRoute = route;
+    var stage = 'prepare_request';
+    var redirects = 0;
+    EmbyTransportResponse? received;
+    String? redirectReason;
+    try {
+      final requestHeaders = {
+        ...headers,
+        if (data != null) 'Content-Type': 'application/json; charset=utf-8',
+      };
+      final body = data == null
+          ? null
+          : Uint8List.fromList(utf8.encode(jsonEncode(data)));
+      for (var hop = 0; hop <= _maxRedirects; hop++) {
+        redirects = hop;
+        received = null;
+        stage = 'validate_route';
+        if (!effectiveRoute.allows(uri)) {
+          throw const EmbyException(
+            EmbyErrorKind.invalidAddress,
+            '请求地址超出了当前 Emby 服务器的受信范围。',
+          );
+        }
+        stage = 'transport';
+        final response = await _transport.send(
+          effectiveRoute,
+          uri,
+          method: method,
+          headers: requestHeaders,
+          body: body,
+          cancelToken: cancelToken,
+        );
+        received = response;
+        final status = response.statusCode;
+        if (status >= 200 && status < 300) {
+          stage = 'decode_response';
+          return read(response, uri);
+        }
+        stage = 'http_response';
+        if (const {301, 302, 303, 307, 308}.contains(status)) {
+          stage = 'redirect';
+          final location = response.header('location');
+          final target = location == null ? null : Uri.tryParse(location);
+          final next = target == null || target.hasFragment
+              ? null
+              : uri.resolveUri(target);
+          final isSafeMethod =
+              method == 'GET' ||
+              method == 'HEAD' ||
+              status == 307 ||
+              status == 308;
+          redirectReason = switch (next) {
+            _ when !isSafeMethod => 'method',
+            null => 'location',
+            _ when next == uri => 'self',
+            _ when hop >= _maxRedirects => 'limit',
+            _ => null,
+          };
+          if (redirectReason == null && next != null) {
+            if (!effectiveRoute.allows(next) &&
+                publicBase != null &&
+                (uri.scheme != 'https' || next.scheme == 'https')) {
+              final upgradesTls =
+                  uri.host == next.host &&
+                  next.scheme == 'https' &&
+                  next.port == 443;
+              final allowedBase = upgradesTls
+                  ? Uri(
+                      scheme: 'https',
+                      host: publicBase.host,
+                      path: publicBase.path,
+                    )
+                  : publicBase;
+              final publicRoute = EmbyRoute(
+                baseUri: allowedBase,
+                proxy: route.proxy,
+              );
+              if (publicRoute.allows(next)) effectiveRoute = publicRoute;
+            }
+            if (effectiveRoute.allows(next)) {
+              uri = next;
+              continue;
+            }
+            redirectReason = 'outside_trusted_route';
+          }
+        }
+        throw _httpError(status, redirectReason: redirectReason);
+      }
+      throw const EmbyException(EmbyErrorKind.invalidAddress, 'Emby 重定向次数过多。');
+    } catch (error, stack) {
+      if (error is EmbyException &&
+          (error.kind == EmbyErrorKind.cancelled ||
+              (ignoreNotFound && error.kind == EmbyErrorKind.notFound))) {
+        rethrow;
+      }
+      _throwFailure(
+        error,
+        stack,
+        operation: 'Emby $method $endpoint',
+        id: id,
+        statusCode: received?.statusCode,
+        context: {
+          ...effectiveRoute.diagnosticContext,
+          ...context,
+          'stage': stage,
+          'elapsedMs': elapsed.elapsedMilliseconds,
+          if (redirects > 0) 'redirects': redirects,
+          'redirectReason': ?redirectReason,
+          if (received != null) ...{
+            'responseBytes': received.body.length,
+            'responseType': ?_responseType(received),
+          },
+        },
+      );
+    }
+  }
+
+  static String? _responseType(EmbyTransportResponse response) {
+    final mime = response
+        .header('content-type')
+        ?.split(';')
+        .first
+        .trim()
+        .toLowerCase();
+    return switch (mime) {
+      null || '' => null,
+      'text/html' => 'html',
+      'application/json' => 'json',
+      _ when mime.startsWith('image/') => 'image',
+      _ => 'other',
+    };
+  }
+
+  Never _throwFailure(
+    Object error,
+    StackTrace stack, {
+    required String operation,
+    String? id,
+    int? statusCode,
+    Map<String, Object?> context = const {},
+  }) {
+    final failure = recordFailure(
+      error,
+      stack,
+      operation: operation,
+      id: id,
+      statusCode: statusCode,
+      context: context,
+      log: _diagnostics,
+    );
+    Error.throwWithStackTrace(
+      error is EmbyException
+          ? EmbyException(
+              error.kind,
+              error.message,
+              statusCode: failure.statusCode,
+              diagnostic: failure,
+            )
+          : failure,
+      stack,
+    );
+  }
+
+  static String _id(String id) => Uri.encodeComponent(id);
+  static String _user(EmbyAccount account) => 'Users/${_id(account.userId)}';
+
+  static Map<String, String> _headers({
+    EmbyAccount? account,
+    String? deviceId,
+  }) {
+    final device = Uri.encodeComponent(Platform.operatingSystem);
+    final id = Uri.encodeComponent(account?.deviceId ?? deviceId ?? 'unknown');
+    final version = const String.fromEnvironment(
+      'APP_VERSION',
+      defaultValue: '0.1.0',
+    );
+    return {
+      'X-Emby-Authorization':
+          'MediaBrowser Client="Maokai", Device="$device", '
+          'DeviceId="$id", Version="$version"${account == null ? '' : ', UserId="${Uri.encodeComponent(account.userId)}"'}',
+      if (account != null) 'X-Emby-Token': account.token,
+    };
+  }
+
+  static Uri _serverAddress(String value) {
+    final trimmed = value.trim();
+    final candidate = trimmed.contains('://') ? trimmed : 'https://$trimmed';
+    final uri = Uri.tryParse(candidate);
+    if (uri == null ||
+        !const {'http', 'https'}.contains(uri.scheme) ||
+        uri.host.isEmpty ||
+        uri.userInfo.isNotEmpty ||
+        uri.hasQuery ||
+        uri.hasFragment ||
+        uri.port < 1 ||
+        uri.port > 65535) {
+      throw const EmbyException(
+        EmbyErrorKind.invalidAddress,
+        '请输入完整的 Emby 地址，例如 https://emby.example.com 或 http://192.168.1.20:8096。',
+      );
+    }
+    final path = uri.normalizePath().path.replaceFirst(RegExp(r'/+$'), '');
+    return uri.replace(path: '$path/');
+  }
+
+  static Uri _withoutQuery(Uri uri) => Uri(
+    scheme: uri.scheme,
+    host: uri.host,
+    port: uri.hasPort ? uri.port : null,
+    path: uri.path,
+  );
+
+  static Uri _endpoint(
+    Uri base,
+    String path, [
+    Map<String, Object?> query = const {},
+  ]) {
+    final basePath = base.path.endsWith('/') ? base.path : '${base.path}/';
+    final baseUri = base.replace(path: basePath);
+    final uri = baseUri.resolve(path);
+    return query.isEmpty
+        ? uri
+        : uri.replace(
+            queryParameters: {
+              for (final entry in query.entries)
+                if (entry.value != null) entry.key: entry.value.toString(),
+            },
+          );
+  }
+
+  static Object? _json(EmbyTransportResponse response) {
+    try {
+      return jsonDecode(utf8.decode(response.body));
+    } on FormatException catch (error) {
+      throw EmbyException(
+        EmbyErrorKind.invalidResponse,
+        '服务器没有返回有效的 Emby JSON 数据。',
+        details: {'exception': 'FormatException', 'dataOffset': error.offset},
+      );
+    }
+  }
+
+  static Map<String, dynamic> _jsonObject(EmbyTransportResponse response) {
+    final decoded = _json(response);
+    if (decoded is Map<String, dynamic>) return decoded;
+    throw const EmbyException(
+      EmbyErrorKind.invalidResponse,
+      '服务器返回的 Emby 数据格式无效。',
+    );
+  }
+
+  static EmbyException _httpError(int status, {String? redirectReason}) {
+    final (kind, message) = switch (status) {
+      401 => (EmbyErrorKind.unauthorized, 'Emby 登录无效，请检查账号或重新登录。'),
+      403 => (EmbyErrorKind.forbidden, 'Emby 账号没有执行此操作的权限。'),
+      404 => (EmbyErrorKind.notFound, 'Emby 没有这个条目或接口。'),
+      407 => (EmbyErrorKind.proxyAuth, '代理认证失败。请检查电脑 Clash 的代理用户名和密码。'),
+      408 || 504 => (EmbyErrorKind.timeout, 'Emby 或代理响应超时。'),
+      >= 300 && < 400 => (
+        EmbyErrorKind.invalidAddress,
+        switch (redirectReason) {
+          'limit' || 'self' => 'Emby 返回了循环跳转或跳转次数过多。',
+          'location' => 'Emby 跳转响应未提供有效地址。',
+          'method' => 'Emby 返回了无法用于当前请求的跳转。',
+          'outside_trusted_route' => 'Emby 重定向超出了受信范围。',
+          _ => 'Emby 返回了无法处理的跳转响应。',
+        },
+      ),
+      _ => (EmbyErrorKind.server, 'Emby 请求失败（HTTP $status）。'),
+    };
+    return EmbyException(kind, message, statusCode: status);
+  }
+
+  void close() {
+    _images.clear();
+    _imageBytes = 0;
+    _transport.close();
+  }
+}

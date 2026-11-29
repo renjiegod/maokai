@@ -1,0 +1,48 @@
+package io.github.renjiegod.maokai
+
+import android.content.res.Configuration
+import android.view.KeyEvent
+import androidx.media3.common.util.UnstableApi
+import io.flutter.embedding.android.FlutterActivity
+import io.flutter.embedding.engine.FlutterEngine
+
+@UnstableApi
+class MainActivity : FlutterActivity() {
+    private var clients: RouteClientPool? = null
+    private var network: NetworkBridge? = null
+    private var player: PlayerBridge? = null
+
+    override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
+        super.configureFlutterEngine(flutterEngine)
+        val messenger = flutterEngine.dartExecutor.binaryMessenger
+        val pool = RouteClientPool()
+        clients = pool
+        network = NetworkBridge(messenger, pool)
+        val bridge = PlayerBridge(this, messenger, pool)
+        player = bridge
+        flutterEngine.platformViewsController.registry.registerViewFactory("maokai/player", bridge.viewFactory)
+    }
+
+    override fun cleanUpFlutterEngine(flutterEngine: FlutterEngine) {
+        player?.dispose()
+        player = null
+        network?.dispose()
+        network = null
+        clients?.clear()
+        clients = null
+        super.cleanUpFlutterEngine(flutterEngine)
+    }
+
+    override fun onStop() {
+        if (!isInPictureInPictureMode) player?.pauseInBackground()
+        super.onStop()
+    }
+
+    override fun onPictureInPictureModeChanged(inPip: Boolean, newConfig: Configuration) {
+        super.onPictureInPictureModeChanged(inPip, newConfig)
+        player?.publishPictureInPictureChange()
+    }
+
+    override fun dispatchKeyEvent(event: KeyEvent): Boolean =
+        player?.handleMediaKey(event) == true || super.dispatchKeyEvent(event)
+}

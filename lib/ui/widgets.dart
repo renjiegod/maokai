@@ -1,0 +1,528 @@
+import 'dart:async';
+
+import 'package:dio/dio.dart';
+import 'package:flutter/services.dart';
+import 'package:material_ui/material_ui.dart';
+
+import '../diagnostics.dart';
+import '../emby/emby.dart';
+import 'theme.dart';
+
+double pageGutter(BuildContext context, bool television) => television
+    ? 40
+    : MediaQuery.sizeOf(context).width >= 900
+    ? 34
+    : 18;
+
+class FocusCard extends StatefulWidget {
+  const FocusCard({
+    super.key,
+    required this.child,
+    required this.onTap,
+    this.television = false,
+    this.autofocus = false,
+    this.focusNode,
+    this.onFocus,
+    this.radius = 13,
+    this.label,
+  });
+
+  final Widget child;
+  final VoidCallback? onTap;
+  final bool television;
+  final bool autofocus;
+  final FocusNode? focusNode;
+  final void Function(bool)? onFocus;
+  final double radius;
+  final String? label;
+
+  @override
+  State<FocusCard> createState() => _FocusCardState();
+}
+
+class _FocusCardState extends State<FocusCard> {
+  bool _focused = false;
+
+  void _onFocus(bool focused) {
+    if (_focused != focused) setState(() => _focused = focused);
+    widget.onFocus?.call(focused);
+    if (focused && widget.television) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted && _focused && ModalRoute.of(context)?.isCurrent != false) {
+          unawaited(
+            Scrollable.ensureVisible(
+              context,
+              duration: const Duration(milliseconds: 140),
+              alignment: 0.28,
+              alignmentPolicy: ScrollPositionAlignmentPolicy.keepVisibleAtEnd,
+            ),
+          );
+        }
+      });
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final radius = BorderRadius.circular(widget.radius);
+    return Semantics(
+      button: widget.onTap != null,
+      label: widget.label,
+      child: AnimatedContainer(
+        duration: const Duration(milliseconds: 110),
+        decoration: BoxDecoration(
+          border: Border.all(
+            color: _focused ? MaokaiColors.accent : Colors.transparent,
+            width: 2,
+          ),
+          borderRadius: radius,
+        ),
+        child: Material(
+          color: Colors.transparent,
+          borderRadius: radius,
+          clipBehavior: Clip.antiAlias,
+          child: InkWell(
+            onTap: widget.onTap,
+            focusNode: widget.focusNode,
+            onFocusChange: _onFocus,
+            autofocus: widget.autofocus,
+            borderRadius: radius,
+            focusColor: MaokaiColors.accent.withValues(alpha: 0.16),
+            hoverColor: MaokaiColors.accent.withValues(alpha: 0.08),
+            child: widget.child,
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class EmbyArtwork extends StatefulWidget {
+  const EmbyArtwork({
+    super.key,
+    required this.api,
+    required this.account,
+    required this.item,
+    this.type = 'Primary',
+    this.width = 320,
+    this.fit = BoxFit.cover,
+    this.alignment = Alignment.center,
+    this.placeholder,
+  });
+
+  final EmbyApi api;
+  final EmbyAccount account;
+  final EmbyItem item;
+  final String type;
+  final int width;
+  final BoxFit fit;
+  final Alignment alignment;
+  final Widget? placeholder;
+
+  @override
+  State<EmbyArtwork> createState() => _EmbyArtworkState();
+}
+
+class _EmbyArtworkState extends State<EmbyArtwork> {
+  late Future<Uint8List?> _image;
+  CancelToken? _request;
+
+  @override
+  void initState() {
+    super.initState();
+    _load();
+  }
+
+  @override
+  void didUpdateWidget(covariant EmbyArtwork oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.api != widget.api ||
+        oldWidget.account != widget.account ||
+        oldWidget.item.id != widget.item.id ||
+        oldWidget.item.primaryImageTag != widget.item.primaryImageTag ||
+        oldWidget.item.backdropImageTag != widget.item.backdropImageTag ||
+        oldWidget.item.seriesPrimaryImageTag !=
+            widget.item.seriesPrimaryImageTag ||
+        oldWidget.item.parentBackdropImageTag !=
+            widget.item.parentBackdropImageTag ||
+        oldWidget.type != widget.type ||
+        oldWidget.width != widget.width) {
+      _load();
+    }
+  }
+
+  void _load() {
+    _request?.cancel();
+    final request = CancelToken();
+    _request = request;
+    _image = widget.api.image(
+      widget.account,
+      widget.item,
+      type: widget.type,
+      width: widget.width,
+      cancelToken: request,
+    );
+  }
+
+  @override
+  void dispose() {
+    _request?.cancel();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final placeholder =
+        widget.placeholder ??
+        const ColoredBox(
+          color: MaokaiColors.raised,
+          child: Center(
+            child: Icon(
+              Icons.movie_outlined,
+              color: MaokaiColors.muted,
+              size: 26,
+            ),
+          ),
+        );
+    return FutureBuilder<Uint8List?>(
+      key: ObjectKey(_image),
+      future: _image,
+      builder: (context, snapshot) {
+        final bytes = snapshot.data;
+        return bytes == null || bytes.isEmpty
+            ? placeholder
+            : Image.memory(
+                bytes,
+                width: double.infinity,
+                height: double.infinity,
+                fit: widget.fit,
+                alignment: widget.alignment,
+                filterQuality: FilterQuality.medium,
+                errorBuilder: (_, _, _) => placeholder,
+              );
+      },
+    );
+  }
+}
+
+class MediaCard extends StatelessWidget {
+  const MediaCard({
+    super.key,
+    required this.api,
+    required this.account,
+    required this.item,
+    required this.onTap,
+    required this.television,
+    this.focusNode,
+    this.autofocus = false,
+    this.onFocus,
+  });
+
+  final EmbyApi api;
+  final EmbyAccount account;
+  final EmbyItem item;
+  final VoidCallback onTap;
+  final bool television;
+  final FocusNode? focusNode;
+  final bool autofocus;
+  final void Function(bool)? onFocus;
+
+  @override
+  Widget build(BuildContext context) {
+    final detail = mediaCaption(item);
+    final runtime = item.runtimeTicks ?? 0;
+    final progress = runtime > 0
+        ? (item.userData.positionTicks / runtime).clamp(0.0, 1.0).toDouble()
+        : 0.0;
+    return FocusCard(
+      label: item.name,
+      television: television,
+      focusNode: focusNode,
+      autofocus: autofocus,
+      onFocus: onFocus,
+      onTap: onTap,
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          AspectRatio(
+            aspectRatio: 2 / 3,
+            child: Stack(
+              fit: StackFit.expand,
+              children: [
+                EmbyArtwork(api: api, account: account, item: item),
+                if (item.userData.played)
+                  const Positioned(
+                    top: 8,
+                    right: 8,
+                    child: CircleAvatar(
+                      backgroundColor: MaokaiColors.ink,
+                      foregroundColor: MaokaiColors.accent,
+                      radius: 13,
+                      child: Icon(Icons.check, size: 17, semanticLabel: '已观看'),
+                    ),
+                  ),
+                if (progress > 0 && progress < 1 && !item.userData.played)
+                  Positioned(
+                    left: 8,
+                    right: 8,
+                    bottom: 8,
+                    child: LinearProgressIndicator(
+                      value: progress,
+                      color: MaokaiColors.accent,
+                      backgroundColor: MaokaiColors.canvas.withValues(
+                        alpha: 0.85,
+                      ),
+                      minHeight: 3,
+                      borderRadius: BorderRadius.circular(4),
+                    ),
+                  ),
+              ],
+            ),
+          ),
+          Padding(
+            padding: const EdgeInsets.fromLTRB(7, 9, 7, 2),
+            child: Text(
+              item.name,
+              style: TextStyle(
+                fontSize: television ? 16 : 14,
+                fontWeight: FontWeight.w600,
+              ),
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+            ),
+          ),
+          if (detail.isNotEmpty)
+            Padding(
+              padding: const EdgeInsets.fromLTRB(7, 0, 7, 6),
+              child: Text(
+                detail,
+                style: TextStyle(
+                  fontSize: television ? 13 : 12,
+                  color: MaokaiColors.muted,
+                ),
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+              ),
+            ),
+        ],
+      ),
+    );
+  }
+}
+
+String mediaCaption(EmbyItem item) {
+  if (item.type == 'Episode') {
+    final season = item.seasonNumber;
+    final episode = item.episodeNumber;
+    final number = [
+      if (season != null) '第 $season 季',
+      if (episode != null) '第 $episode 集',
+    ].join(' · ');
+    return [
+      if (item.seriesName?.isNotEmpty == true) item.seriesName!,
+      if (number.isNotEmpty) number,
+    ].join(' · ');
+  }
+  final year = item.productionYear;
+  return [
+    if (year != null) '$year',
+    switch (item.type) {
+      'Movie' => '电影',
+      'Series' => '剧集',
+      'Season' => '季',
+      _ => '',
+    },
+  ].where((value) => value.isNotEmpty).join(' · ');
+}
+
+class PageHeading extends StatelessWidget {
+  const PageHeading({
+    super.key,
+    required this.title,
+    this.subtitle,
+    this.action,
+  });
+
+  final String title;
+  final String? subtitle;
+  final Widget? action;
+
+  @override
+  Widget build(BuildContext context) => Row(
+    children: [
+      Expanded(
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Text(title, style: Theme.of(context).textTheme.headlineMedium),
+            if (subtitle != null) ...[
+              const SizedBox(height: 5),
+              Text(
+                subtitle!,
+                style: const TextStyle(color: MaokaiColors.muted),
+              ),
+            ],
+          ],
+        ),
+      ),
+      if (action != null) ...[const SizedBox(width: 8), action!],
+    ],
+  );
+}
+
+class PageMessage extends StatelessWidget {
+  const PageMessage({
+    super.key,
+    required this.icon,
+    required this.title,
+    this.description,
+    this.action,
+  });
+
+  final IconData icon;
+  final String title;
+  final String? description;
+  final Widget? action;
+
+  @override
+  Widget build(BuildContext context) => Center(
+    child: ConstrainedBox(
+      constraints: const BoxConstraints(maxWidth: 440),
+      child: Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 28),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Icon(icon, size: 32, color: MaokaiColors.accent),
+            const SizedBox(height: 15),
+            Text(
+              title,
+              style: Theme.of(context).textTheme.titleLarge,
+              textAlign: TextAlign.center,
+            ),
+            if (description != null) ...[
+              const SizedBox(height: 7),
+              Text(
+                description!,
+                textAlign: TextAlign.center,
+                style: const TextStyle(color: MaokaiColors.muted, height: 1.5),
+              ),
+            ],
+            if (action != null) ...[const SizedBox(height: 17), action!],
+          ],
+        ),
+      ),
+    ),
+  );
+}
+
+class RetryMessage extends StatelessWidget {
+  const RetryMessage({
+    super.key,
+    required this.error,
+    required this.retry,
+    this.autofocus = true,
+  });
+
+  final Object? error;
+  final VoidCallback retry;
+  final bool autofocus;
+
+  @override
+  Widget build(BuildContext context) {
+    final failure = failureDiagnostic(error);
+    return PageMessage(
+      icon: Icons.cloud_off_outlined,
+      title: '载入失败',
+      description:
+          failure?.message ??
+          switch (error) {
+            EmbyException(:final message) => message,
+            _ => '操作未完成，请稍后重试。',
+          },
+      action: Wrap(
+        spacing: 8,
+        alignment: WrapAlignment.center,
+        children: [
+          OutlinedButton.icon(
+            onPressed: retry,
+            autofocus: autofocus,
+            icon: const Icon(Icons.refresh),
+            label: const Text('重试'),
+          ),
+          if (failure != null) FailureDetailsButton(failure: failure),
+        ],
+      ),
+    );
+  }
+}
+
+class FailureDetailsButton extends StatelessWidget {
+  const FailureDetailsButton({super.key, required this.failure});
+
+  final AppDiagnostic failure;
+
+  @override
+  Widget build(BuildContext context) => TextButton(
+    onPressed: () => showFailureDetails(context, failure),
+    child: const Text('错误详情'),
+  );
+}
+
+Future<void> showFailureDetails(
+  BuildContext context,
+  AppDiagnostic failure,
+) async {
+  final copy = await showDialog<bool>(
+    context: context,
+    builder: (context) => AlertDialog(
+      scrollable: true,
+      title: const Text('错误详情'),
+      content: SelectableText(failure.description),
+      actions: [
+        TextButton(
+          autofocus: true,
+          onPressed: () => Navigator.of(context).pop(false),
+          child: const Text('关闭'),
+        ),
+        FilledButton(
+          onPressed: () => Navigator.of(context).pop(true),
+          child: const Text('复制错误和日志'),
+        ),
+      ],
+    ),
+  );
+  if (copy != true) return;
+  try {
+    final log = await failure.relatedLog();
+    await Clipboard.setData(
+      ClipboardData(text: '${failure.description}\n\n$log'),
+    );
+    if (context.mounted) showMessage(context, '已复制错误和关联日志');
+  } catch (error, stack) {
+    final copyFailure = recordFailure(
+      error,
+      stack,
+      operation: '复制诊断信息',
+      message: '无法复制诊断信息。',
+    );
+    if (context.mounted) showFailure(context, copyFailure);
+  }
+}
+
+void showFailure(BuildContext context, AppDiagnostic failure) =>
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(
+        content: Text(failure.message),
+        action: SnackBarAction(
+          label: '错误详情',
+          onPressed: () {
+            if (context.mounted) showFailureDetails(context, failure);
+          },
+        ),
+      ),
+    );
+
+void showMessage(BuildContext context, String message) =>
+    ScaffoldMessenger.of(context)
+        .showSnackBar(SnackBar(content: Text(message)));
