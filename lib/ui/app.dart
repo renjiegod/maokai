@@ -60,7 +60,7 @@ class MaokaiApp extends ConsumerWidget {
             );
           }
           return _LibraryShell(
-            key: ValueKey(controller.connectionVersion),
+            key: ValueKey(account.key),
             controller: controller,
             account: account,
             television: television,
@@ -280,6 +280,7 @@ class _LibraryShellState extends State<_LibraryShell> {
       controller: _controller,
       account: _account,
       television: _television,
+      active: _section == index,
     ),
   };
 
@@ -297,7 +298,12 @@ class _LibraryShellState extends State<_LibraryShell> {
               child: TickerMode(
                 enabled: index == _section,
                 child: _opened.contains(index)
-                    ? _page(index)
+                    ? KeyedSubtree(
+                        key: index == _sections.length - 1
+                            ? null
+                            : ValueKey(_controller.connectionVersion),
+                        child: _page(index),
+                      )
                     : const SizedBox.shrink(),
               ),
             ),

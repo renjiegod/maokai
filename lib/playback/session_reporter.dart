@@ -1,3 +1,5 @@
+import 'package:dio/dio.dart';
+
 import '../emby/emby.dart';
 import 'playback_plan.dart';
 
@@ -16,6 +18,7 @@ class SessionReporter {
   final EmbyItem item;
   final PlaybackPlan plan;
   final String? diagnosticId;
+  final _cancelToken = CancelToken();
   Future<void> _tail = Future.value();
   bool _started = false;
   bool _closed = false;
@@ -46,11 +49,21 @@ class SessionReporter {
   };
 
   void _send(EmbyPlaybackEvent event, Map<String, Object?> body) {
-    _tail = _tail
-        .then(
-          (_) => api.report(account, event, body, diagnosticId: diagnosticId),
-        )
-        .catchError((Object _) {});
+    _tail = _tail.then((_) => _report(event, body)).catchError((Object _) {});
+  }
+
+  Future<void> _report(
+    EmbyPlaybackEvent event,
+    Map<String, Object?> body,
+  ) async {
+    if (_cancelToken.isCancelled) return;
+    await api.report(
+      account,
+      event,
+      body,
+      diagnosticId: diagnosticId,
+      cancelToken: _cancelToken,
+    );
   }
 
   void start(Map<String, Object?> body) {
@@ -58,6 +71,8 @@ class SessionReporter {
     _started = true;
     _send(EmbyPlaybackEvent.started, body);
   }
+
+  void cancelPendingReports() => _cancelToken.cancel();
 
   void progress(Map<String, Object?> body, String event) {
     if (_closed || !_started) return;
@@ -76,33 +91,36 @@ class SessionReporter {
           final latest = _heartbeat;
           _heartbeat = null;
           if (latest != null) {
-            await api.report(
-              account,
-              EmbyPlaybackEvent.progress,
-              latest,
-              diagnosticId: diagnosticId,
-            );
+            await _report(EmbyPlaybackEvent.progress, latest);
           }
         })
         .catchError((Object _) {});
   }
 
-  Future<void> stop(Map<String, Object?> body) {
+  Future<void> stop(Map<String, Object?> body, {Duration? timeout}) {
     if (_closed) return _tail;
     _closed = true;
     _heartbeat = null;
     if (_started) _send(EmbyPlaybackEvent.stopped, body);
     if (plan.mode != DeliveryMode.original) {
       _tail = _tail
-          .then(
-            (_) => api.stopEncodings(
+          .then((_) async {
+            if (_cancelToken.isCancelled) return;
+            await api.stopEncodings(
               account,
               plan.playSessionId,
               diagnosticId: diagnosticId,
-            ),
-          )
+              cancelToken: _cancelToken,
+            );
+          })
           .catchError((Object _) {});
     }
-    return _tail;
+    final drained = Future.any<void>([
+      _tail,
+      _cancelToken.whenCancel.then<void>((_) {}),
+    ]);
+    return timeout == null
+        ? drained
+        : drained.timeout(timeout, onTimeout: cancelPendingReports);
   }
 }

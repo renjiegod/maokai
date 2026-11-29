@@ -1,7 +1,10 @@
+import 'dart:async';
+
 import 'package:dio/dio.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:maokai/diagnostics.dart';
 import 'package:maokai/emby/emby.dart';
 import 'package:maokai/ui/app.dart';
 import 'package:maokai/ui/app_controller.dart';
@@ -24,8 +27,24 @@ final fixtureAccount = EmbyAccount(
 );
 
 class FixtureApi extends EmbyApi {
+  FixtureApi() : super(diagnostics: DiagnosticLog());
+
   String? testedAddress;
   EmbyProxy? testedProxy;
+  final routeProbes =
+      <({EmbyRoute route, CancelToken? token, Completer<Duration> result})>[];
+
+  @override
+  Future<Duration> measureRoute(
+    EmbyRoute route, {
+    required String serverId,
+    CancelToken? cancelToken,
+  }) {
+    expect(serverId, fixtureAccount.serverId);
+    final result = Completer<Duration>();
+    routeProbes.add((route: route, token: cancelToken, result: result));
+    return result.future;
+  }
 
   @override
   Future<EmbyServer> probe(
@@ -82,6 +101,20 @@ class FixtureApi extends EmbyApi {
 }
 
 class FixtureStore extends Fake implements EmbyStore {
+  FixtureStore({this.savedRoutes = const []});
+
+  final List<EmbyRoute> savedRoutes;
+  EmbyAccount? selected;
+
+  @override
+  Future<List<EmbyRoute>> routes(EmbyAccount account) async => savedRoutes;
+
+  @override
+  Future<void> setActive(EmbyAccount account) async => selected = account;
+
+  @override
+  Future<List<EmbyAccount>> accounts() async => [?selected];
+
   @override
   Future<int?> resumePoint(EmbyAccount account, String itemId) async => null;
 
@@ -97,6 +130,89 @@ void configureTelevision(WidgetTester tester) {
 }
 
 void main() {
+  testWidgets(
+    'settings probes the saved routes independently and stays open after switching',
+    (tester) async {
+      configureTelevision(tester);
+      final direct = fixtureAccount.route;
+      final proxy = EmbyRoute(
+        baseUri: direct.baseUri,
+        proxy: const EmbyProxy(host: '192.168.50.20', port: 7897),
+      );
+      final slow = EmbyRoute(
+        baseUri: Uri.parse('https://slow.example.com/emby/'),
+      );
+      final api = FixtureApi();
+      final store = FixtureStore(savedRoutes: [direct, proxy, slow]);
+      final controller = AppController(api, store)
+        ..loading = false
+        ..account = fixtureAccount
+        ..accounts = [fixtureAccount];
+      addTearDown(controller.dispose);
+      await tester.pumpWidget(
+        ProviderScope(
+          overrides: [appControllerProvider.overrideWithValue(controller)],
+          child: const MaokaiApp(television: true),
+        ),
+      );
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('设置'));
+      await tester.pumpAndSettle();
+
+      Finder tile(String label) =>
+          find.ancestor(of: find.text(label), matching: find.byType(ListTile));
+      final proxyTile = tile('HTTP 代理 · 192.168.50.20:7897');
+      expect(api.routeProbes.map((probe) => probe.route), [
+        direct,
+        proxy,
+        slow,
+      ]);
+      expect(find.text('检测中…'), findsNWidgets(3));
+      api.routeProbes[1].result.complete(const Duration(milliseconds: 37));
+      await tester.pumpAndSettle();
+      expect(
+        find.descendant(of: proxyTile, matching: find.text('37 ms')),
+        findsOneWidget,
+      );
+      expect(find.text('检测中…'), findsNWidgets(2));
+
+      await tester.ensureVisible(proxyTile);
+      await tester.tap(proxyTile);
+      await tester.pumpAndSettle();
+      expect(store.selected!.route, proxy);
+      expect(controller.account!.route, proxy);
+      expect(tester.widget<ListTile>(proxyTile).selected, isTrue);
+      expect(find.text('连接线路'), findsOneWidget);
+
+      api.routeProbes[0].result.complete(const Duration(milliseconds: 61));
+      await tester.pump(const Duration(seconds: 5));
+      await tester.pumpAndSettle();
+      expect(find.text('超时'), findsOneWidget);
+      expect(api.routeProbes[2].token!.isCancelled, isTrue);
+
+      final refresh = find.text('检测延时');
+      await tester.ensureVisible(refresh);
+      await tester.tap(refresh);
+      await tester.pumpAndSettle();
+      expect(api.routeProbes, hasLength(6));
+      expect(find.text('37 ms'), findsNothing);
+      api.routeProbes[2].result.complete(const Duration(milliseconds: 200));
+      api.routeProbes[3].result.completeError(
+        const EmbyException(EmbyErrorKind.wrongServer, 'wrong server'),
+      );
+      api.routeProbes[4].result.complete(const Duration(milliseconds: 48));
+      api.routeProbes[5].result.completeError(
+        const EmbyException(EmbyErrorKind.network, 'unreachable'),
+      );
+      await tester.pumpAndSettle();
+      expect(find.text('200 ms'), findsNothing);
+      expect(find.text('服务器不匹配'), findsOneWidget);
+      expect(tester.widget<ListTile>(tile('直连').first).onTap, isNull);
+      expect(find.text('48 ms'), findsOneWidget);
+      expect(find.text('不可用'), findsOneWidget);
+    },
+  );
+
   testWidgets(
     'TV form uses D-pad between editor dialogs and probes the Clash endpoint',
     (tester) async {

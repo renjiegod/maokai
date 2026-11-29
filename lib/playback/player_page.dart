@@ -6,6 +6,8 @@ import 'package:flutter/services.dart';
 import 'package:window_manager/window_manager.dart';
 
 import '../emby/emby.dart';
+import '../ui/app_controller.dart';
+import '../ui/connection_routes.dart';
 import '../ui/widgets.dart';
 import 'android_player.dart';
 import 'desktop_player.dart';
@@ -16,8 +18,7 @@ import 'player_engine.dart';
 class PlayerPage extends StatefulWidget {
   const PlayerPage({
     super.key,
-    required this.api,
-    required this.store,
+    required this.controller,
     required this.account,
     required this.item,
     this.queue = const [],
@@ -26,10 +27,10 @@ class PlayerPage extends StatefulWidget {
     this.originalOnly = false,
     this.bitrate,
     this.mediaSourceId,
+    this.engine,
   });
 
-  final EmbyApi api;
-  final EmbyStore store;
+  final AppController controller;
   final EmbyAccount account;
   final EmbyItem item;
   final List<EmbyItem> queue;
@@ -38,6 +39,7 @@ class PlayerPage extends StatefulWidget {
   final bool originalOnly;
   final int? bitrate;
   final String? mediaSourceId;
+  final PlayerEngine? engine;
 
   @override
   State<PlayerPage> createState() => _PlayerPageState();
@@ -52,6 +54,7 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
   bool _controls = true;
   bool _expandedWindow = false;
   bool _dialogOpen = false;
+  bool _switchingRoute = false;
   bool _enteringPictureInPicture = false;
   double? _scrub;
 
@@ -62,13 +65,13 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
-    final PlayerEngine engine = Platform.isAndroid
-        ? AndroidPlayer()
-        : DesktopPlayer();
+    final engine =
+        widget.engine ??
+        (Platform.isAndroid ? AndroidPlayer() : DesktopPlayer());
     _surface = engine.surface();
     _player = PlaybackController(
-      api: widget.api,
-      store: widget.store,
+      api: widget.controller.api,
+      store: widget.controller.store,
       account: widget.account,
       engine: engine,
       item: widget.item,
@@ -288,6 +291,46 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
     if (mounted && answer != null) await _player.changeVersion(answer);
   }
 
+  Future<void> _chooseRoute() async {
+    if (_dialogOpen || _switchingRoute) return;
+    _dialogOpen = true;
+    _reveal();
+    try {
+      final route = await showDialog<EmbyRoute>(
+        context: context,
+        builder: (context) => SimpleDialog(
+          title: const Text('切换线路'),
+          contentPadding: const EdgeInsets.fromLTRB(20, 0, 20, 12),
+          children: [
+            SizedBox(
+              width: 420,
+              child: ConnectionRoutes(
+                api: widget.controller.api,
+                store: widget.controller.store,
+                account: _player.account,
+                autofocus: true,
+                onSelect: (route) => Navigator.pop(context, route),
+              ),
+            ),
+          ],
+        ),
+      );
+      if (!mounted || route == null) return;
+      setState(() => _switchingRoute = true);
+      await widget.controller.select(_player.account.withRoute(route));
+      if (mounted) unawaited(_player.changeRoute(route));
+    } catch (error, stack) {
+      final failure = recordFailure(error, stack, operation: '切换播放线路');
+      if (mounted) showFailure(context, failure);
+    } finally {
+      _dialogOpen = false;
+      if (mounted) {
+        if (_switchingRoute) setState(() => _switchingRoute = false);
+        _armHide();
+      }
+    }
+  }
+
   Future<void> _subtitleTiming() async {
     final answer = await _menu('字幕时间偏移', [
       for (final ms in [
@@ -338,7 +381,7 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
               if (plan?.reason case final String reason)
                 if (RegExp(r'^[a-zA-Z0-9 _,]+$').hasMatch(reason))
                   '转码原因  $reason',
-              '线路  ${widget.account.route.proxy == null ? '直连' : 'HTTP 代理'}',
+              '线路  ${connectionRouteLabel(_player.account.route)}',
             ].join('\n'),
           ),
           actions: [
@@ -636,6 +679,16 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
                                     onPressed: _info,
                                     child: Text(plan.mode.label),
                                   ),
+                                TextButton.icon(
+                                  onPressed: _switchingRoute
+                                      ? null
+                                      : _chooseRoute,
+                                  icon: const Icon(
+                                    Icons.route_outlined,
+                                    size: 18,
+                                  ),
+                                  label: const Text('线路'),
+                                ),
                               ],
                             ),
                           ),

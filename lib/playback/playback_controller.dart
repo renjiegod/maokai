@@ -13,7 +13,7 @@ class PlaybackController extends ChangeNotifier {
   PlaybackController({
     required this.api,
     required this.store,
-    required this.account,
+    required this._account,
     required this.engine,
     required EmbyItem item,
     required List<EmbyItem> queue,
@@ -28,11 +28,13 @@ class PlaybackController extends ChangeNotifier {
 
   final EmbyApi api;
   final EmbyStore store;
-  final EmbyAccount account;
   final PlayerEngine engine;
   final List<EmbyItem> queue;
   final bool originalOnly;
   final int? bitrate;
+  EmbyAccount _account;
+
+  EmbyAccount get account => _account;
 
   EmbyItem item;
   PlaybackPlan? plan;
@@ -48,8 +50,20 @@ class PlaybackController extends ChangeNotifier {
   Duration subtitleOffset = Duration.zero;
   Duration _requestedPosition = Duration.zero;
   Duration _resumeOffset = Duration.zero;
+  String? _sourceId;
+  bool _playWhenReady = true;
+  ({
+    EmbyItem entry,
+    Duration start,
+    String? sourceId,
+    bool forceTranscode,
+    bool anchored,
+    bool playWhenReady,
+  })?
+  _pendingLoad;
   Duration? _pendingSeek;
   SessionReporter? _reporter;
+  SessionReporter? _releasingReporter;
   Timer? _heartbeat;
   Timer? _startup;
   CancelToken? _negotiation;
@@ -112,6 +126,7 @@ class PlaybackController extends ChangeNotifier {
   }
 
   Future<void> begin({required bool resume, String? sourceId}) async {
+    final generation = _generation;
     final stored = resume && !item.userData.played
         ? await store.resumePoint(account, item.id).catchError((
             Object error,
@@ -121,7 +136,7 @@ class PlaybackController extends ChangeNotifier {
             return null;
           })
         : null;
-    if (_closed) return;
+    if (!_current(generation)) return;
     final server = resume ? item.userData.positionTicks : 0;
     final ticks = server > 0 ? server : stored;
     final requested = fromTicks(ticks);
@@ -130,7 +145,30 @@ class PlaybackController extends ChangeNotifier {
 
   Future<void> changeVersion(String id) => _load(item, position, sourceId: id);
 
-  Future<void> retry() => _load(item, position, sourceId: plan?.source.id);
+  Future<void> changeRoute(EmbyRoute route) {
+    if (_closed || route.key == account.route.key) return Future.value();
+    _account = account.withRoute(route);
+    if (_generation == 0) {
+      _update();
+      return Future.value();
+    }
+    final releasing = _releasingReporter;
+    if (releasing != null && releasing.account.route.key != route.key) {
+      releasing.cancelPendingReports();
+    }
+    final pending = _pendingLoad;
+    return _load(
+      pending?.entry ?? item,
+      pending?.start ?? position,
+      sourceId: pending == null ? _sourceId : pending.sourceId,
+      forceTranscode: pending?.forceTranscode ?? _forced,
+      anchored: pending?.anchored ?? _resumeOffset > Duration.zero,
+      playWhenReady: pending?.playWhenReady ?? _playWhenReady,
+    );
+  }
+
+  Future<void> retry() =>
+      _load(item, position, sourceId: _sourceId, playWhenReady: _playWhenReady);
 
   Future<void> moveEpisode(int delta) async {
     final next = index + delta;
@@ -149,27 +187,39 @@ class PlaybackController extends ChangeNotifier {
     bool playWhenReady = true,
   }) {
     if (_closed) return Future.value();
+    final attemptAccount = account;
     final generation = ++_generation;
     final id = (retainRetry ? _diagnosticId : null) ?? DiagnosticLog.newId();
     _diagnosticId = id;
     _negotiation?.cancel();
     _startup?.cancel();
     _heartbeat?.cancel();
+    _pendingLoad = (
+      entry: entry,
+      start: start,
+      sourceId: sourceId,
+      forceTranscode: forceTranscode,
+      anchored: anchored,
+      playWhenReady: playWhenReady,
+    );
     loading = true;
     error = null;
     _update();
     final pending = _transition.then((_) async {
       if (!_current(generation)) return;
-      await _releaseAttempt();
+      await _releaseAttempt(nextRoute: attemptAccount.route);
       if (!_current(generation)) return;
 
+      _pendingLoad = null;
       item = entry;
       snapshot = PlayerSnapshot(
         generation: generation,
         state: EngineState.buffering,
       );
       _requestedPosition = start;
-      _resumeOffset = Duration.zero;
+      _resumeOffset = anchored ? start : Duration.zero;
+      _sourceId = sourceId;
+      _playWhenReady = playWhenReady;
       _pendingSeek = null;
       firstFrameMilliseconds = null;
       _startupWatch
@@ -191,7 +241,7 @@ class PlaybackController extends ChangeNotifier {
         supportsPictureInPicture = caps['supportsPip'] == true;
         stage = 'playback_info';
         final info = await api.playbackInfo(
-          account,
+          attemptAccount,
           entry.id,
           deviceProfile: deviceProfile(caps, bitrate: bitrate),
           mediaSourceId: sourceId,
@@ -207,7 +257,7 @@ class PlaybackController extends ChangeNotifier {
           if (info.playSessionId case final String sessionId) {
             unawaited(
               api
-                  .stopEncodings(account, sessionId, diagnosticId: id)
+                  .stopEncodings(attemptAccount, sessionId, diagnosticId: id)
                   .catchError((Object _) {}),
             );
           }
@@ -216,7 +266,7 @@ class PlaybackController extends ChangeNotifier {
         stage = 'choose_source';
         final negotiated = PlaybackPlan.resolve(
           api: api,
-          account: account,
+          account: attemptAccount,
           item: entry,
           info: info,
           sourceId: sourceId,
@@ -240,10 +290,10 @@ class PlaybackController extends ChangeNotifier {
           for (final source in info.mediaSources) source.id: source,
         }.values.toList();
         plan = negotiated;
-        _resumeOffset = anchored ? start : Duration.zero;
+        _sourceId = negotiated.source.id;
         _reporter = SessionReporter(
           api,
-          account,
+          attemptAccount,
           entry,
           negotiated,
           diagnosticId: id,
@@ -254,8 +304,8 @@ class PlaybackController extends ChangeNotifier {
             generation: generation,
             diagnosticId: id,
             url: negotiated.url,
-            route: account.route,
-            headers: api.mediaHeaders(account, negotiated.url),
+            route: attemptAccount.route,
+            headers: api.mediaHeaders(attemptAccount, negotiated.url),
             position: anchored ? Duration.zero : start,
             subtitles: negotiated.subtitles,
             hls: negotiated.hls,
@@ -268,9 +318,9 @@ class PlaybackController extends ChangeNotifier {
         if (engine.supportsSubtitleDelay && subtitleOffset != Duration.zero) {
           await engine.subtitleDelay(subtitleOffset);
         }
-        if (_hasMotion || !_current(generation)) return;
+        if (!loading || !_current(generation)) return;
         _startup = Timer(engine.startupTimeout, () {
-          if (_current(generation) && !_hasMotion) {
+          if (_current(generation) && loading) {
             _handleFailure('startup_timeout', stage: 'first_frame');
           }
         });
@@ -331,13 +381,15 @@ class PlaybackController extends ChangeNotifier {
       );
       return;
     }
-    if (loading &&
-        (next.state == EngineState.playing ||
-            next.state == EngineState.paused) &&
-        next.duration > Duration.zero &&
-        _requestedPosition == Duration.zero) {
-      // A paused zero-position open may not render until the user presses play.
-      loading = !_hasMotion && next.state == EngineState.playing;
+    if (next.state == EngineState.playing) {
+      _playWhenReady = true;
+    } else if (next.state == EngineState.paused) {
+      if (_hasMotion) _playWhenReady = false;
+      if (!_playWhenReady && next.duration > Duration.zero) {
+        // Some engines report readiness before rendering a paused frame.
+        loading = false;
+        _startup?.cancel();
+      }
     }
     if (_pendingSelections &&
         (next.audioTracks.isNotEmpty || next.subtitleTracks.isNotEmpty)) {
@@ -447,9 +499,11 @@ class PlaybackController extends ChangeNotifier {
         _load(
           item,
           start,
-          sourceId: active?.source.id,
+          sourceId: _sourceId,
           forceTranscode: _forced,
           retainRetry: true,
+          anchored: _resumeOffset > Duration.zero,
+          playWhenReady: _playWhenReady,
         ),
       );
       return;
@@ -459,9 +513,10 @@ class PlaybackController extends ChangeNotifier {
         _load(
           item,
           start,
-          sourceId: active?.source.id,
+          sourceId: _sourceId,
           forceTranscode: true,
           retainRetry: true,
+          playWhenReady: _playWhenReady,
         ),
       );
       return;
@@ -540,7 +595,7 @@ class PlaybackController extends ChangeNotifier {
 
   Future<void> _saveResume(SessionReporter reporter, int ticks) async {
     try {
-      await store.saveResumePoint(account, reporter.item.id, ticks);
+      await store.saveResumePoint(reporter.account, reporter.item.id, ticks);
     } catch (error, stack) {
       recordFailure(
         error,
@@ -551,32 +606,46 @@ class PlaybackController extends ChangeNotifier {
     }
   }
 
-  Future<void> _releaseAttempt({bool keepDisplay = false}) async {
+  Future<void> _releaseAttempt({
+    bool keepDisplay = false,
+    EmbyRoute? nextRoute,
+  }) async {
     _heartbeat?.cancel();
     _startup?.cancel();
     final reporter = _reporter;
     _reporter = null;
-    if (reporter == null) return;
-    final payload = _payload(reporter);
-    final stopped = reporter.stop(payload);
-    if (_hasMotion) {
-      final ticks = _finished ? 0 : toTicks(position);
-      unawaited(_saveResume(reporter, ticks));
-    }
-    if (!keepDisplay) {
-      plan = null;
-      try {
-        await engine.stop();
-      } catch (failure, stack) {
-        recordFailure(
-          failure,
-          stack,
-          operation: '停止播放器',
-          id: reporter.diagnosticId,
-        );
+    Future<void>? stopped;
+    if (reporter != null) {
+      _releasingReporter = reporter;
+      final switching =
+          nextRoute != null && nextRoute.key != reporter.account.route.key;
+      stopped = reporter.stop(
+        _payload(reporter),
+        timeout: switching ? const Duration(seconds: 2) : null,
+      );
+      if (_hasMotion) {
+        final ticks = _finished ? 0 : toTicks(position);
+        unawaited(_saveResume(reporter, ticks));
       }
     }
-    await stopped;
+    try {
+      if (!keepDisplay && plan != null) {
+        plan = null;
+        try {
+          await engine.stop();
+        } catch (failure, stack) {
+          recordFailure(
+            failure,
+            stack,
+            operation: '停止播放器',
+            id: reporter?.diagnosticId ?? _diagnosticId,
+          );
+        }
+      }
+      await stopped;
+    } finally {
+      if (identical(_releasingReporter, reporter)) _releasingReporter = null;
+    }
   }
 
   Future<void> _control(
@@ -607,6 +676,7 @@ class PlaybackController extends ChangeNotifier {
       await _load(item, Duration.zero, sourceId: plan?.source.id);
     } else {
       final playing = snapshot.state == EngineState.playing;
+      _playWhenReady = !playing;
       await _control(
         playing ? '暂停播放' : '继续播放',
         playing ? engine.pause : engine.play,
@@ -641,7 +711,7 @@ class PlaybackController extends ChangeNotifier {
         sourceId: plan!.source.id,
         forceTranscode: _forced,
         anchored: true,
-        playWhenReady: snapshot.state == EngineState.playing,
+        playWhenReady: _playWhenReady,
       );
     }
   }
