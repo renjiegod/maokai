@@ -3,14 +3,16 @@ import 'dart:convert';
 import 'dart:typed_data';
 
 import 'package:dio/dio.dart';
-import 'package:flutter/widgets.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:maokai/diagnostics.dart';
 import 'package:maokai/emby/emby.dart';
 import 'package:maokai/playback/playback_controller.dart';
 import 'package:maokai/playback/playback_plan.dart';
 import 'package:maokai/playback/player_engine.dart';
+import 'package:maokai/playback/player_page.dart';
 import 'package:maokai/playback/session_reporter.dart';
+import 'package:maokai/ui/app_controller.dart';
+import 'package:material_ui/material_ui.dart';
 
 final account = EmbyAccount(
   serverId: 'test-server',
@@ -22,6 +24,10 @@ final account = EmbyAccount(
   deviceId: 'test-device',
 );
 const movie = EmbyItem(id: 'movie', name: 'Sample', type: 'Movie');
+final alternateRoute = EmbyRoute(
+  baseUri: Uri.parse('https://alternate.example/emby/'),
+  proxy: const EmbyProxy(host: '192.168.1.20', port: 7897),
+);
 
 const original = EmbyMediaSource(
   id: 'original',
@@ -53,6 +59,222 @@ const transcode = EmbyMediaSource(
 );
 
 void main() {
+  testWidgets(
+    'the player resumes a paused episode on the chosen route and keeps it for the next episode',
+    (tester) async {
+      const firstEpisode = EmbyItem(
+        id: 'episode-1',
+        name: '第一集',
+        type: 'Episode',
+      );
+      const nextEpisode = EmbyItem(
+        id: 'episode-2',
+        name: '第二集',
+        type: 'Episode',
+      );
+      const position = Duration(seconds: 48);
+      const duration = Duration(minutes: 15);
+      final transport = _Transport();
+      final engine = _Engine();
+      final store = _RouteStore([account.route, alternateRoute]);
+      final app = AppController(EmbyApi(transport: transport), store)
+        ..account = account
+        ..accounts = [account];
+      addTearDown(app.dispose);
+      await tester.pumpWidget(
+        MaterialApp(
+          home: PlayerPage(
+            controller: app,
+            account: account,
+            item: firstEpisode,
+            queue: const [firstEpisode, nextEpisode],
+            originalOnly: true,
+            resume: false,
+            engine: engine,
+          ),
+        ),
+      );
+      await tester.pump();
+      final first = engine.opens.single;
+      engine.events.add(
+        PlayerSnapshot(
+          generation: first.generation,
+          state: EngineState.paused,
+          position: position,
+          duration: duration,
+          firstFrame: true,
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      await tester.tap(find.text('线路'));
+      await tester.pumpAndSettle();
+      expect(find.text('切换线路'), findsOneWidget);
+      expect(
+        transport.paths.where((path) => path.endsWith('/System/Info/Public')),
+        hasLength(2),
+      );
+      final alternate = find.text('HTTP 代理 · 192.168.1.20:7897');
+      await tester.tap(alternate);
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 250));
+
+      final switched = engine.opens.last;
+      expect(engine.opens, hasLength(2));
+      expect(switched.url.host, alternateRoute.baseUri.host);
+      expect(switched.url.path, '/emby/Videos/episode-1/stream');
+      expect(switched.url.queryParameters['MediaSourceId'], original.id);
+      expect(switched.route, same(alternateRoute));
+      expect(switched.position, position);
+      expect(switched.playWhenReady, isFalse);
+      expect(app.account!.route, same(alternateRoute));
+      expect(store.selected!.route, same(alternateRoute));
+      final stopped = transport.paths.indexWhere(
+        (path) => path.endsWith('/Sessions/Playing/Stopped'),
+      );
+      expect(transport.routes[stopped], same(account.route));
+      expect(transport.payloads[stopped]?['PositionTicks'], toTicks(position));
+      expect(transport.paths.last, '/emby/Items/episode-1/PlaybackInfo');
+      expect(transport.routes.last, same(alternateRoute));
+      expect(transport.payloads.last?['MediaSourceId'], original.id);
+
+      engine.events.add(
+        PlayerSnapshot(
+          generation: switched.generation,
+          state: EngineState.paused,
+          duration: duration,
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(find.byType(CircularProgressIndicator), findsNothing);
+      expect(find.text('00:48'), findsOneWidget);
+
+      engine.events.add(
+        PlayerSnapshot(
+          generation: switched.generation,
+          state: EngineState.ended,
+          position: duration,
+          duration: duration,
+        ),
+      );
+      await tester.pump();
+      final next = engine.opens.last;
+      expect(engine.opens, hasLength(3));
+      expect(next.route, same(alternateRoute));
+      expect(next.url.path, '/emby/Videos/episode-2/stream');
+      engine.events.add(
+        PlayerSnapshot(
+          generation: next.generation,
+          state: EngineState.error,
+          errorCode: 'http_403',
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(find.text('重试'), findsOneWidget);
+      await tester.tap(find.text('线路'));
+      await tester.pumpAndSettle();
+      expect(
+        tester
+            .widget<ListTile>(
+              find.ancestor(of: alternate, matching: find.byType(ListTile)),
+            )
+            .selected,
+        isTrue,
+      );
+      await tester.pumpWidget(const SizedBox.shrink());
+    },
+  );
+
+  for (final moveFirst in [false, true]) {
+    test(
+      moveFirst
+          ? 'switching during a stalled episode change keeps the queued episode'
+          : 'a stalled stop report on the old route cannot block the switch',
+      () async {
+        const nextEpisode = EmbyItem(
+          id: 'episode-2',
+          name: '第二集',
+          type: 'Episode',
+        );
+        const position = Duration(seconds: 15);
+        final transport = _Transport(waitForStop: true);
+        final api = EmbyApi(transport: transport);
+        final engine = _Engine();
+        final controller = PlaybackController(
+          api: api,
+          store: _RouteStore([account.route, alternateRoute]),
+          account: account,
+          engine: engine,
+          item: movie,
+          queue: const [movie, nextEpisode],
+          originalOnly: true,
+          bitrate: null,
+        );
+        addTearDown(() async {
+          await controller.close();
+          controller.dispose();
+          api.close();
+        });
+        await controller.begin(resume: false);
+        engine.events.add(
+          PlayerSnapshot(
+            generation: engine.opens.single.generation,
+            state: EngineState.playing,
+            position: position,
+            firstFrame: true,
+          ),
+        );
+        await Future<void>.delayed(Duration.zero);
+
+        final moving = moveFirst ? controller.moveEpisode(1) : null;
+        if (moveFirst) await transport.stopping.future;
+        final switching = controller.changeRoute(alternateRoute);
+        final token = await transport.stopping.future;
+        await switching;
+        await moving;
+        expect(token.isCancelled, isTrue);
+        expect(engine.opens, hasLength(2));
+        expect(engine.opens.last.route, same(alternateRoute));
+        expect(controller.item, moveFirst ? nextEpisode : movie);
+        expect(
+          engine.opens.last.position,
+          moveFirst ? Duration.zero : position,
+        );
+      },
+    );
+  }
+
+  test('the controller honors the engine first-frame deadline', () async {
+    final api = EmbyApi(transport: _Transport());
+    final engine = _Engine(startupTimeout: const Duration(seconds: 60));
+    final controller = PlaybackController(
+      api: api,
+      store: _UnusedStore(),
+      account: account,
+      engine: engine,
+      item: movie,
+      queue: const [],
+      originalOnly: true,
+      bitrate: null,
+    );
+    addTearDown(() async {
+      await controller.close();
+      controller.dispose();
+      api.close();
+    });
+    final deadlines = <Duration>[];
+    await runZoned(
+      () => controller.begin(resume: false),
+      zoneSpecification: ZoneSpecification(
+        createTimer: (self, parent, zone, duration, callback) {
+          deadlines.add(duration);
+          return parent.createTimer(zone, duration, callback);
+        },
+      ),
+    );
+    expect(deadlines, contains(engine.startupTimeout));
+  });
+
   test(
     'playback retry keeps its diagnostic ID and the final native error',
     () async {
@@ -210,13 +432,16 @@ void main() {
 }
 
 class _Transport implements EmbyTransport {
-  _Transport({this.waitForStart = false});
+  _Transport({this.waitForStart = false, this.waitForStop = false});
 
   final bool waitForStart;
+  final bool waitForStop;
   final firstRequest = Completer<void>();
   final startMayFinish = Completer<void>();
+  final stopping = Completer<CancelToken>();
   final paths = <String>[];
   final payloads = <Map<String, dynamic>?>[];
+  final routes = <EmbyRoute>[];
 
   @override
   Future<EmbyTransportResponse> send(
@@ -228,6 +453,7 @@ class _Transport implements EmbyTransport {
     CancelToken? cancelToken,
   }) async {
     paths.add(uri.path);
+    routes.add(route);
     payloads.add(
       body == null
           ? null
@@ -236,6 +462,22 @@ class _Transport implements EmbyTransport {
     if (!firstRequest.isCompleted) {
       firstRequest.complete();
       if (waitForStart) await startMayFinish.future;
+    }
+    if (waitForStop && uri.path.endsWith('/Sessions/Playing/Stopped')) {
+      stopping.complete(cancelToken!);
+      await cancelToken.whenCancel;
+      throw const EmbyException(EmbyErrorKind.cancelled, '请求已取消。');
+    }
+    if (uri.path.endsWith('/System/Info/Public')) {
+      return EmbyTransportResponse(
+        statusCode: 200,
+        headers: const {},
+        body: Uint8List.fromList(
+          utf8.encode(
+            jsonEncode({'Id': account.serverId, 'Version': '4.10.2.0'}),
+          ),
+        ),
+      );
     }
     if (uri.path.endsWith('/PlaybackInfo')) {
       return EmbyTransportResponse(
@@ -266,9 +508,40 @@ class _Transport implements EmbyTransport {
 
 class _UnusedStore extends Fake implements EmbyStore {}
 
+class _RouteStore extends Fake implements EmbyStore {
+  _RouteStore(this.savedRoutes);
+
+  final List<EmbyRoute> savedRoutes;
+  EmbyAccount? selected;
+
+  @override
+  Future<List<EmbyRoute>> routes(EmbyAccount account) async => savedRoutes;
+
+  @override
+  Future<void> setActive(EmbyAccount account) async => selected = account;
+
+  @override
+  Future<List<EmbyAccount>> accounts() async => [?selected];
+
+  @override
+  Future<void> saveResumePoint(
+    EmbyAccount account,
+    String itemId,
+    int positionTicks,
+  ) async {}
+
+  @override
+  Future<void> close() async {}
+}
+
 class _Engine extends PlayerEngine {
+  _Engine({this.startupTimeout = const Duration(seconds: 35)});
+
+  @override
+  final Duration startupTimeout;
   final opened = StreamController<PlayerOpen>.broadcast();
   final events = StreamController<PlayerSnapshot>.broadcast();
+  final opens = <PlayerOpen>[];
 
   @override
   Stream<PlayerSnapshot> get snapshots => events.stream;
@@ -277,7 +550,11 @@ class _Engine extends PlayerEngine {
   @override
   Future<Map<String, Object?>> capabilities() async => const {};
   @override
-  Future<void> open(PlayerOpen request) async => opened.add(request);
+  Future<void> open(PlayerOpen request) async {
+    opens.add(request);
+    opened.add(request);
+  }
+
   @override
   Future<void> play() async {}
   @override

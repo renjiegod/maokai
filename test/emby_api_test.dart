@@ -202,6 +202,43 @@ void main() {
   });
 
   test(
+    'route latency uses the saved path and proxy without Emby credentials',
+    () async {
+      final transport = _RecordingTransport(
+        (_) => _json({'Id': 'server-a', 'Version': '4.10.2.0'}),
+      );
+      final api = EmbyApi(transport: transport);
+      addTearDown(api.close);
+      const proxy = EmbyProxy(host: '192.168.1.20', port: 7897);
+      final route = EmbyRoute(
+        baseUri: Uri.parse('https://media.example.test/custom/api/'),
+        proxy: proxy,
+      );
+
+      expect(
+        await api.measureRoute(route, serverId: 'server-a'),
+        isA<Duration>(),
+      );
+      final request = transport.requests.single;
+      expect(request.route, same(route));
+      expect(request.uri.path, '/custom/api/System/Info/Public');
+      expect(request.method, 'GET');
+      expect(request.headers.keys, isNot(contains('X-Emby-Token')));
+      expect(request.headers.keys, isNot(contains('X-Emby-Authorization')));
+      await expectLater(
+        api.measureRoute(route, serverId: 'another-server'),
+        throwsA(
+          isA<EmbyException>().having(
+            (error) => error.kind,
+            'kind',
+            EmbyErrorKind.wrongServer,
+          ),
+        ),
+      );
+    },
+  );
+
+  test(
     'discovery does not downgrade back to HTTP after following HTTPS',
     () async {
       final transport = _RecordingTransport(

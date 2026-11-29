@@ -5,6 +5,7 @@ import '../diagnostics.dart';
 import '../emby/emby.dart';
 import 'app_controller.dart';
 import 'theme.dart';
+import 'update_view.dart';
 import 'widgets.dart';
 
 class ServerFormPage extends StatefulWidget {
@@ -316,6 +317,7 @@ class _ServerFormPageState extends State<ServerFormPage> {
             const SizedBox(height: 25),
           ],
           Text(title, style: Theme.of(context).textTheme.headlineMedium),
+          if (widget.initial) const UpdateEntry(),
           if (_routeOnly) ...[
             const SizedBox(height: 9),
             Text(

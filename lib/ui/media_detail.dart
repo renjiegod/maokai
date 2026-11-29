@@ -20,8 +20,7 @@ Future<void> openPlayer(
   await Navigator.of(context).push<void>(
     MaterialPageRoute(
       builder: (_) => PlayerPage(
-        api: controller.api,
-        store: controller.store,
+        controller: controller,
         account: account,
         item: item,
         queue: queue,
@@ -68,7 +67,12 @@ class _MediaDetailPageState extends State<MediaDetailPage> {
   CancelToken? _request;
 
   EmbyApi get _api => widget.controller.api;
-  EmbyAccount get _account => widget.account;
+  EmbyAccount get _account {
+    final active = widget.controller.account;
+    return active != null && active.key == widget.account.key
+        ? active
+        : widget.account;
+  }
 
   @override
   void initState() {

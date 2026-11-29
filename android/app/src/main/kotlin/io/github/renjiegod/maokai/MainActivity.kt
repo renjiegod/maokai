@@ -11,6 +11,7 @@ class MainActivity : FlutterActivity() {
     private var clients: RouteClientPool? = null
     private var network: NetworkBridge? = null
     private var player: PlayerBridge? = null
+    private var updates: UpdateBridge? = null
 
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
@@ -18,12 +19,15 @@ class MainActivity : FlutterActivity() {
         val pool = RouteClientPool()
         clients = pool
         network = NetworkBridge(messenger, pool)
+        updates = UpdateBridge(this, messenger)
         val bridge = PlayerBridge(this, messenger, pool)
         player = bridge
         flutterEngine.platformViewsController.registry.registerViewFactory("maokai/player", bridge.viewFactory)
     }
 
     override fun cleanUpFlutterEngine(flutterEngine: FlutterEngine) {
+        updates?.dispose()
+        updates = null
         player?.dispose()
         player = null
         network?.dispose()

@@ -79,6 +79,31 @@ class EmbyApi {
         const EmbyException(EmbyErrorKind.invalidAddress, '找不到 Emby 的服务端接口。');
   }
 
+  Future<Duration> measureRoute(
+    EmbyRoute route, {
+    required String serverId,
+    CancelToken? cancelToken,
+  }) async {
+    final elapsed = Stopwatch()..start();
+    await _request(
+      route,
+      _endpoint(route.baseUri, _publicPath),
+      _publicPath,
+      (response, uri) {
+        final server = _readServer(response, uri, route.proxy);
+        if (server.id != serverId) {
+          throw const EmbyException(
+            EmbyErrorKind.wrongServer,
+            '此线路指向另一台 Emby 服务器。',
+          );
+        }
+      },
+      cancelToken: cancelToken,
+      context: const {'purpose': 'route_latency'},
+    );
+    return elapsed.elapsed;
+  }
+
   static EmbyServer _readServer(
     EmbyTransportResponse response,
     Uri uri,
@@ -483,6 +508,7 @@ class EmbyApi {
     EmbyPlaybackEvent event,
     Map<String, Object?> payload, {
     String? diagnosticId,
+    CancelToken? cancelToken,
   }) async {
     final suffix = switch (event) {
       EmbyPlaybackEvent.started => '',
@@ -496,6 +522,7 @@ class EmbyApi {
       method: 'POST',
       data: payload,
       diagnosticId: diagnosticId,
+      cancelToken: cancelToken,
     );
   }
 
@@ -503,6 +530,7 @@ class EmbyApi {
     EmbyAccount account,
     String playSessionId, {
     String? diagnosticId,
+    CancelToken? cancelToken,
   }) async {
     if (playSessionId.isEmpty) return;
     await _call(
@@ -512,6 +540,7 @@ class EmbyApi {
       method: 'DELETE',
       query: {'DeviceId': account.deviceId, 'PlaySessionId': playSessionId},
       diagnosticId: diagnosticId,
+      cancelToken: cancelToken,
     );
   }
 

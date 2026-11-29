@@ -1,0 +1,379 @@
+#!/usr/bin/env python3
+"""Build Maokai packages and publish them to a static HTTP directory."""
+
+import argparse
+from contextlib import contextmanager
+import json
+import os
+from pathlib import Path
+import platform
+import plistlib
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+from urllib.parse import urlsplit
+from zipfile import ZIP_DEFLATED, ZipFile
+
+from release_native import file_hash, prepare_native_assets
+
+
+ROOT = Path(__file__).resolve().parents[1]
+VERSION = r"(?:0|[1-9]\d{0,8})(?:\.(?:0|[1-9]\d{0,8})){2}"
+APK_ABI_CODES = {"arm64-v8a": 2, "armeabi-v7a": 1, "x86_64": 4}
+ASSETS = {
+    "android": tuple(
+        f"app-{abi}-{flavor}-release.apk"
+        for flavor in ("mobile", "tv")
+        for abi in ("arm64-v8a", "armeabi-v7a")
+    ),
+    "macos": ("Maokai-macOS-arm64.dmg", "Maokai-macOS-arm64.pkg"),
+    "windows": ("Maokai-Windows-x64.zip", "Maokai-Windows-x64-Setup.exe"),
+}
+ANDROID_X64_ASSETS = tuple(f"app-x86_64-{flavor}-release.apk" for flavor in ("mobile", "tv"))
+MAX_PACKAGE_SIZE = 1024 * 1024 * 1024
+
+
+def run(*command, cwd=ROOT, capture=False, env=None):
+    result = subprocess.run(command, cwd=cwd, env=env, check=True, text=True, capture_output=capture)
+    return result.stdout.strip() if capture else None
+
+
+def version_parts(version):
+    if not isinstance(version, str) or not re.fullmatch(VERSION, version):
+        raise ValueError("正式版版本号需要采用 X.Y.Z。")
+    return tuple(int(number) for number in version.split("."))
+
+
+def check_update_url(value):
+    if not value:
+        return
+    uri = urlsplit(value)
+    loopback = uri.hostname in {"localhost", "127.0.0.1", "::1"}
+    if (
+        not uri.hostname
+        or uri.username is not None
+        or not uri.path.endswith("/latest.json")
+        or not re.fullmatch(r"[A-Za-z0-9._~:/%+\[\]@-]+", value)
+        or not 1 <= (uri.port if uri.port is not None else 443) <= 65535
+        or not (uri.scheme == "https" or (uri.scheme == "http" and loopback))
+    ):
+        raise ValueError("更新地址需要指向 HTTPS 的 latest.json，本机回环测试可使用 HTTP。")
+
+
+def package_names(target, receipt):
+    names = ASSETS[target]
+    if target == "android" and receipt.get("android_x64"):
+        return names + ANDROID_X64_ASSETS
+    return names
+
+
+def build_android(flutter, update_flags, stage, receipt, reuse):
+    if not reuse:
+        run(flutter, "analyze", "--no-pub")
+        run(flutter, "test", "--no-pub")
+        environment = {**os.environ, "MAOKAI_RELEASE_OFFLINE": "1"}
+        target_platforms = "android-arm,android-arm64"
+        if receipt.get("android_x64"):
+            target_platforms += ",android-x64"
+        for flavor in ("mobile", "tv"):
+            run(
+                flutter, "build", "apk", "--release", "--no-pub", "--flavor", flavor,
+                "--split-per-abi", "--target-platform", target_platforms, *update_flags,
+                env=environment,
+            )
+        wrapper = "gradlew.bat" if sys.platform == "win32" else "gradlew"
+        android = ROOT / "android"
+        run(android / wrapper, "--offline", ":app:testMobileDebugUnitTest", ":app:testTvDebugUnitTest", cwd=android)
+
+    properties = (ROOT / "android/local.properties").read_text(encoding="utf-8")
+    sdk = re.search(r"^sdk.dir=(.+)$", properties, re.MULTILINE)
+    if sdk is None:
+        raise ValueError("找不到 Android SDK。")
+    sdk_path = Path(sdk[1].replace(r"\:", ":").replace("\\\\", "\\"))
+    tools = max(
+        (path for path in (sdk_path / "build-tools").iterdir() if re.fullmatch(VERSION, path.name)),
+        key=lambda path: version_parts(path.name),
+    )
+    aapt = tools / ("aapt2.exe" if sys.platform == "win32" else "aapt2")
+    signer = tools / ("apksigner.bat" if sys.platform == "win32" else "apksigner")
+    certificates = set()
+    for name in package_names("android", receipt):
+        apk = ROOT / "build/app/outputs/flutter-apk" / name
+        abi, flavor = re.fullmatch(r"app-(.+)-(mobile|tv)-release\.apk", name).groups()
+        package = "io.github.renjiegod.maokai" + (".tv" if flavor == "tv" else "")
+        badging = run(aapt, "dump", "badging", apk, capture=True)
+        code = APK_ABI_CODES[abi] * 1000 + receipt["build"]
+        if (
+            f"package: name='{package}' " not in badging
+            or f"versionName='{receipt['version']}'" not in badging
+            or f"versionCode='{code}'" not in badging
+        ):
+            raise ValueError(f"APK 的应用标识、版本或构建号不匹配：{name}")
+        with ZipFile(apk) as archive:
+            if f"lib/{abi}/libapp.so" not in archive.namelist():
+                raise ValueError(f"APK 缺少指定架构的应用文件：{name}")
+        signing = run(signer, "verify", "--print-certs", apk, capture=True)
+        certificate = re.findall(r"certificate SHA-256 digest: ([a-fA-F0-9]{64})", signing)
+        if not certificate:
+            raise ValueError(f"APK 签名校验失败：{name}")
+        certificates.add(frozenset(digest.lower() for digest in certificate))
+        shutil.copyfile(apk, stage / name)
+    if len(certificates) != 1:
+        raise ValueError("Android 手机和电视安装包须使用同一构建签名。")
+
+
+def build_macos(flutter, update_flags, stage, receipt, reuse):
+    if not reuse:
+        run(flutter, "build", "macos", "--release", "--no-pub", *update_flags)
+    app = ROOT / "build/macos/Build/Products/Release/maokai.app"
+    with (app / "Contents/Info.plist").open("rb") as stream:
+        info = plistlib.load(stream)
+    if info["CFBundleShortVersionString"] != receipt["version"] or str(info["CFBundleVersion"]) != str(receipt["build"]):
+        raise ValueError("macOS 应用的版本或构建号不匹配。")
+    run("codesign", "--verify", "--deep", "--strict", app)
+    for binary in (app / "Contents").rglob("*"):
+        if not binary.is_file() or binary.is_symlink():
+            continue
+        if "Mach-O" in run("file", "-b", binary, capture=True) and run("lipo", "-archs", binary, capture=True) != "arm64":
+            raise ValueError(f"macOS 安装包需要 arm64 文件：{binary.name}")
+    with tempfile.TemporaryDirectory(prefix="dmg-", dir=stage) as folder:
+        package = Path(folder)
+        run("ditto", app, package / "maokai.app")
+        (package / "Applications").symlink_to("/Applications")
+        run("hdiutil", "create", "-volname", "Maokai", "-format", "UDZO", "-srcfolder", package, stage / ASSETS["macos"][0])
+    run("bash", ROOT / "macos/packaging/build-update-package.sh", app, stage / ASSETS["macos"][1])
+
+
+def build_windows(flutter, update_flags, stage, receipt, reuse):
+    program_files = Path(os.environ["ProgramFiles(x86)"])
+    inno = Path(os.environ.get("MAOKAI_INNO_SETUP", program_files / "Inno Setup 6/ISCC.exe"))
+    if not inno.is_file():
+        raise ValueError("找不到 Inno Setup 6。可用 MAOKAI_INNO_SETUP 指定 ISCC.exe。")
+    if not reuse:
+        run(flutter, "build", "windows", "--release", "--no-pub", *update_flags)
+    release = ROOT / "build/windows/x64/runner/Release"
+    if not (release / "maokai.exe").is_file() or not (release / "data/app.so").is_file():
+        raise ValueError("Windows x64 构建缺少应用文件。")
+    vswhere = program_files / "Microsoft Visual Studio/Installer/vswhere.exe"
+    visual_studio = run(
+        vswhere, "-latest", "-products", "*", "-requires",
+        "Microsoft.VisualStudio.Component.VC.Tools.x86.x64", "-property", "installationPath", capture=True,
+    )
+    if not visual_studio:
+        raise ValueError("找不到 Visual Studio x64 C++ 工具链。")
+    redist = max(
+        (directory for directory in (Path(visual_studio) / "VC/Redist/MSVC").glob("*/x64/Microsoft.VC*.CRT") if directory.is_dir()),
+        key=lambda directory: tuple(int(part) for part in directory.parent.parent.name.split(".")),
+        default=None,
+    )
+    if redist is None:
+        raise ValueError("找不到 Visual C++ x64 运行库。")
+    for dll in redist.glob("*.dll"):
+        shutil.copyfile(dll, release / dll.name)
+    with ZipFile(stage / ASSETS["windows"][0], "w", ZIP_DEFLATED) as portable:
+        for filename in sorted(release.rglob("*")):
+            if filename.is_file():
+                portable.write(filename, filename.relative_to(release))
+    run(inno, f"/DAppVersion={receipt['version']}", f"/O{stage}", ROOT / "windows/packaging/Maokai.iss")
+
+
+def build(args):
+    target = args.platform
+    host = platform.system()
+    if args.android_x64 and target != "android":
+        raise ValueError("--android-x64 仅适用于 Android 构建。")
+    if target == "macos" and (host != "Darwin" or platform.machine() != "arm64"):
+        raise ValueError("macOS arm64 包需要在 Apple Silicon Mac 上构建。")
+    if target == "windows" and (host != "Windows" or platform.machine().lower() not in {"amd64", "x86_64"}):
+        raise ValueError("Windows 包需要在安装了 Visual Studio 和 Inno Setup 的 x64 Windows 上构建。")
+    if target == "android":
+        signing = [
+            os.environ.get(f"MAOKAI_ANDROID_{name}")
+            for name in ("KEYSTORE", "STORE_PASSWORD", "KEY_ALIAS", "KEY_PASSWORD")
+        ]
+        if any(signing) and not all(signing):
+            raise ValueError("请完整配置 Android 分发签名的四个环境变量。")
+    check_update_url(args.update_url)
+    if args.update_repository and not re.fullmatch(r"[a-zA-Z0-9-]+/[a-zA-Z0-9_.-]+", args.update_repository):
+        raise ValueError("GitHub 更新仓库使用 owner/repo 格式。")
+    if args.update_url and args.update_repository:
+        raise ValueError("请选择一个应用更新源。")
+    pubspec = (ROOT / "pubspec.yaml").read_text(encoding="utf-8")
+    match = re.search(rf"^version:\s*({VERSION})\+([1-9]\d*)[ \t]*$", pubspec, re.MULTILINE)
+    if match is None:
+        raise ValueError("请在 pubspec.yaml 配置 X.Y.Z+构建号。")
+    receipt = {
+        "version": match[1],
+        "build": int(match[2]),
+        "update_url": args.update_url,
+        "update_repository": args.update_repository,
+    }
+    if args.android_x64:
+        receipt["android_x64"] = True
+    output = args.output.resolve()
+    output.mkdir(parents=True, exist_ok=True)
+    destination = output / target
+    if destination.exists():
+        raise ValueError(f"打包目录已存在：{destination}。请为本次构建使用新目录。")
+
+    flutter = shutil.which("flutter")
+    if not args.reuse_build:
+        if not flutter:
+            raise ValueError("请先将已安装的 Flutter SDK 加入 PATH。")
+        run(flutter, "pub", "get", "--enforce-lockfile", "--offline")
+        prepare_native_assets(ROOT, args.native_cache, target, android_x64=args.android_x64)
+
+    update_flags = (
+        f"--dart-define=MAOKAI_UPDATE_URL={args.update_url}",
+        f"--dart-define=MAOKAI_UPDATE_REPOSITORY={args.update_repository}",
+    )
+    builder = {"android": build_android, "macos": build_macos, "windows": build_windows}[target]
+    with tempfile.TemporaryDirectory(prefix=f".{target}-", dir=output) as directory:
+        stage = Path(directory) / target
+        stage.mkdir()
+        builder(flutter, update_flags, stage, receipt, args.reuse_build)
+        for name in package_names(target, receipt):
+            _package_size(stage / name)
+        (stage / "build.json").write_text(json.dumps(receipt) + "\n", encoding="utf-8")
+        stage.rename(destination)
+    print(destination)
+
+
+def _package_size(path):
+    if not path.is_file() or not 0 < (size := path.stat().st_size) <= MAX_PACKAGE_SIZE:
+        raise ValueError(f"缺少有效的安装包：{path}")
+    return size
+
+
+@contextmanager
+def _publish_lock(root):
+    with (root / ".publish.lock").open("a+b") as lock:
+        if sys.platform == "win32":
+            import msvcrt
+
+            if lock.tell() == 0:
+                lock.write(b"\0")
+                lock.flush()
+            lock.seek(0)
+            msvcrt.locking(lock.fileno(), msvcrt.LK_LOCK, 1)
+        else:
+            import fcntl
+
+            fcntl.flock(lock, fcntl.LOCK_EX)
+        yield
+
+
+def publish(args):
+    packages = args.packages.resolve()
+    receipts = {
+        target: json.loads((packages / target / "build.json").read_text(encoding="utf-8"))
+        for target in ASSETS
+    }
+    identities = {
+        (receipt["version"], receipt["build"], receipt["update_url"], receipt.get("update_repository", ""))
+        for receipt in receipts.values()
+    }
+    if len(identities) != 1:
+        raise ValueError("各平台的版本号、构建号和更新地址必须一致。")
+    version, number, update_url, update_repository = identities.pop()
+    if update_repository:
+        raise ValueError("静态更新发布需要使用 --update-url 构建的安装包。")
+    parts = version_parts(version)
+    if type(number) is not int or number < 1:
+        raise ValueError("构建号必须为正整数。")
+    check_update_url(update_url)
+    sources = [
+        packages / target / name
+        for target, receipt in receipts.items()
+        for name in package_names(target, receipt)
+    ]
+    for source in sources:
+        _package_size(source)
+    notes = args.notes.read_text(encoding="utf-8") if args.notes else ""
+    root = args.root.resolve()
+    releases = root / "releases"
+    releases.mkdir(parents=True, exist_ok=True)
+    destination = releases / f"{version}+{number}"
+    latest = root / "latest.json"
+
+    with _publish_lock(root), tempfile.TemporaryDirectory(prefix=".publish-", dir=root) as temporary:
+        stage = Path(temporary) / "release"
+        stage.mkdir(mode=0o755)
+        assets = []
+        for source in sources:
+            package = stage / source.name
+            shutil.copyfile(source, package)
+            package.chmod(0o644)
+            assets.append({"name": package.name, "size": _package_size(package), "sha256": file_hash(package)})
+        manifest = {"schema": 1, "version": version, "build": number, "notes": notes, "assets": assets}
+        encoded = json.dumps(manifest, ensure_ascii=False, indent=2) + "\n"
+        if len(encoded.encode("utf-8")) > 512 * 1024:
+            raise ValueError("更新清单超出 512 KiB，请缩短发布说明。")
+
+        if latest.exists():
+            previous = json.loads(latest.read_text(encoding="utf-8"))
+            if previous != manifest and (
+                parts <= version_parts(previous["version"]) or number <= previous["build"]
+            ):
+                raise ValueError("新发布的版本和构建号必须同时高于当前版本。")
+
+        if destination.exists():
+            archived = json.loads((destination / "release.json").read_text(encoding="utf-8"))
+            if archived != manifest or any(
+                _package_size(destination / asset["name"]) != asset["size"]
+                or file_hash(destination / asset["name"]) != asset["sha256"]
+                for asset in assets
+            ):
+                raise ValueError("该版本目录已有不同的文件。请使用新版本号发布。")
+        else:
+            (stage / "release.json").write_text(encoded, encoding="utf-8")
+            checksums = "".join(f"{asset['sha256']}  {asset['name']}\n" for asset in assets)
+            (stage / "SHA256SUMS").write_bytes(checksums.encode("ascii"))
+            for name in ("release.json", "SHA256SUMS"):
+                (stage / name).chmod(0o644)
+            stage.chmod(0o755)
+            stage.rename(destination)
+
+        staged_manifest = Path(temporary) / "latest.json"
+        shutil.copyfile(destination / "release.json", staged_manifest)
+        staged_manifest.chmod(0o644)
+        staged_manifest.replace(latest)
+    print(latest)
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    commands = parser.add_subparsers(required=True)
+    build_command = commands.add_parser("build", help="在当前构建机生成该平台的安装包")
+    build_command.add_argument("platform", choices=ASSETS)
+    build_command.add_argument("--output", type=Path, required=True)
+    update_source = build_command.add_mutually_exclusive_group()
+    update_source.add_argument("--update-url", default=os.environ.get("MAOKAI_UPDATE_URL", ""))
+    update_source.add_argument("--update-repository", default=os.environ.get("MAOKAI_UPDATE_REPOSITORY", ""))
+    build_command.add_argument("--native-cache", type=Path, help="本地原生依赖文件目录")
+    build_command.add_argument("--android-x64", action="store_true", help="额外构建 x64 APK")
+    build_command.add_argument("--reuse-build", action="store_true", help="打包已使用该更新地址构建的应用")
+    build_command.set_defaults(action=build)
+    publish_command = commands.add_parser("publish", help="汇总三端安装包并更新静态目录的 latest.json")
+    publish_command.add_argument("--packages", type=Path, required=True)
+    publish_command.add_argument("--root", type=Path, required=True)
+    publish_command.add_argument("--notes", type=Path)
+    publish_command.set_defaults(action=publish)
+    args = parser.parse_args()
+    try:
+        args.action(args)
+    except subprocess.CalledProcessError as error:
+        if error.stderr:
+            print(error.stderr, file=sys.stderr)
+        print(f"打包命令失败：{Path(error.cmd[0]).name}（退出码 {error.returncode}）", file=sys.stderr)
+        return 1
+    except (OSError, ValueError, KeyError, IndexError) as error:
+        print(f"发布失败：{error}", file=sys.stderr)
+        return 1
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
