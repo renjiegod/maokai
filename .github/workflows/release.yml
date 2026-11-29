@@ -1,0 +1,17 @@
+name: Build release
+
+on:
+  workflow_dispatch:
+    inputs:
+      release_tag:
+        description: Tag of the draft release targeting this commit
+        required: true
+        type: string
+
+jobs:
+  build:
+    permissions:
+      contents: write
+    uses: ./.github/workflows/package.yml
+    with:
+      release_tag: ${{ inputs.release_tag }}

@@ -1,0 +1,139 @@
+name: Package Maokai
+
+on:
+  workflow_call:
+    inputs:
+      release_tag:
+        type: string
+        default: ''
+
+env:
+  FLUTTER_VERSION: '3.50.0'
+
+jobs:
+  android:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: subosito/flutter-action@v2
+        with:
+          flutter-version: ${{ env.FLUTTER_VERSION }}
+          cache: true
+      - run: flutter pub get --enforce-lockfile
+      - run: flutter analyze --no-pub
+      - run: flutter test --no-pub
+      - run: flutter build apk --no-pub --release --flavor mobile --split-per-abi
+      - run: flutter build apk --no-pub --release --flavor tv --split-per-abi
+      - run: ./gradlew :app:testMobileDebugUnitTest :app:testTvDebugUnitTest
+        working-directory: android
+      - uses: actions/upload-artifact@v6
+        if: inputs.release_tag == ''
+        with:
+          name: maokai-android
+          path: build/app/outputs/flutter-apk/*-release.apk
+          if-no-files-found: error
+      - name: Upload Android APKs to the release draft
+        if: inputs.release_tag != ''
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ inputs.release_tag }}
+        run: bash .github/scripts/upload-release.sh "$RELEASE_TAG" build/app/outputs/flutter-apk/*-release.apk
+
+  macos:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: subosito/flutter-action@v2
+        with:
+          flutter-version: ${{ env.FLUTTER_VERSION }}
+          cache: true
+      - run: flutter pub get --enforce-lockfile
+      - run: flutter build macos --no-pub --release
+      - name: Verify and package macOS arm64
+        shell: bash
+        run: |
+          app=build/macos/Build/Products/Release/maokai.app
+          test "$(lipo -archs "$app/Contents/MacOS/maokai")" = arm64
+          find "$app/Contents" -type f -print0 |
+            while IFS= read -r -d '' binary; do
+              if [[ $(file -b "$binary") == Mach-O* ]] &&
+                [[ $(lipo -archs "$binary") != arm64 ]]; then
+                echo "Expected an arm64 Mach-O file: $binary" >&2
+                exit 1
+              fi
+            done
+          codesign --verify --deep --strict "$app"
+          mkdir -p package
+          ditto "$app" package/maokai.app
+          ln -s /Applications package/Applications
+          hdiutil create -volname Maokai -format UDZO -srcfolder package Maokai-macOS-arm64.dmg
+      - uses: actions/upload-artifact@v6
+        if: inputs.release_tag == ''
+        with:
+          name: maokai-macos-arm64
+          path: Maokai-macOS-arm64.dmg
+          if-no-files-found: error
+      - name: Upload macOS disk image to the release draft
+        if: inputs.release_tag != ''
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ inputs.release_tag }}
+        run: bash .github/scripts/upload-release.sh "$RELEASE_TAG" Maokai-macOS-arm64.dmg
+
+  windows:
+    runs-on: windows-2025
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: subosito/flutter-action@v2
+        with:
+          flutter-version: ${{ env.FLUTTER_VERSION }}
+          cache: true
+      - run: flutter pub get --enforce-lockfile
+      - run: flutter build windows --no-pub --release
+      - name: Package Windows
+        shell: pwsh
+        run: |
+          $release = 'build/windows/x64/runner/Release'
+          $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
+          $vs = & $vswhere -latest -products '*' -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
+          $redist = Get-ChildItem -Path "$vs/VC/Redist/MSVC/*/x64/Microsoft.VC*.CRT" -Directory |
+            Sort-Object { [version]$_.Parent.Parent.Name } -Descending |
+            Select-Object -First 1
+          if (!$redist) { throw 'Visual C++ x64 runtime files are missing' }
+          Copy-Item "$($redist.FullName)/*.dll" -Destination $release
+          Compress-Archive -Path "$release/*" -DestinationPath Maokai-Windows-x64.zip
+          $inno = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
+          if (!(Test-Path $inno)) {
+            choco install innosetup --yes --no-progress
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          }
+          $version = ((Select-String '^version: ([^+]+)' pubspec.yaml).Matches.Groups[1].Value).Trim()
+          & $inno "/DAppVersion=$version" windows/packaging/Maokai.iss
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - uses: actions/upload-artifact@v6
+        if: inputs.release_tag == ''
+        with:
+          name: maokai-windows-x64
+          path: |
+            Maokai-Windows-x64.zip
+            build/windows/installer/Maokai-Windows-x64-Setup.exe
+          if-no-files-found: error
+      - name: Upload Windows packages to the release draft
+        if: inputs.release_tag != ''
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ inputs.release_tag }}
+        run: bash .github/scripts/upload-release.sh "$RELEASE_TAG" Maokai-Windows-x64.zip build/windows/installer/Maokai-Windows-x64-Setup.exe

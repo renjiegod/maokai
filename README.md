@@ -41,4 +41,6 @@ Android 本地构建默认使用开发签名。提供 `MAOKAI_ANDROID_KEYSTORE`�
 
 GitHub Actions 可生成两个 Android flavor 的 APK、macOS arm64 DMG，以及 Windows x64 便携包和 Inno Setup 安装包。视频硬解、HDR、音频直通及图片字幕能力依设备和内核而定。
 
+发布时，在 GitHub 创建指向目标提交的 Release 草稿，再运行「Build release」并填写草稿标签。三个平台的安装包会直接上传到该草稿。
+
 [开源调研和技术方案](docs/emby-client-technical-proposal.md)
