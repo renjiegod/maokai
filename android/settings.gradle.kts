@@ -1,4 +1,7 @@
 pluginManagement {
+    if (System.getenv("MAOKAI_RELEASE_OFFLINE") == "1") {
+        gradle.startParameter.isOffline = true
+    }
     val flutterSdkPath =
         run {
             val properties = java.util.Properties()

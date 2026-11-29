@@ -244,6 +244,37 @@ void main() {
     );
   }
 
+  test('the controller honors the engine first-frame deadline', () async {
+    final api = EmbyApi(transport: _Transport());
+    final engine = _Engine(startupTimeout: const Duration(seconds: 60));
+    final controller = PlaybackController(
+      api: api,
+      store: _UnusedStore(),
+      account: account,
+      engine: engine,
+      item: movie,
+      queue: const [],
+      originalOnly: true,
+      bitrate: null,
+    );
+    addTearDown(() async {
+      await controller.close();
+      controller.dispose();
+      api.close();
+    });
+    final deadlines = <Duration>[];
+    await runZoned(
+      () => controller.begin(resume: false),
+      zoneSpecification: ZoneSpecification(
+        createTimer: (self, parent, zone, duration, callback) {
+          deadlines.add(duration);
+          return parent.createTimer(zone, duration, callback);
+        },
+      ),
+    );
+    expect(deadlines, contains(engine.startupTimeout));
+  });
+
   test(
     'playback retry keeps its diagnostic ID and the final native error',
     () async {
@@ -504,6 +535,10 @@ class _RouteStore extends Fake implements EmbyStore {
 }
 
 class _Engine extends PlayerEngine {
+  _Engine({this.startupTimeout = const Duration(seconds: 35)});
+
+  @override
+  final Duration startupTimeout;
   final opened = StreamController<PlayerOpen>.broadcast();
   final events = StreamController<PlayerSnapshot>.broadcast();
   final opens = <PlayerOpen>[];

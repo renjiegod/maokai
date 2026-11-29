@@ -1,0 +1,125 @@
+import argparse
+import json
+import os
+from pathlib import Path
+import tempfile
+import unittest
+from unittest.mock import patch
+from zipfile import ZipFile
+
+from release import ANDROID_X64_ASSETS, ASSETS, build_windows, file_hash, publish
+
+
+class PublishTest(unittest.TestCase):
+    def setUp(self):
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        directory = Path(temporary.name)
+        self.packages = directory / "packages"
+        self.root = directory / "http"
+        self.args = argparse.Namespace(packages=self.packages, root=self.root, notes=None)
+        self.latest = self.root / "latest.json"
+        self.archive = self.root / "releases/0.1.2+3"
+        self.make_packages()
+
+    def make_packages(self, version="0.1.2", build=3):
+        info = {"version": version, "build": build, "update_url": "https://downloads.example.test/latest.json"}
+        for platform, names in ASSETS.items():
+            directory = self.packages / platform
+            directory.mkdir(parents=True, exist_ok=True)
+            (directory / "build.json").write_text(json.dumps(info), encoding="utf-8")
+            for name in names:
+                (directory / name).write_bytes(name.encode("utf-8"))
+
+    def test_publish_and_retry_preserve_package_checksums(self):
+        publish(self.args)
+        manifest = self.latest.read_bytes()
+        self.assertEqual((self.archive / "release.json").read_bytes(), manifest)
+        for asset in json.loads(manifest)["assets"]:
+            package = self.archive / asset["name"]
+            self.assertEqual(package.stat().st_size, asset["size"])
+            self.assertEqual(file_hash(package), asset["sha256"])
+        publish(self.args)
+        self.assertEqual(self.latest.read_bytes(), manifest)
+
+    def test_recovers_after_version_directory_is_published(self):
+        with patch.object(Path, "replace", side_effect=OSError("interrupted manifest write")):
+            with self.assertRaises(OSError):
+                publish(self.args)
+        self.assertTrue(self.archive.is_dir())
+        self.assertFalse(self.latest.exists())
+        publish(self.args)
+        self.assertEqual(self.latest.read_bytes(), (self.archive / "release.json").read_bytes())
+
+    def test_mixed_builds_and_missing_packages_leave_current_feed(self):
+        publish(self.args)
+        manifest = self.latest.read_bytes()
+        self.make_packages(version="0.1.3", build=4)
+        receipt = self.packages / "windows/build.json"
+        newer_receipt = receipt.read_text(encoding="utf-8")
+        receipt.write_text(newer_receipt.replace("0.1.3", "0.1.2"), encoding="utf-8")
+        with self.assertRaisesRegex(ValueError, "必须一致"):
+            publish(self.args)
+        self.assertEqual(self.latest.read_bytes(), manifest)
+        receipt.write_text(newer_receipt, encoding="utf-8")
+        (self.packages / "windows" / ASSETS["windows"][0]).unlink()
+        with self.assertRaisesRegex(ValueError, "缺少有效的安装包"):
+            publish(self.args)
+        self.assertEqual(self.latest.read_bytes(), manifest)
+
+    def test_older_version_cannot_replace_feed(self):
+        publish(self.args)
+        manifest = self.latest.read_bytes()
+        self.make_packages(version="0.1.1", build=2)
+        with self.assertRaisesRegex(ValueError, "同时高于"):
+            publish(self.args)
+        self.assertEqual(self.latest.read_bytes(), manifest)
+
+    def test_optional_android_x64_requires_both_flavors(self):
+        android = self.packages / "android"
+        receipt = android / "build.json"
+        info = json.loads(receipt.read_text(encoding="utf-8"))
+        info["android_x64"] = True
+        receipt.write_text(json.dumps(info), encoding="utf-8")
+        with self.assertRaisesRegex(ValueError, "缺少有效的安装包"):
+            publish(self.args)
+        self.assertFalse(self.latest.exists())
+        for name in ANDROID_X64_ASSETS:
+            (android / name).write_bytes(name.encode("utf-8"))
+        publish(self.args)
+        names = {asset["name"] for asset in json.loads(self.latest.read_bytes())["assets"]}
+        self.assertTrue(set(ANDROID_X64_ASSETS).issubset(names))
+
+
+class WindowsPackageTest(unittest.TestCase):
+    def test_portable_zip_and_installer_use_the_same_windows_build(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            stage = root / "packages"
+            stage.mkdir()
+            program_files = root / "Program Files (x86)"
+            compiler = program_files / "Inno Setup 6/ISCC.exe"
+            compiler.parent.mkdir(parents=True)
+            compiler.touch()
+            studio = root / "Visual Studio"
+            redist = studio / "VC/Redist/MSVC/14.36.0/x64/Microsoft.VC143.CRT"
+            redist.mkdir(parents=True)
+            (redist / "vcruntime140.dll").write_bytes(b"runtime")
+            runner = root / "build/windows/x64/runner/Release"
+            (runner / "data").mkdir(parents=True)
+            (runner / "maokai.exe").write_bytes(b"launcher")
+            (runner / "data/app.so").write_bytes(b"application")
+
+            def invoke(*command, **kwargs):
+                if command[0].name == "vswhere.exe":
+                    return str(studio)
+                self.assertEqual(command, (compiler, "/DAppVersion=0.1.2", f"/O{stage}", root / "windows/packaging/Maokai.iss"))
+                self.assertEqual((runner / "vcruntime140.dll").read_bytes(), b"runtime")
+                (stage / ASSETS["windows"][1]).write_bytes(b"installer fixture")
+
+            with patch.dict(os.environ, {"ProgramFiles(x86)": str(program_files), "MAOKAI_INNO_SETUP": str(compiler)}):
+                with patch("release.ROOT", root), patch("release.run", side_effect=invoke):
+                    build_windows(None, "", stage, {"version": "0.1.2"}, True)
+            with ZipFile(stage / ASSETS["windows"][0]) as portable:
+                self.assertEqual(set(portable.namelist()), {"maokai.exe", "data/app.so", "vcruntime140.dll"})
+            self.assertTrue((stage / ASSETS["windows"][1]).is_file())

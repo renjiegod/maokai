@@ -5,6 +5,7 @@ import 'app_controller.dart';
 import 'connection_routes.dart';
 import 'server_form.dart';
 import 'theme.dart';
+import 'update_view.dart';
 import 'widgets.dart';
 
 class SettingsView extends StatefulWidget {
@@ -269,6 +270,8 @@ class _SettingsViewState extends State<SettingsView> {
             ),
           ],
         ),
+        const SizedBox(height: 17),
+        const _SettingsGroup(title: '关于 Maokai', children: [UpdateEntry()]),
       ],
     );
   }

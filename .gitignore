@@ -4,6 +4,7 @@
 build/
 coverage/
 .idea/
+__pycache__/
 .DS_Store
 android/local.properties
 android/key.properties

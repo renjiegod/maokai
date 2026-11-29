@@ -1,5 +1,8 @@
 #include "flutter_window.h"
 
+#include <flutter/method_channel.h>
+#include <flutter/standard_method_codec.h>
+
 #include <optional>
 
 #include "flutter/generated_plugin_registrant.h"
@@ -25,6 +28,22 @@ bool FlutterWindow::OnCreate() {
     return false;
   }
   RegisterPlugins(flutter_controller_->engine());
+  flutter::MethodChannel<flutter::EncodableValue> update_channel(
+      flutter_controller_->engine()->messenger(), "maokai/update",
+      &flutter::StandardMethodCodec::GetInstance());
+  update_channel.SetMethodCallHandler([](const auto& call, auto result) {
+    using flutter::EncodableMap;
+    using flutter::EncodableValue;
+    if (call.method_name() != "build") {
+      result->NotImplemented();
+      return;
+    }
+    result->Success(EncodableValue(EncodableMap{
+        {EncodableValue("version"), EncodableValue(FLUTTER_VERSION)},
+        {EncodableValue("asset"),
+         EncodableValue("Maokai-Windows-x64-Setup.exe")},
+    }));
+  });
   SetChildContent(flutter_controller_->view()->GetNativeWindow());
 
   flutter_controller_->engine()->SetNextFrameCallback([&]() {

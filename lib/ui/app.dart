@@ -1,24 +1,59 @@
+import 'dart:async';
+
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../emby/emby.dart';
+import '../updates/update_controller.dart';
 import 'app_controller.dart';
 import 'library_views.dart';
 import 'media_detail.dart';
 import 'server_form.dart';
 import 'settings_view.dart';
 import 'theme.dart';
+import 'update_view.dart';
 import 'widgets.dart';
 
-class MaokaiApp extends ConsumerWidget {
+class MaokaiApp extends ConsumerStatefulWidget {
   const MaokaiApp({super.key, this.television = appFlavor == 'tv'});
 
   final bool television;
 
   @override
-  Widget build(BuildContext context, WidgetRef ref) {
+  ConsumerState<MaokaiApp> createState() => _MaokaiAppState();
+}
+
+class _MaokaiAppState extends ConsumerState<MaokaiApp> {
+  AppLifecycleListener? _lifecycle;
+  Timer? _updateTimer;
+
+  @override
+  void initState() {
+    super.initState();
+    final updates = ref.read(updateControllerProvider);
+    if (!updates.configured) return;
+    void check() => unawaited(updates.check(automatic: true));
+    check();
+    _lifecycle = AppLifecycleListener(onResume: check);
+    _updateTimer = Timer.periodic(const Duration(minutes: 15), (_) {
+      if (WidgetsBinding.instance.lifecycleState == AppLifecycleState.resumed) {
+        check();
+      }
+    });
+  }
+
+  @override
+  void dispose() {
+    _updateTimer?.cancel();
+    _lifecycle?.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
     final controller = ref.watch(appControllerProvider);
+    final television = widget.television;
     return MaterialApp(
       title: 'Maokai',
       debugShowCheckedModeBanner: false,
@@ -317,7 +352,14 @@ class _LibraryShellState extends State<_LibraryShell> {
           children: [
             if (wide) _navigation(),
             if (wide) const VerticalDivider(width: 1, thickness: 1),
-            Expanded(child: pages),
+            Expanded(
+              child: Column(
+                children: [
+                  if (!wide) const UpdateEntry(noticeOnly: true),
+                  Expanded(child: pages),
+                ],
+              ),
+            ),
           ],
         ),
       ),
@@ -408,6 +450,7 @@ class _LibraryShellState extends State<_LibraryShell> {
                   },
                 ),
               ),
+              const UpdateEntry(noticeOnly: true),
               const Divider(),
               const SizedBox(height: 8),
               FocusCard(
