@@ -1,0 +1,77 @@
+import 'dart:io';
+
+import '../diagnostics.dart';
+import 'android_player.dart';
+import 'desktop_player.dart';
+import 'mpv_player.dart';
+import 'player_engine.dart';
+
+/// The playback kernels Android offers. Desktop always plays with libmpv.
+enum PlayerKernel {
+  exoplayer('ExoPlayer'),
+  mpv('mpv');
+
+  const PlayerKernel(this.label);
+
+  final String label;
+
+  /// A saved kernel name; ExoPlayer when none or an unknown one is saved.
+  static PlayerKernel parse(String? name) =>
+      values.asNameMap()[name] ?? exoplayer;
+}
+
+/// Creates the engine of a player page and decides which kernel a title can
+/// switch to.
+class PlayerEngines {
+  const PlayerEngines({required this.android, this.build});
+
+  /// The engines of the running platform.
+  static final platform = PlayerEngines(android: Platform.isAndroid);
+
+  /// Whether this device chooses between ExoPlayer and mpv.
+  final bool android;
+
+  /// Replaces engine creation, e.g. with an engine under test.
+  final PlayerEngine Function(PlayerKernel? kernel)? build;
+
+  /// The kernel a new player uses: the one handed over from another player,
+  /// else the saved default. Null where there is no choice.
+  PlayerKernel? kernelFor(PlayerKernel? requested, PlayerKernel saved) =>
+      android ? requested ?? saved : null;
+
+  PlayerEngine create(PlayerKernel? kernel) =>
+      build?.call(kernel) ??
+      switch (kernel) {
+        null => DesktopPlayer(),
+        PlayerKernel.exoplayer => AndroidPlayer(),
+        PlayerKernel.mpv => MpvPlayer(),
+      };
+
+  /// The kernel a failed title can be retried with: mpv when ExoPlayer could
+  /// not open, parse or decode the media.
+  PlayerKernel? retryKernel(PlayerKernel? kernel, AppDiagnostic? failure) =>
+      android &&
+          kernel == PlayerKernel.exoplayer &&
+          failure != null &&
+          isMediaFailure(failure)
+      ? PlayerKernel.mpv
+      : null;
+
+  /// Whether the engine failed on the media itself rather than on reaching
+  /// it: an unsupported or broken format, or a decoder or audio output error.
+  static bool isMediaFailure(AppDiagnostic failure) {
+    if (const {'unsupported_format', 'decode'}.contains(failure.code)) {
+      return true;
+    }
+    return switch (failure.context) {
+      {'stage': 'open_engine'} => true,
+      {'stage': 'engine_event', 'engineCode': final String code} =>
+        _mediaErrors.hasMatch(code),
+      _ => false,
+    };
+  }
+
+  static final _mediaErrors = RegExp(
+    r'^ERROR_CODE_(DECOD|AUDIO_TRACK_|PARSING_|VIDEO_FRAME_PROCESS)',
+  );
+}

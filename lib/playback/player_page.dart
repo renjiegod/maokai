@@ -11,9 +11,8 @@ import '../ui/app_controller.dart';
 import '../ui/connection_routes.dart';
 import '../ui/dlna_view.dart';
 import '../ui/widgets.dart';
-import 'android_player.dart';
-import 'desktop_player.dart';
 import 'direct_media.dart';
+import 'engine_factory.dart';
 import 'playback_controller.dart';
 import 'playback_plan.dart';
 import 'player_engine.dart';
@@ -36,6 +35,8 @@ class PlayerPage extends StatefulWidget {
     this.startPosition,
     this.engine,
     this.direct,
+    this.kernel,
+    this.engines,
   });
 
   final AppController controller;
@@ -56,6 +57,33 @@ class PlayerPage extends StatefulWidget {
   /// Plays downloaded or network-storage titles without the Emby server.
   final DirectPlayback? direct;
 
+  /// The Android kernel for this title; null uses the saved default.
+  final PlayerKernel? kernel;
+
+  /// Creates the engine when [engine] is null; defaults to this platform's.
+  final PlayerEngines? engines;
+
+  /// Continues the title of [player] with [kernel] from its current position,
+  /// keeping the queue and the playback options.
+  PlayerPage handOff(PlaybackController player, PlayerKernel kernel) =>
+      PlayerPage(
+        controller: controller,
+        account: player.account,
+        item: player.item,
+        queue: player.queue,
+        autoplay: player.autoNext,
+        resume: resume,
+        originalOnly: originalOnly,
+        bitrate: bitrate,
+        mediaSourceId:
+            player.plan?.source.id ??
+            (player.item.id == item.id ? mediaSourceId : null),
+        startPosition: player.position,
+        direct: direct,
+        kernel: kernel,
+        engines: engines,
+      );
+
   @override
   State<PlayerPage> createState() => _PlayerPageState();
 }
@@ -72,6 +100,12 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
   bool _dialogOpen = false;
   bool _switchingRoute = false;
   bool _enteringPictureInPicture = false;
+  bool _handingOff = false;
+  late final _engines = widget.engines ?? PlayerEngines.platform;
+  late final _kernel = _engines.kernelFor(
+    widget.kernel,
+    widget.controller.playerKernel,
+  );
   double? _scrub;
   PlayerPanel? _panel;
 
@@ -87,9 +121,7 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
-    final engine =
-        widget.engine ??
-        (Platform.isAndroid ? AndroidPlayer() : DesktopPlayer());
+    final engine = widget.engine ?? _engines.create(_kernel);
     _surface = engine.surface();
     _player = PlaybackController(
       api: widget.controller.api,
@@ -390,6 +422,34 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
     if (mounted && answer != null) {
       await _player.setFit(VideoFit.values.byName(answer));
     }
+  }
+
+  Future<void> _kernelMenu(PlayerKernel current) async {
+    final answer = await _menu('播放内核（仅本次播放）', [
+      for (final kernel in PlayerKernel.values)
+        (id: kernel.name, label: kernel.label, selected: kernel == current),
+    ]);
+    if (mounted && answer != null && answer != current.name) {
+      _switchKernel(PlayerKernel.values.byName(answer));
+    }
+  }
+
+  /// Replaces this page with one playing the title on [kernel] from the same
+  /// position. The saved default kernel stays unchanged.
+  void _switchKernel(PlayerKernel kernel) {
+    if (_handingOff) return;
+    _handingOff = true;
+    final next = widget.handOff(_player, kernel);
+    unawaited(_player.close());
+    unawaited(
+      Navigator.of(context).pushReplacement(
+        PageRouteBuilder<void>(
+          transitionDuration: Duration.zero,
+          reverseTransitionDuration: Duration.zero,
+          pageBuilder: (_, _, _) => next,
+        ),
+      ),
+    );
   }
 
   Future<void> _versions() async {
@@ -738,6 +798,12 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
                               : Icons.fullscreen,
                         ),
                       ),
+                    if (_kernel case final PlayerKernel kernel)
+                      IconButton(
+                        tooltip: '播放内核',
+                        onPressed: () => _kernelMenu(kernel),
+                        icon: const Icon(Icons.memory_rounded),
+                      ),
                     if (_player.supportsPictureInPicture)
                       IconButton(
                         tooltip: '画中画',
@@ -919,6 +985,13 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
                                         onPressed: _player.retry,
                                         child: const Text('重试'),
                                       ),
+                                      if (_engines.retryKernel(_kernel, failure)
+                                          case final PlayerKernel kernel)
+                                        OutlinedButton(
+                                          onPressed: () =>
+                                              _switchKernel(kernel),
+                                          child: Text('用 ${kernel.label} 重试'),
+                                        ),
                                       FailureDetailsButton(failure: failure),
                                     ],
                                   ),
