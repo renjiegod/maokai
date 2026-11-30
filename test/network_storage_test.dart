@@ -1,0 +1,610 @@
+import 'dart:convert';
+
+import 'package:dio/dio.dart';
+import 'package:flutter/services.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:maokai/diagnostics.dart';
+import 'package:maokai/emby/emby.dart';
+import 'package:maokai/playback/direct_media.dart';
+import 'package:maokai/storage/network_storage.dart';
+import 'package:maokai/storage/storage_client.dart';
+import 'package:maokai/storage/storage_models.dart';
+import 'package:maokai/storage/storage_playback.dart';
+import 'package:maokai/storage/storage_repository.dart';
+import 'package:maokai/storage/stream_server.dart';
+import 'package:maokai/ui/app_controller.dart';
+import 'package:maokai/ui/client_preferences.dart';
+import 'package:maokai/ui/library_views.dart';
+import 'package:maokai/ui/network_storage_view.dart';
+import 'package:maokai/ui/theme.dart';
+import 'package:material_ui/material_ui.dart';
+
+final _account = EmbyAccount(
+  serverId: 'home',
+  userId: 'user',
+  serverName: '家庭影院',
+  userName: 'viewer',
+  token: 'token',
+  deviceId: 'device',
+  route: EmbyRoute(baseUri: Uri.parse('https://emby.example/emby/')),
+);
+
+const _nas = StorageConnection(
+  id: 'nas',
+  name: '客厅 NAS',
+  protocol: StorageProtocol.webdav,
+  host: '192.168.1.10',
+  port: 5005,
+  path: '/dav',
+  username: 'viewer',
+);
+
+StorageEntry _file(String path, {int size = 1024}) => StorageEntry(
+  name: path.split('/').last,
+  path: path,
+  isDirectory: false,
+  size: size,
+);
+
+StorageEntry _folder(String path) =>
+    StorageEntry(name: path.split('/').last, path: path, isDirectory: true);
+
+class _FakeClient implements StorageClient {
+  _FakeClient(this.tree);
+
+  final Map<String, List<StorageEntry>> tree;
+  final listed = <String>[];
+  final streamed = <({StorageEntry file, List<StorageEntry> subtitles})>[];
+  Object? failure;
+  var released = 0;
+  var closed = false;
+
+  @override
+  Future<List<StorageEntry>> list(String path) async {
+    listed.add(path);
+    if (failure case final Object error) throw error;
+    return tree[path] ?? const [];
+  }
+
+  @override
+  Future<PublishedStream> stream(
+    StorageEntry file, {
+    List<StorageEntry> subtitles = const [],
+  }) async {
+    streamed.add((file: file, subtitles: subtitles));
+    final url = Uri.parse('http://127.0.0.1:9/token/1/media.mkv');
+    return PublishedStream(url, [
+      for (var i = 0; i < subtitles.length; i++)
+        Uri.parse('$url/$i/subtitle.srt'),
+    ]);
+  }
+
+  @override
+  Future<void> releaseStreams() async => released++;
+
+  @override
+  Future<void> close() async => closed = true;
+}
+
+class _Store extends Fake implements EmbyStore {
+  final points = <String, int>{};
+
+  @override
+  Future<int?> resumePoint(EmbyAccount account, String itemId) async =>
+      points[itemId];
+
+  @override
+  Future<List<EmbyRoute>> routes(EmbyAccount account) async => const [];
+
+  @override
+  Future<void> close() async {}
+}
+
+class _Api extends EmbyApi {
+  _Api() : super(diagnostics: DiagnosticLog());
+
+  Object? viewsError;
+
+  @override
+  Future<List<EmbyItem>> views(
+    EmbyAccount account, {
+    CancelToken? cancelToken,
+  }) async {
+    if (viewsError case final Object error) throw error;
+    return const [EmbyItem(id: 'movies', name: '电影', type: 'CollectionFolder')];
+  }
+}
+
+({
+  NetworkStorage storage,
+  MemoryPreferenceStore preferences,
+  MemorySecretStore secrets,
+})
+_storage(StorageClient client) {
+  final preferences = MemoryPreferenceStore();
+  final secrets = MemorySecretStore();
+  return (
+    storage: NetworkStorage(
+      repository: StorageRepository(preferences: preferences, secrets: secrets),
+      clients: (_, _) => client,
+      smbSupported: false,
+    ),
+    preferences: preferences,
+    secrets: secrets,
+  );
+}
+
+AppController _controller([_Store? store]) => AppController(
+  _Api(),
+  store ?? _Store(),
+  preferences: ClientPreferences(MemoryPreferenceStore()),
+)..loading = false;
+
+void _phone(WidgetTester tester) {
+  tester.view.devicePixelRatio = 1;
+  tester.view.physicalSize = const Size(1000, 1400);
+  addTearDown(tester.view.resetDevicePixelRatio);
+  addTearDown(tester.view.resetPhysicalSize);
+}
+
+Widget _app(Widget home, {bool television = false}) => MaterialApp(
+  theme: maokaiTheme(television: television),
+  shortcuts: {
+    ...WidgetsApp.defaultShortcuts,
+    const SingleActivator(LogicalKeyboardKey.select): const ActivateIntent(),
+  },
+  home: home,
+);
+
+void main() {
+  group('repository', () {
+    test('keeps passwords out of the preferences', () async {
+      final preferences = MemoryPreferenceStore();
+      final secrets = MemorySecretStore();
+      final repository = StorageRepository(
+        preferences: preferences,
+        secrets: secrets,
+      );
+      await repository.save(_nas, password: 'hunter2');
+      final stored = preferences.values[StorageRepository.preferenceKey]!;
+      expect(stored, isNot(contains('hunter2')));
+      expect(jsonDecode(stored), [_nas.toJson()]);
+      expect(await repository.password('nas'), 'hunter2');
+
+      await repository.save(_nas.copyWith(name: '书房 NAS'));
+      expect(await repository.password('nas'), 'hunter2', reason: 'kept');
+      expect((await repository.connections()).single.name, '书房 NAS');
+
+      await repository.save(_nas, password: '');
+      expect(await repository.password('nas'), isNull);
+
+      await repository.save(_nas, password: 'again');
+      await repository.delete('nas');
+      expect(await repository.connections(), isEmpty);
+      expect(secrets.values, isEmpty);
+    });
+
+    test('pins and orders connections', () async {
+      final repository = StorageRepository(
+        preferences: MemoryPreferenceStore(),
+        secrets: MemorySecretStore(),
+      );
+      for (final id in ['a', 'b', 'c']) {
+        await repository.save(_nas.copyWith(id: id, name: id));
+      }
+      Future<List<String>> order() async => [
+        for (final connection in await repository.connections()) connection.id,
+      ];
+      await repository.setPinned('c', true);
+      expect(await order(), ['c', 'a', 'b']);
+      await repository.move('b', -1);
+      expect(await order(), ['c', 'b', 'a']);
+      await repository.move('b', -1);
+      expect(await order(), ['c', 'b', 'a'], reason: 'pinned stay on top');
+      await repository.move('c', 1);
+      expect(await order(), ['c', 'b', 'a']);
+      await repository.setPinned('c', false);
+      await repository.move('a', -2);
+      expect(await order(), ['a', 'c', 'b']);
+    });
+
+    test('ignores damaged preferences', () async {
+      final preferences = MemoryPreferenceStore()
+        ..values[StorageRepository.preferenceKey] = '{not json';
+      final repository = StorageRepository(
+        preferences: preferences,
+        secrets: MemorySecretStore(),
+      );
+      expect(await repository.connections(), isEmpty);
+    });
+  });
+
+  group('playback', () {
+    final entries = [
+      _folder('/剧集/花絮'),
+      _file('/剧集/第1集.mkv'),
+      _file('/剧集/第1集.chs.srt'),
+      _file('/剧集/第1集.eng.ass'),
+      _file('/剧集/第2集.mkv'),
+      _file('/剧集/第2集.srt'),
+      _file('/剧集/第10集.mkv'),
+      _file('/剧集/封面.jpg'),
+    ];
+
+    test('ids stay the same for the same file', () {
+      final id = storageItemId(_nas, '/剧集/第1集.mkv');
+      expect(id, storageItemId(_nas, '剧集//第1集.mkv/'));
+      expect(id, startsWith('net:nas:'));
+      expect(id, isNot(contains('剧集')));
+      expect(id, isNot(storageItemId(_nas, '/剧集/第2集.mkv')));
+      expect(
+        id,
+        isNot(storageItemId(_nas.copyWith(id: 'other'), '/剧集/第1集.mkv')),
+      );
+    });
+
+    test('matches same-name subtitles with their languages', () {
+      final subtitles = sideSubtitles(entries[1], entries);
+      expect(subtitles.map((subtitle) => subtitle.entry.name), [
+        '第1集.chs.srt',
+        '第1集.eng.ass',
+      ]);
+      expect(subtitles.map((subtitle) => subtitle.label), ['简体中文', 'English']);
+      expect(subtitles.map((subtitle) => subtitle.language), ['zh', 'en']);
+      final plain = sideSubtitles(entries[4], entries).single;
+      expect(plain.label, 'SRT');
+      expect(sideSubtitles(entries[6], entries), isEmpty);
+
+      final single = [_file('/m/movie.mkv'), _file('/m/字幕.简体&英文.ass')];
+      final any = sideSubtitles(single.first, single).single;
+      expect(any.label, '简体中文 / English');
+      expect(any.language, 'zh');
+    });
+
+    test('a folder plays as a queue without asking Emby', () async {
+      final client = _FakeClient(const {});
+      final playback = StorageDirectPlayback(
+        connection: _nas,
+        client: client,
+        entries: entries,
+      );
+      final first = storageItemId(_nas, '/剧集/第1集.mkv');
+      final queue = playback.queue({first: 600000000});
+      expect(queue.map((item) => item.name), [
+        '第1集.mkv',
+        '第2集.mkv',
+        '第10集.mkv',
+      ]);
+      expect(queue.first.userData.positionTicks, 600000000);
+      expect(queue.first.type, 'Video');
+
+      final media = (await playback.mediaFor(queue.first))!;
+      expect(media.url.toString(), 'http://127.0.0.1:9/token/1/media.mkv');
+      expect(media.headers, isEmpty);
+      expect(media.label, '客厅 NAS');
+      expect(media.subtitles.map((subtitle) => subtitle.label), [
+        '简体中文',
+        'English',
+      ]);
+      expect(media.subtitles.map((subtitle) => subtitle.mimeType), [
+        'application/x-subrip',
+        'text/x-ssa',
+      ]);
+      expect(
+        media.subtitles.first.url.path,
+        startsWith(media.url.path),
+        reason: 'players trust subtitles under the video path',
+      );
+      expect(client.streamed.single.file.path, '/剧集/第1集.mkv');
+
+      await expectLater(
+        playback.mediaFor(
+          const EmbyItem(id: 'net:nas:unknown', name: 'x', type: 'Video'),
+        ),
+        throwsA(isA<StorageException>()),
+      );
+      await playback.close();
+      expect(client.released, 1);
+    });
+  });
+
+  group('pages', () {
+    testWidgets('adding a connection validates the form and saves it', (
+      tester,
+    ) async {
+      _phone(tester);
+      final client = _FakeClient(const {});
+      final setup = _storage(client);
+      final controller = _controller();
+      addTearDown(controller.dispose);
+      await tester.pumpWidget(
+        _app(
+          NetworkStoragePage(
+            storage: setup.storage,
+            controller: controller,
+            account: _account,
+            television: false,
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(find.text('还没有网络存储'), findsOneWidget);
+      expect(find.textContaining('电脑版暂不支持 SMB'), findsOneWidget);
+
+      await tester.tap(find.text('添加网络存储').last);
+      await tester.pumpAndSettle();
+      expect(find.text('SMB'), findsNothing);
+      await tester.tap(find.text('FTP'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('保存'));
+      await tester.pumpAndSettle();
+      expect(find.text('请输入地址'), findsOneWidget);
+      expect(find.textContaining('请输入用户名'), findsOneWidget);
+
+      await tester.enterText(
+        find.widgetWithText(TextField, '地址'),
+        'ftp://media.local:2121/share',
+      );
+      await tester.enterText(find.widgetWithText(TextField, '名称'), '书房');
+      await tester.enterText(find.widgetWithText(TextField, '用户名'), 'viewer');
+      await tester.enterText(find.widgetWithText(TextField, '密码'), 's3cret');
+      await tester.tap(find.text('测试连接'));
+      await tester.pumpAndSettle();
+      expect(find.textContaining('连接成功'), findsOneWidget);
+      expect(client.listed, ['/']);
+      await tester.tap(find.text('关闭'));
+      await tester.pumpAndSettle();
+
+      await tester.tap(find.text('保存'));
+      await tester.pumpAndSettle();
+      expect(find.text('书房'), findsOneWidget);
+      expect(find.text('FTP · media.local:2121/share'), findsOneWidget);
+      final saved = (await setup.storage.repository.connections()).single;
+      expect(saved.protocol, StorageProtocol.ftp);
+      expect(saved.port, 2121);
+      expect(saved.path, '/share');
+      expect(await setup.storage.repository.password(saved.id), 's3cret');
+      expect(setup.preferences.values.values.join(), isNot(contains('s3cret')));
+    });
+
+    testWidgets('a connection can be deleted after confirming', (tester) async {
+      _phone(tester);
+      final setup = _storage(_FakeClient(const {}));
+      await setup.storage.repository.save(_nas, password: 'pw');
+      final controller = _controller();
+      addTearDown(controller.dispose);
+      await tester.pumpWidget(
+        _app(
+          NetworkStoragePage(
+            storage: setup.storage,
+            controller: controller,
+            account: _account,
+            television: false,
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(find.text('WebDAV · 192.168.1.10:5005/dav'), findsOneWidget);
+      await tester.tap(find.byTooltip('更多操作'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('删除'));
+      await tester.pumpAndSettle();
+      expect(find.textContaining('保存的密码也会一并删除'), findsOneWidget);
+      await tester.tap(find.widgetWithText(FilledButton, '删除'));
+      await tester.pumpAndSettle();
+      expect(find.text('还没有网络存储'), findsOneWidget);
+      expect(setup.secrets.values, isEmpty);
+    });
+
+    testWidgets('browsing shows folders first and plays a folder of videos', (
+      tester,
+    ) async {
+      _phone(tester);
+      final client = _FakeClient({
+        '/': [_file('/readme.txt'), _folder('/剧集'), _folder('/.cache')],
+        '/剧集': [
+          _file('/剧集/第10集.mkv', size: 1536 * 1024 * 1024),
+          _file('/剧集/第2集.mkv'),
+          _file('/剧集/第2集.srt'),
+          _folder('/剧集/花絮'),
+        ],
+      });
+      final setup = _storage(client);
+      final store = _Store()
+        ..points[storageItemId(_nas, '/剧集/第10集.mkv')] = 900000000;
+      final controller = _controller(store);
+      addTearDown(controller.dispose);
+      final plays = <({EmbyItem item, List<EmbyItem> queue})>[];
+      DirectMedia? played;
+      await setup.storage.repository.save(_nas);
+      await tester.pumpWidget(
+        _app(
+          NetworkStoragePage(
+            storage: setup.storage,
+            controller: controller,
+            account: _account,
+            television: false,
+            play: (context, item, queue, playback) async {
+              plays.add((item: item, queue: queue));
+              played = await playback.mediaFor(item);
+            },
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('客厅 NAS'));
+      await tester.pumpAndSettle();
+
+      expect(find.text('剧集'), findsOneWidget);
+      expect(find.text('readme.txt'), findsNothing);
+      expect(find.text('.cache'), findsNothing);
+      await tester.tap(find.byTooltip('显示所有文件'));
+      await tester.pumpAndSettle();
+      expect(find.text('readme.txt'), findsOneWidget);
+      expect(find.text('.cache'), findsOneWidget);
+      await tester.tap(find.byTooltip('只显示视频'));
+      await tester.pumpAndSettle();
+
+      await tester.tap(find.text('剧集'));
+      await tester.pumpAndSettle();
+      final names = tester
+          .widgetList<Text>(find.byType(Text))
+          .map((text) => text.data)
+          .whereType<String>()
+          .where((name) => name.endsWith('.mkv') || name == '花絮')
+          .toList();
+      expect(names, ['花絮', '第2集.mkv', '第10集.mkv']);
+      expect(find.text('第2集.srt'), findsNothing);
+      expect(find.textContaining('1.5 GB'), findsOneWidget);
+
+      await tester.tap(find.text('第10集.mkv'));
+      await tester.pumpAndSettle();
+      expect(plays.single.item.name, '第10集.mkv');
+      expect(plays.single.item.userData.positionTicks, 900000000);
+      expect(plays.single.queue.map((item) => item.name), [
+        '第2集.mkv',
+        '第10集.mkv',
+      ]);
+      expect(played!.subtitles, isEmpty);
+      expect(client.released, 1, reason: 'streams stop when the player closes');
+
+      // Back goes up a folder before it leaves the share.
+      await tester.binding.handlePopRoute();
+      await tester.pumpAndSettle();
+      expect(find.text('剧集'), findsWidgets);
+      expect(find.text('第2集.mkv'), findsNothing);
+      await tester.binding.handlePopRoute();
+      await tester.pumpAndSettle();
+      expect(find.text('客厅 NAS'), findsOneWidget);
+      expect(client.closed, isTrue);
+    });
+
+    testWidgets('a failed listing explains itself and retries', (tester) async {
+      _phone(tester);
+      final client =
+          _FakeClient({
+              '/': [_file('/a.mp4')],
+            })
+            ..failure = const StorageException(
+              EmbyErrorKind.unauthorized,
+              '用户名或密码错误。',
+            );
+      final setup = _storage(client);
+      await setup.storage.repository.save(_nas);
+      final controller = _controller();
+      addTearDown(controller.dispose);
+      await tester.pumpWidget(
+        _app(
+          NetworkStoragePage(
+            storage: setup.storage,
+            controller: controller,
+            account: _account,
+            television: false,
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('客厅 NAS'));
+      await tester.pumpAndSettle();
+      expect(find.text('用户名或密码错误。'), findsOneWidget);
+      client.failure = null;
+      await tester.tap(find.text('重试'));
+      await tester.pumpAndSettle();
+      expect(find.text('a.mp4'), findsOneWidget);
+    });
+
+    testWidgets('the remote can browse into a folder and back', (tester) async {
+      _phone(tester);
+      final client = _FakeClient({
+        '/': [_folder('/动画'), _folder('/电影'), _file('/预告.mp4')],
+        '/电影': [_file('/电影/星际穿越.mkv')],
+      });
+      final setup = _storage(client);
+      await setup.storage.repository.save(_nas);
+      final controller = _controller();
+      addTearDown(controller.dispose);
+      await tester.pumpWidget(
+        _app(
+          NetworkStoragePage(
+            storage: setup.storage,
+            controller: controller,
+            account: _account,
+            television: true,
+          ),
+          television: true,
+        ),
+      );
+      await tester.pumpAndSettle();
+      await tester.sendKeyEvent(LogicalKeyboardKey.select);
+      await tester.pumpAndSettle();
+      expect(find.text('动画'), findsOneWidget);
+      expect(_focusedLabel(tester), '动画');
+
+      await tester.sendKeyEvent(LogicalKeyboardKey.arrowDown);
+      await tester.pumpAndSettle();
+      expect(_focusedLabel(tester), '电影');
+      await tester.sendKeyEvent(LogicalKeyboardKey.select);
+      await tester.pumpAndSettle();
+      expect(find.text('星际穿越.mkv'), findsOneWidget);
+      expect(_focusedLabel(tester), '星际穿越.mkv');
+
+      await tester.binding.handlePopRoute();
+      await tester.pumpAndSettle();
+      expect(
+        _focusedLabel(tester),
+        '电影',
+        reason: 'focus returns to the folder',
+      );
+    });
+
+    testWidgets('the media library keeps network storage when Emby fails', (
+      tester,
+    ) async {
+      _phone(tester);
+      final api = _Api()
+        ..viewsError = const EmbyException(EmbyErrorKind.timeout, '响应超时');
+      final setup = _storage(_FakeClient(const {}));
+      final controller = _controller();
+      addTearDown(controller.dispose);
+      await tester.pumpWidget(
+        ProviderScope(
+          overrides: [
+            appControllerProvider.overrideWithValue(controller),
+            networkStorageProvider.overrideWithValue(setup.storage),
+          ],
+          child: _app(
+            Scaffold(
+              body: LibrariesView(
+                api: api,
+                account: _account,
+                television: false,
+                onLibrary: (_) async {},
+              ),
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(find.text('响应超时'), findsOneWidget);
+      await tester.tap(find.text('网络存储'));
+      await tester.pumpAndSettle();
+      expect(find.text('还没有网络存储'), findsOneWidget);
+    });
+  });
+}
+
+String? _focusedLabel(WidgetTester tester) {
+  final focus = FocusManager.instance.primaryFocus?.context;
+  if (focus == null) return null;
+  String? label;
+  focus.visitAncestorElements((element) {
+    final widget = element.widget;
+    if (widget is Semantics && widget.properties.label != null) {
+      label = widget.properties.label;
+      return false;
+    }
+    return true;
+  });
+  return label;
+}

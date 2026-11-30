@@ -14,6 +14,7 @@ class MainActivity : FlutterActivity() {
     private var updates: UpdateBridge? = null
     private var dlna: DlnaBridge? = null
     private var downloads: DownloadBridge? = null
+    private var smb: SmbBridge? = null
 
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
@@ -24,6 +25,7 @@ class MainActivity : FlutterActivity() {
         updates = UpdateBridge(this, messenger)
         dlna = DlnaBridge(this, messenger)
         downloads = DownloadBridge(this, messenger)
+        smb = SmbBridge(messenger)
         val bridge = PlayerBridge(this, messenger, pool)
         player = bridge
         flutterEngine.platformViewsController.registry.registerViewFactory("maokai/player", bridge.viewFactory)
@@ -36,6 +38,8 @@ class MainActivity : FlutterActivity() {
         dlna = null
         downloads?.dispose()
         downloads = null
+        smb?.dispose()
+        smb = null
         player?.dispose()
         player = null
         network?.dispose()

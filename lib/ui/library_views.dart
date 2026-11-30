@@ -10,6 +10,7 @@ import 'client_preferences.dart';
 import 'downloads_view.dart';
 import 'media_widgets.dart';
 import 'navigation.dart';
+import 'network_storage_view.dart';
 import 'theme.dart';
 import 'widgets.dart';
 
@@ -136,54 +137,64 @@ class _LibrariesViewState extends State<LibrariesView> {
   }
 
   @override
-  Widget build(BuildContext context) => FutureBuilder<List<EmbyItem>>(
-    future: _libraries,
-    builder: (context, snapshot) {
-      final libraries = snapshot.data;
-      final gutter = pageGutter(context, widget.television);
-      return ListView(
-        key: const PageStorageKey('libraries-scroll'),
-        padding: EdgeInsets.fromLTRB(gutter, 22, gutter, 34),
-        children: [
-          PageHeading(
-            title: '媒体库',
-            action: IconButton(
-              tooltip: '刷新媒体库',
-              onPressed: _reload,
-              icon: const Icon(Icons.refresh_rounded),
-            ),
+  Widget build(BuildContext context) {
+    final gutter = pageGutter(context, widget.television);
+    return ListView(
+      key: const PageStorageKey('libraries-scroll'),
+      padding: EdgeInsets.fromLTRB(gutter, 22, gutter, 34),
+      children: [
+        PageHeading(
+          title: '媒体库',
+          action: IconButton(
+            tooltip: '刷新媒体库',
+            onPressed: _reload,
+            icon: const Icon(Icons.refresh_rounded),
           ),
-          const SizedBox(height: 22),
-          // Downloads stay reachable while the server cannot be reached.
-          if (!widget.television) ...[
-            DownloadsEntry(account: widget.account),
-            const SizedBox(height: 18),
-          ],
-          if (snapshot.hasError)
-            RetryMessage(error: snapshot.error, retry: _reload)
-          else if (libraries == null)
-            const Padding(
-              padding: EdgeInsets.all(40),
-              child: Center(child: CircularProgressIndicator()),
-            )
-          else if (libraries.isEmpty)
-            const PageMessage(
-              icon: Icons.video_library_outlined,
-              title: '没有可访问的媒体库',
-              description: '在 Emby 中检查此账号的媒体库权限。',
-            )
-          else
-            LibraryStrip(
+        ),
+        const SizedBox(height: 22),
+        // Downloads and network shares need no Emby library, so they stay
+        // reachable when the libraries fail to load.
+        if (!widget.television) ...[
+          DownloadsEntry(account: widget.account),
+          const SizedBox(height: 18),
+        ],
+        NetworkStorageEntry(
+          account: widget.account,
+          television: widget.television,
+        ),
+        const SizedBox(height: 22),
+        FutureBuilder<List<EmbyItem>>(
+          future: _libraries,
+          builder: (context, snapshot) {
+            if (snapshot.hasError) {
+              return RetryMessage(error: snapshot.error, retry: _reload);
+            }
+            if (!snapshot.hasData) {
+              return const Padding(
+                padding: EdgeInsets.all(40),
+                child: Center(child: CircularProgressIndicator()),
+              );
+            }
+            final libraries = snapshot.data!;
+            if (libraries.isEmpty) {
+              return const PageMessage(
+                icon: Icons.video_library_outlined,
+                title: '没有可访问的媒体库',
+                description: '在 Emby 中检查此账号的媒体库权限。',
+              );
+            }
+            return LibraryStrip(
               libraries: libraries,
               television: widget.television,
               onOpen: widget.onLibrary,
               showHeading: false,
               autofocus: widget.television,
-            ),
-        ],
-      );
-    },
-  );
+            );
+          },
+        ),
+      ],
+    );
+  }
 }
 
 class CatalogView extends StatefulWidget {

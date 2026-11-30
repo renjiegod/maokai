@@ -51,6 +51,14 @@ android {
         }
     }
 
+    packaging {
+        resources {
+            // BouncyCastle, which SMBJ uses for SMB crypto, ships data files
+            // for algorithms SMB never uses (about 1.2 MB).
+            excludes += "org/bouncycastle/**"
+        }
+    }
+
     buildTypes {
         release {
             signingConfig = signingConfigs.findByName("distribution") ?: signingConfigs.getByName("debug")
@@ -76,6 +84,8 @@ dependencies {
     implementation("androidx.media3:media3-session:$media3Version")
     implementation("androidx.media3:media3-ui:$media3Version")
     implementation("com.squareup.okhttp3:okhttp:4.12.0")
+    // SMB 2/3 for network storage; see proguard-rules.pro.
+    implementation("com.hierynomus:smbj:0.15.0")
 
     testImplementation("junit:junit:4.13.2")
     testImplementation("com.squareup.okhttp3:mockwebserver:4.12.0")
