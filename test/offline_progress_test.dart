@@ -28,7 +28,6 @@ void main() {
   late Directory root;
   late _Transport transport;
   late EmbyApi api;
-  late DiagnosticLog diagnostics;
   late MemoryDownloadRepository repository;
   late DateTime now;
   final t0 = DateTime.utc(2026, 11, 1, 20);
@@ -123,15 +122,19 @@ void main() {
   setUp(() async {
     root = await Directory.systemTemp.createTemp('maokai-offline-');
     transport = _Transport();
-    diagnostics = DiagnosticLog(supportDirectory: () async => root);
-    api = EmbyApi(transport: transport, diagnostics: diagnostics);
+    api = EmbyApi(
+      transport: transport,
+      diagnostics: DiagnosticLog(
+        // Lifecycle tests advance a fake clock. Keep their logs in stdout.
+        supportDirectory: () async => throw UnsupportedError('Test log sink'),
+      ),
+    );
     repository = MemoryDownloadRepository();
     now = t0.add(const Duration(days: 1));
   });
 
   tearDown(() async {
     api.close();
-    await diagnostics.flush();
     await root.delete(recursive: true);
   });
 
