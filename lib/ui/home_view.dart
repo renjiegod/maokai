@@ -4,6 +4,7 @@ import 'package:dio/dio.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../emby/emby.dart';
+import '../home_widget/continue_watching.dart';
 import 'browse_controls.dart';
 import 'library_views.dart';
 import 'media_widgets.dart';
@@ -90,7 +91,12 @@ class _HomeViewState extends State<HomeView> {
   Future<List<EmbyItem>> _loadResume() => _quiet(
     _api
         .resume(_account, cancelToken: _token)
-        .then((items) => items.where((item) => item.isPlayable).toList()),
+        .then((items) => items.where((item) => item.isPlayable).toList())
+        // Keeps the Android home-screen widget in step with this row.
+        .then(
+          (items) =>
+              ContinueWatchingWidget.instance.share(_api, _account, items),
+        ),
   );
 
   Future<List<EmbyItem>> _loadNextUp() =>
