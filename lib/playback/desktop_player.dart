@@ -14,6 +14,7 @@ class MediaKitSetup {
     this.video = const VideoControllerConfiguration(),
     this.properties = _noProperties,
     this.capabilities = _desktopCapabilities,
+    this.recoverableErrors,
   });
 
   final PlayerConfiguration player;
@@ -24,6 +25,10 @@ class MediaKitSetup {
 
   /// Reported to the Emby device profile; read again for every title.
   final FutureOr<Map<String, Object?>> Function() capabilities;
+
+  /// mpv errors that playback recovers from by itself, such as a hardware
+  /// decoder failing to start before mpv decodes in software.
+  final RegExp? recoverableErrors;
 
   static Future<Map<String, String>> _noProperties() async => const {};
 
@@ -185,6 +190,7 @@ class MediaKitPlayer extends PlayerEngine {
   }
 
   void _onError(String error) {
+    if (_setup.recoverableErrors?.hasMatch(error) ?? false) return;
     final relay = _source?.recentFailure;
     final value = error.toLowerCase();
     final code =

@@ -215,6 +215,18 @@ void main() {
       addTearDown(() => messenger.setMockMethodCallHandler(channel, null));
 
       final setup = androidMpvSetup();
+      final recoverable = setup.recoverableErrors!;
+      expect(recoverable.hasMatch('Could not open codec.'), isTrue);
+      expect(
+        recoverable.hasMatch('Error while decoding frame (hardware decoding)!'),
+        isTrue,
+      );
+      expect(
+        recoverable.hasMatch(
+          "Failed to initialize a decoder for codec 'hevc'.",
+        ),
+        isFalse,
+      );
       expect(setup.player.libass, isFalse);
       expect(setup.video.vo, 'gpu');
       expect(setup.video.hwdec, 'mediacodec,mediacodec-copy');

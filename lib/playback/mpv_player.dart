@@ -43,6 +43,11 @@ MediaKitSetup androidMpvSetup({SubtitleFont? subtitleFont}) => MediaKitSetup(
     'ao': 'audiotrack,opensles',
     ...?await subtitleFont?.mpvProperties(),
   },
+  // media_kit reports every decoder error. These ones only mean that mpv
+  // moves on to the next decoder, or skips a damaged frame.
+  recoverableErrors: RegExp(
+    r'^(Could not open codec\.|Error while decoding frame)',
+  ),
   capabilities: () async => mpvCapabilities(
     await const MethodChannel('maokai/player')
             .invokeMapMethod<String, Object?>('capabilities') ??
