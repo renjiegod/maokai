@@ -70,7 +70,7 @@ Future<void> openOfflinePlayer(
 }) async {
   final downloads = controller.downloads;
   final path = task.filePath;
-  if (path == null || !await File(path).exists()) {
+  if (path == null || !File(path).existsSync()) {
     if (context.mounted) showMessage(context, '下载的文件已不存在，请删除后重新下载。');
     return;
   }

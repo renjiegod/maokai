@@ -593,9 +593,13 @@ class DownloadManager extends ChangeNotifier {
         // The server has another file now; what was downloaded is useless.
         await _delete(await _folder(task, create: false));
       }
+      run.check();
       final folder = await _folder(task);
+      run.check();
       await _saveArtwork(task, account, folder, run.cancel);
+      run.check();
       await _saveSubtitles(task, account, folder, run.cancel);
+      run.check();
       await _saveMedia(task, account, folder, run);
       task
         ..state = DownloadState.completed
@@ -909,7 +913,7 @@ class DownloadManager extends ChangeNotifier {
         await output.close();
       }
     }
-    if (run.cancel.isCancelled) throw const DownloadFailure('已停止。');
+    run.check();
   }
 
   Future<Response<ResponseBody>> _get(
@@ -1146,6 +1150,11 @@ class _Run {
   final cancel = CancelToken();
   _Stop? stop;
   late final Future<void> done;
+
+  /// Ends the run once it was paused, removed or the manager closed.
+  void check() {
+    if (cancel.isCancelled) throw const DownloadFailure('已停止。');
+  }
 }
 
 class _SpeedMeter {
