@@ -147,11 +147,13 @@ SubtitleSearchInfo subtitleSearchInfo(EmbyItem item, {String? path}) {
   final series = item.seriesName?.trim();
   final episode = item.type == 'Episode' ? item.episodeNumber : null;
   final fromFile = fileName == null ? null : episodeInName(fileName);
-  final title = item.type == 'Episode' && series != null && series.isNotEmpty
-      ? cleanTitle(series)
-      : cleanTitle(
-          item.name.isNotEmpty && fileName == null ? item.name : fileName ?? '',
-        );
+  // The cleaned Emby title comes first; the file name is the fallback.
+  final named = cleanTitle(
+    item.type == 'Episode' && series != null && series.isNotEmpty
+        ? series
+        : item.name,
+  );
+  final title = named.isNotEmpty ? named : cleanTitle(fileName ?? '');
   return SubtitleSearchInfo(
     title: title.isEmpty ? item.name : title,
     name: item.name,

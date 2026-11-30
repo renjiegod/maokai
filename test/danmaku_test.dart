@@ -267,6 +267,9 @@ void main() {
       expect(cleanTitle('[字幕组] 鬼灭之刃 - 01 [1080p]'), '鬼灭之刃');
       expect(cleanTitle('【喵萌奶茶屋】鬼灭之刃 第3集'), '鬼灭之刃');
       expect(cleanTitle('Show.Name.S01E02.1080p.WEB-DL.mkv'), 'Show Name');
+      expect(cleanTitle('Some.Movie.2020.1080p.DTS-HD.mkv'), 'Some Movie');
+      expect(cleanTitle('Blade Runner 2049'), 'Blade Runner 2049');
+      expect(cleanTitle('1917.2019.2160p.mkv'), '1917');
       expect(cleanTitle('名侦探柯南 - 1080p'), '名侦探柯南');
       expect(cleanTitle('间谍过家家 (2022)'), '间谍过家家');
       expect(cleanTitle('Fate/stay night EP05'), 'Fate/stay night');

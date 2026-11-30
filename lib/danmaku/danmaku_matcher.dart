@@ -21,11 +21,13 @@ final _tagLike = RegExp(
 );
 final _qualityTokens = RegExp(
   r'(?<![A-Za-z0-9])(?:\d{3,4}p|4k|uhd|hevc|avc|x26[45]|h\.?26[45]|aac|'
-  r'flac|ddp?\d?\.?\d?|atmos|web-?dl|webrip|web|blu-?ray|bdrip|bd|hdtv|'
+  r'flac|ddp?\d?\.?\d?|atmos|dts(?:-?hd)?(?:-?ma)?|truehd|e?ac-?3|'
+  r'web-?dl|webrip|web|blu-?ray|bdrip|bd|hdtv|'
   r'hdr10?\+?|dv|10bit|8bit|remux|proper|repack|chs|cht|gb|big5)'
   r'(?![A-Za-z0-9])',
   caseSensitive: false,
 );
+final _releaseYear = RegExp(r'(?<=\s)(?:19|20)\d{2}(?=\s|$)');
 final _liveActionWords = RegExp(
   r'真人|剧场版|劇場版|电影版|電影版|实写|實寫|live[\s-]?action|the movie',
   caseSensitive: false,
@@ -36,7 +38,9 @@ final _liveActionWords = RegExp(
 /// tags, dash suffixes that are episode or quality tags, and subtitles
 /// after a colon, but keeps names such as "Re:Zero".
 String cleanTitle(String raw) {
-  var text = raw.trim().replaceFirst(_extension, '');
+  var text = raw.trim();
+  var fileLike = _extension.hasMatch(text);
+  text = text.replaceFirst(_extension, '');
   final groups = _brackets
       .allMatches(text)
       .map((match) => match[0]!.substring(1, match[0]!.length - 1).trim())
@@ -55,6 +59,7 @@ String cleanTitle(String raw) {
   if (!text.trim().contains(' ') && '.'.allMatches(text).length >= 2 ||
       text.contains('_')) {
     text = text.replaceAll(RegExp(r'[._]'), ' ');
+    fileLike = true;
   }
   final marker = _episodeMarker.firstMatch(text);
   if (marker != null && marker.start > 0) {
@@ -64,7 +69,11 @@ String cleanTitle(String raw) {
   if (dash != null && _tagLike.hasMatch(dash[1]!.trim())) {
     text = text.substring(0, dash.start);
   }
+  fileLike |= _qualityTokens.hasMatch(text);
   text = text.replaceAll(_qualityTokens, ' ');
+  // Release names put the year after the title: "Title 2020 1080p".
+  final year = fileLike ? _releaseYear.firstMatch(text) : null;
+  if (year != null) text = text.substring(0, year.start);
   text = _dropColonSubtitle(text);
   text = text
       .replaceAll(RegExp(r'\s+'), ' ')
