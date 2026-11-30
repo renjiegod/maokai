@@ -16,7 +16,9 @@ import 'desktop_player.dart';
 import 'playback_controller.dart';
 import 'playback_plan.dart';
 import 'player_engine.dart';
+import 'player_panels.dart';
 import 'playback_remote.dart';
+import 'sleep_timer.dart';
 
 class PlayerPage extends StatefulWidget {
   const PlayerPage({
@@ -66,9 +68,15 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
   bool _switchingRoute = false;
   bool _enteringPictureInPicture = false;
   double? _scrub;
+  PlayerPanel? _panel;
+
+  static const _speeds = [0.25, 0.5, 0.75, 1.0, 1.25, 1.5, 1.75, 2.0, 2.5, 3.0];
 
   bool get _desktop => Platform.isMacOS || Platform.isWindows;
   bool get _tv => Platform.isAndroid && appFlavor == 'tv';
+
+  /// Phones get double-tap, long-press and drag gestures on the video.
+  bool get _touchGestures => Platform.isAndroid && !_tv;
 
   @override
   void initState() {
@@ -170,6 +178,30 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
     unawaited(_player.seek(_player.position + Duration(seconds: seconds)));
   }
 
+  void _openPanel(PlayerPanel panel) {
+    _hideTimer?.cancel();
+    setState(() {
+      _panel = panel;
+      _controls = false;
+    });
+  }
+
+  void _closePanel() {
+    if (_panel == null) return;
+    setState(() => _panel = null);
+    _reveal(focus: _tv);
+    if (!_tv) _shortcutsFocus.requestFocus();
+  }
+
+  void _toggleControls() {
+    if (_controls) {
+      _hideTimer?.cancel();
+      setState(() => _controls = false);
+    } else {
+      _reveal();
+    }
+  }
+
   Future<void> _toggleWindow() async {
     if (!_desktop) return;
     final fullScreen = await windowManager.isFullScreen();
@@ -184,6 +216,27 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
       return KeyEventResult.ignored;
     }
     final key = event.logicalKey;
+    final back =
+        key == LogicalKeyboardKey.escape || key == LogicalKeyboardKey.goBack;
+    if (_panel != null) {
+      // Lists in the panel use the arrow keys; Back closes the panel.
+      if (back) {
+        _closePanel();
+        return KeyEventResult.handled;
+      }
+      return KeyEventResult.ignored;
+    }
+    if (back && _player.nextPrompt != null) {
+      _player.dismissNext();
+      return KeyEventResult.handled;
+    }
+    if (_tv &&
+        !_controls &&
+        _player.nextPrompt != null &&
+        (key == LogicalKeyboardKey.select || key == LogicalKeyboardKey.enter)) {
+      unawaited(_player.playNext());
+      return KeyEventResult.handled;
+    }
     if (key == LogicalKeyboardKey.escape || key == LogicalKeyboardKey.goBack) {
       if (_expandedWindow) {
         unawaited(_toggleWindow());
@@ -288,10 +341,48 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
 
   Future<void> _speed() async {
     final answer = await _menu('播放速度', [
-      for (final rate in [0.5, 0.75, 1.0, 1.25, 1.5, 1.75, 2.0])
+      for (final rate in _speeds)
         (id: rate.toString(), label: '$rate×', selected: _player.rate == rate),
     ]);
     if (mounted && answer != null) await _player.setSpeed(double.parse(answer));
+  }
+
+  Future<void> _sleepMenu() async {
+    final sleep = _player.sleep;
+    final answer = await _menu(
+      sleep.active ? '睡眠定时 · ${sleep.label}' : '睡眠定时',
+      [
+        (id: 'off', label: '关闭', selected: !sleep.active),
+        for (final length in SleepTimer.choices)
+          (
+            id: '${length.inMinutes}',
+            label: '${length.inMinutes} 分钟',
+            selected: sleep.mode == SleepMode.timed && sleep.length == length,
+          ),
+        (id: 'end', label: '播完本集', selected: sleep.mode == SleepMode.endOfItem),
+      ],
+    );
+    if (!mounted || answer == null) return;
+    switch (answer) {
+      case 'off':
+        sleep.cancel();
+      case 'end':
+        sleep.stopAtEnd();
+      default:
+        sleep.start(Duration(minutes: int.parse(answer)));
+    }
+  }
+
+  Future<void> _fitMenu() async {
+    final fits = _player.engine.supportedFits;
+    final answer = await _menu('画面比例', [
+      for (final fit in VideoFit.values)
+        if (fits.contains(fit))
+          (id: fit.name, label: fit.label, selected: _player.fit == fit),
+    ]);
+    if (mounted && answer != null) {
+      await _player.setFit(VideoFit.values.byName(answer));
+    }
   }
 
   Future<void> _versions() async {
@@ -545,6 +636,13 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
                         onPressed: () => _player.moveEpisode(1),
                         icon: const Icon(Icons.skip_next_rounded),
                       ),
+                  ],
+                ),
+                Wrap(
+                  alignment: WrapAlignment.center,
+                  crossAxisAlignment: WrapCrossAlignment.center,
+                  spacing: _tv ? 10 : 2,
+                  children: [
                     IconButton(
                       tooltip: '音轨',
                       onPressed: _player.snapshot.audioTracks.isEmpty
@@ -559,6 +657,12 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
                           : () => _tracks(subtitle: true),
                       icon: const Icon(Icons.subtitles_outlined),
                     ),
+                    if (_player.hasSubtitleStreams)
+                      IconButton(
+                        tooltip: '字幕时间线',
+                        onPressed: () => _openPanel(PlayerPanel.timeline),
+                        icon: const Icon(Icons.format_list_bulleted_rounded),
+                      ),
                     if (_player.supportsSubtitleDelay)
                       IconButton(
                         tooltip: '字幕时间偏移',
@@ -571,6 +675,18 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
                       onPressed: _player.plan == null ? null : _speed,
                       child: Text('${_player.rate}×'),
                     ),
+                    if (_player.item.mediaSegments.length >= 2)
+                      IconButton(
+                        tooltip: '章节',
+                        onPressed: () => _openPanel(PlayerPanel.chapters),
+                        icon: const Icon(Icons.bookmarks_outlined),
+                      ),
+                    if (_player.queue.length > 1)
+                      IconButton(
+                        tooltip: '选集',
+                        onPressed: () => _openPanel(PlayerPanel.episodes),
+                        icon: const Icon(Icons.video_library_outlined),
+                      ),
                     if (_player.sources.length > 1)
                       IconButton(
                         tooltip: '媒体版本',
@@ -586,6 +702,24 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
                               ? Icons.playlist_play
                               : Icons.playlist_remove,
                         ),
+                      ),
+                    if (_player.sleep.label case final String remaining)
+                      TextButton.icon(
+                        onPressed: _sleepMenu,
+                        icon: const Icon(Icons.bedtime_rounded, size: 18),
+                        label: Text(remaining),
+                      )
+                    else
+                      IconButton(
+                        tooltip: '睡眠定时',
+                        onPressed: _sleepMenu,
+                        icon: const Icon(Icons.bedtime_outlined),
+                      ),
+                    if (_player.engine.supportedFits.length > 1)
+                      IconButton(
+                        tooltip: '画面比例',
+                        onPressed: _fitMenu,
+                        icon: const Icon(Icons.aspect_ratio_rounded),
                       ),
                     if (_desktop)
                       IconButton(
@@ -643,11 +777,22 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
                   _controls &&
                   failure == null &&
                   _player.snapshot.state == EngineState.playing;
+              final next = failure == null && !_player.loading
+                  ? _player.nextPrompt
+                  : null;
               return PopScope<void>(
-                canPop: !hideOnBack && !_expandedWindow,
+                canPop:
+                    !hideOnBack &&
+                    !_expandedWindow &&
+                    _panel == null &&
+                    next == null,
                 onPopInvokedWithResult: (popped, _) {
                   if (popped) return;
-                  if (_expandedWindow) {
+                  if (_panel != null) {
+                    _closePanel();
+                  } else if (next != null) {
+                    _player.dismissNext();
+                  } else if (_expandedWindow) {
                     unawaited(_toggleWindow());
                   } else if (hideOnBack) {
                     setState(() => _controls = false);
@@ -658,10 +803,28 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
                   fit: StackFit.expand,
                   children: [
                     child!,
-                    GestureDetector(
-                      behavior: HitTestBehavior.opaque,
-                      onTap: _reveal,
-                    ),
+                    if (_touchGestures)
+                      PlayerGestureLayer(
+                        onTap: _toggleControls,
+                        position: () => _player.position,
+                        duration: () => _player.duration,
+                        canSeek: () =>
+                            _player.duration > Duration.zero &&
+                            (_player.snapshot.seekable ||
+                                _player.plan?.hls == true),
+                        volume: () => _player.volume,
+                        onSeek: (target) => unawaited(_player.seek(target)),
+                        onTogglePlay: () => unawaited(_player.toggle()),
+                        onBoost: (active) =>
+                            unawaited(_player.setBoost(active)),
+                        onVolume: (value) =>
+                            unawaited(_player.setVolume(value)),
+                      )
+                    else
+                      GestureDetector(
+                        behavior: HitTestBehavior.opaque,
+                        onTap: _reveal,
+                      ),
                     if (_controls || failure != null)
                       SafeArea(
                         child: Align(
@@ -762,7 +925,7 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
                       if (_player.introEnd case final Duration introEnd)
                         Positioned(
                           right: 24,
-                          bottom: _controls ? 150 : 32,
+                          bottom: _controls ? 190 : 32,
                           child: SafeArea(
                             child: FilledButton.tonalIcon(
                               onPressed: () => _player.seek(introEnd),
@@ -771,6 +934,65 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
                             ),
                           ),
                         ),
+                    if (next != null && _panel == null)
+                      Positioned(
+                        right: 20,
+                        left: 20,
+                        bottom: _controls ? 190 : 28,
+                        child: SafeArea(
+                          child: Align(
+                            alignment: Alignment.bottomRight,
+                            child: NextEpisodeCard(
+                              controller: _player,
+                              next: next.item,
+                              secondsLeft: next.secondsLeft,
+                              television: _tv,
+                            ),
+                          ),
+                        ),
+                      ),
+                    if (_player.sleepPaused && failure == null)
+                      SafeArea(
+                        child: Align(
+                          alignment: const Alignment(0, -0.7),
+                          child: Material(
+                            color: Colors.black.withValues(alpha: 0.72),
+                            borderRadius: BorderRadius.circular(20),
+                            child: const Padding(
+                              padding: EdgeInsets.symmetric(
+                                horizontal: 16,
+                                vertical: 9,
+                              ),
+                              child: Row(
+                                mainAxisSize: MainAxisSize.min,
+                                children: [
+                                  Icon(Icons.bedtime_rounded, size: 18),
+                                  SizedBox(width: 8),
+                                  Text('睡眠定时已暂停播放'),
+                                ],
+                              ),
+                            ),
+                          ),
+                        ),
+                      ),
+                    if (_panel case final PlayerPanel panel)
+                      switch (panel) {
+                        PlayerPanel.chapters => ChaptersPanel(
+                          controller: _player,
+                          television: _tv,
+                          onClose: _closePanel,
+                        ),
+                        PlayerPanel.episodes => EpisodesPanel(
+                          controller: _player,
+                          television: _tv,
+                          onClose: _closePanel,
+                        ),
+                        PlayerPanel.timeline => SubtitleTimelinePanel(
+                          controller: _player,
+                          television: _tv,
+                          onClose: _closePanel,
+                        ),
+                      },
                   ],
                 ),
               );

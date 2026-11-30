@@ -124,9 +124,8 @@ String _stripSrtTags(String line) => line
     .replaceAll(RegExp(r'\{\\[^}]*\}'), '')
     .replaceAll(RegExp(r'\{[^}]*\}'), '');
 
-String _stripVttTags(String line) => _decodeEntities(
-  line.replaceAll(RegExp(r'<[^>]*>'), ''),
-);
+String _stripVttTags(String line) =>
+    _decodeEntities(line.replaceAll(RegExp(r'<[^>]*>'), ''));
 
 String _decodeEntities(String text) => text
     .replaceAll('&lt;', '<')
