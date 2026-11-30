@@ -57,8 +57,9 @@ String cleanTitle(String raw) {
     text = text.replaceAll(RegExp(r'[._]'), ' ');
   }
   final marker = _episodeMarker.firstMatch(text);
-  if (marker != null && marker.start > 0)
+  if (marker != null && marker.start > 0) {
     text = text.substring(0, marker.start);
+  }
   final dash = _dashSuffix.firstMatch(text);
   if (dash != null && _tagLike.hasMatch(dash[1]!.trim())) {
     text = text.substring(0, dash.start);
@@ -282,8 +283,9 @@ DandanEpisode? pickEpisode(
   bool movie = false,
 }) {
   if (episodes.isEmpty) return null;
-  if (number == null)
+  if (number == null) {
     return movie || episodes.length == 1 ? episodes.first : null;
+  }
   final wanted = number + delta;
   for (final episode in episodes) {
     if (episode.number == wanted) return episode;

@@ -7,12 +7,16 @@ import 'package:material_ui/material_ui.dart';
 
 import '../emby/emby.dart';
 import '../ui/widgets.dart';
+
+import 'dart:io';
+
 import 'playback_controller.dart';
 import 'playback_plan.dart';
+import 'player_engine.dart';
 import 'subtitle_cues.dart';
 
 /// Lists the player can show over the video.
-enum PlayerPanel { chapters, episodes, timeline }
+enum PlayerPanel { chapters, episodes, timeline, danmaku, onlineSubtitles }
 
 String playerClock(Duration value) {
   final negative = value.isNegative;
@@ -536,8 +540,29 @@ class _SubtitleTimelinePanelState extends State<SubtitleTimelinePanel> {
   String get _sourceKey =>
       '${_player.account.key}|${_player.item.id}|${_player.plan?.source.id}';
 
+  /// Emby's text streams, then subtitle files attached while playing.
+  List<EmbyMediaStream> get _streams => [
+    ..._player.textSubtitles,
+    for (final file in _player.attachedSubtitles)
+      EmbyMediaStream(
+        index: file.index,
+        type: 'Subtitle',
+        codec: 'srt',
+        title: file.label,
+        isExternal: true,
+      ),
+  ];
+
+  PlayerSubtitle? _attached(int index) => _player.attachedSubtitles
+      .where((file) => file.index == index)
+      .firstOrNull;
+
   int? _preferredStream() {
-    final streams = _player.textSubtitles;
+    final streams = _streams;
+    final attached = _player.attachedSubtitleShown;
+    if (attached != null && streams.any((stream) => stream.index == attached)) {
+      return attached;
+    }
     final onScreen = _player.subtitleStreamIndex;
     if (streams.any((stream) => stream.index == onScreen)) return onScreen;
     return (streams.where(isChineseSubtitle).firstOrNull ?? streams.firstOrNull)
@@ -554,10 +579,20 @@ class _SubtitleTimelinePanelState extends State<SubtitleTimelinePanel> {
       _cues = null;
       return;
     }
-    final key = '$_sourceKey|$index';
+    final file = _attached(index);
+    final key = file == null ? '$_sourceKey|$index' : 'file|${file.url}';
     final cached = _cache[key];
     if (cached != null) {
       _cues = Future.value(cached);
+      return;
+    }
+    if (file != null) {
+      _cues = File.fromUri(file.url).readAsString().then((text) {
+        final cues = parseSubtitles(text);
+        if (_cache.length >= 6) _cache.remove(_cache.keys.first);
+        _cache[key] = cues;
+        return cues;
+      });
       return;
     }
     final source = _player.plan?.source;
@@ -636,7 +671,7 @@ class _SubtitleTimelinePanelState extends State<SubtitleTimelinePanel> {
 
   @override
   Widget build(BuildContext context) {
-    final streams = _player.textSubtitles;
+    final streams = _streams;
     return PlayerPanelFrame(
       title: '字幕时间线',
       onClose: widget.onClose,
