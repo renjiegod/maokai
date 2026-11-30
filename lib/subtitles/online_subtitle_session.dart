@@ -99,8 +99,13 @@ class OnlineSubtitleSession extends ChangeNotifier {
       final next = subtitleSearchInfo(player.item, path: _mediaPath);
       info = next;
       keyword = subtitleKeyword(next);
-      final ids = {for (final provider in available) provider.id};
-      providers = settings.providers.intersection(ids);
+      // Providers that the settings do not list are searched too.
+      providers = {
+        for (final provider in available)
+          if (settings.providers.contains(provider.id) ||
+              !onlineSubtitleProviders.containsKey(provider.id))
+            provider.id,
+      };
       unawaited(_loadSaved());
       _notify();
     }
