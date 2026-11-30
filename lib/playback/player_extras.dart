@@ -1,0 +1,58 @@
+import '../danmaku/danmaku_settings.dart';
+import '../subtitles/online_subtitles.dart';
+import '../subtitles/subtitle_library.dart';
+import '../subtitles/subtitle_providers.dart';
+import '../subtitles/subtitle_settings.dart';
+import '../subtitles/web_client.dart';
+import 'playback_controller.dart';
+
+/// What the danmaku and online subtitle features of the player use:
+/// settings, the subtitle library, the network and the subtitle providers.
+/// Tests pass their own to the player page.
+class PlayerExtras {
+  PlayerExtras({
+    DanmakuStore? danmaku,
+    OnlineSubtitleSettingsStore? subtitleSettings,
+    OnlineSubtitleLibrary? library,
+    WebClient? web,
+    this.subtitleProviders,
+    this.autoDelay = const Duration(milliseconds: 1500),
+  }) : danmaku = danmaku ?? DanmakuStore(),
+       subtitleSettings = subtitleSettings ?? OnlineSubtitleSettingsStore(),
+       library = library ?? OnlineSubtitleLibrary(),
+       web = web ?? IoWebClient();
+
+  /// The app's instance, shared by the player and the settings pages.
+  static PlayerExtras shared = PlayerExtras();
+
+  final DanmakuStore danmaku;
+  final OnlineSubtitleSettingsStore subtitleSettings;
+  final OnlineSubtitleLibrary library;
+  final WebClient web;
+
+  /// Replaces the subtitle providers, e.g. in tests.
+  final List<OnlineSubtitleProvider> Function(PlaybackController player)?
+  subtitleProviders;
+
+  /// How long after the first frame a preferred or automatic subtitle is
+  /// attached, so that the player has applied its own track choices.
+  final Duration autoDelay;
+
+  List<OnlineSubtitleProvider> providersFor(PlaybackController player) {
+    final custom = subtitleProviders;
+    if (custom != null) return custom(player);
+    final source = player.plan?.source.id;
+    return [
+      if (player.directMedia == null && source != null)
+        EmbySubtitleProvider(
+          api: player.api,
+          account: player.account,
+          itemId: player.item.id,
+          mediaSourceId: source,
+          language: subtitleSettings.settings.embyLanguage,
+        ),
+      XunleiSubtitleProvider(web),
+      SubtitleCatProvider(web),
+    ];
+  }
+}

@@ -244,17 +244,32 @@ class DesktopPlayer extends PlayerEngine {
   }
 
   @override
+  bool get supportsAddingSubtitles => true;
+
+  @override
+  Future<void> addSubtitle(PlayerSubtitle subtitle) async {
+    _subtitles = [
+      for (final track in _subtitles)
+        if (track.id != subtitle.id) track,
+      subtitle,
+    ];
+    await selectSubtitle(subtitle.id);
+  }
+
+  @override
   Future<void> selectSubtitle(String? id) async {
     final external = _subtitles.where((t) => t.id == id).firstOrNull;
-    // Subtitles saved with a download open from disk, without the relay.
-    final local = external?.url.isScheme('file') ?? false;
-    if (external != null && (_source != null || local)) {
+    // Files on this device load directly; addresses go through the relay.
+    final address = external == null
+        ? null
+        : external.url.scheme == 'file'
+        ? external.url.toFilePath()
+        : _source?.expose(external.url).toString();
+    if (external != null && address != null) {
       _external = id;
       await _player.setSubtitleTrack(
         SubtitleTrack.uri(
-          local
-              ? external.url.toFilePath()
-              : _source!.expose(external.url).toString(),
+          address,
           title: external.label,
           language: external.language,
         ),

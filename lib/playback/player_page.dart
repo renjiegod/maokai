@@ -6,7 +6,12 @@ import 'package:flutter/services.dart';
 import 'package:window_manager/window_manager.dart';
 
 import '../cloud/remote.dart';
+import '../danmaku/danmaku_overlay.dart';
+import '../danmaku/danmaku_panel.dart';
+import '../danmaku/danmaku_session.dart';
 import '../emby/emby.dart';
+import '../subtitles/online_subtitle_panel.dart';
+import '../subtitles/online_subtitle_session.dart';
 import '../ui/app_controller.dart';
 import '../ui/connection_routes.dart';
 import '../ui/dlna_view.dart';
@@ -17,6 +22,7 @@ import 'direct_media.dart';
 import 'playback_controller.dart';
 import 'playback_plan.dart';
 import 'player_engine.dart';
+import 'player_extras.dart';
 import 'player_panels.dart';
 import 'playback_remote.dart';
 import 'sleep_timer.dart';
@@ -36,6 +42,7 @@ class PlayerPage extends StatefulWidget {
     this.startPosition,
     this.engine,
     this.direct,
+    this.extras,
   });
 
   final AppController controller;
@@ -56,12 +63,17 @@ class PlayerPage extends StatefulWidget {
   /// Plays downloaded or network-storage titles without the Emby server.
   final DirectPlayback? direct;
 
+  /// Danmaku and online subtitle services; the app's shared ones if null.
+  final PlayerExtras? extras;
+
   @override
   State<PlayerPage> createState() => _PlayerPageState();
 }
 
 class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
   late final PlaybackController _player;
+  late final DanmakuSession _danmaku;
+  late final OnlineSubtitleSession _online;
   late final PlaybackRemote _remote;
   late final Widget _surface;
   final _shortcutsFocus = FocusNode();
@@ -103,6 +115,13 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
       bitrate: widget.bitrate,
       direct: widget.direct,
     );
+    final extras = widget.extras ?? PlayerExtras.shared;
+    _danmaku = DanmakuSession(
+      player: _player,
+      store: extras.danmaku,
+      web: extras.web,
+    )..start();
+    _online = OnlineSubtitleSession(player: _player, extras: extras)..start();
     _remote = PlaybackRemote(_player, close: _closeFromRemote);
     RemotePlayback.instance.attach(_remote);
     WidgetsBinding.instance.addPostFrameCallback((_) {
@@ -269,6 +288,10 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
       unawaited(_toggleWindow());
       return KeyEventResult.handled;
     }
+    if (_desktop && key == LogicalKeyboardKey.keyD) {
+      unawaited(_danmaku.setEnabled(!_danmaku.enabled));
+      return KeyEventResult.handled;
+    }
     if ((!_controls || _desktop) &&
         (key == LogicalKeyboardKey.arrowLeft ||
             key == LogicalKeyboardKey.arrowRight)) {
@@ -331,13 +354,19 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
                 : _player.snapshot.audioTracks)
             .where((track) => track.supported)
             .toList();
+    const online = '\u0000online';
     final answer = await _menu(subtitle ? '字幕' : '音轨', [
       if (subtitle)
         (id: '', label: '关闭字幕', selected: !tracks.any((t) => t.selected)),
       for (final track in tracks)
         (id: track.id, label: track.label, selected: track.selected),
+      if (subtitle) (id: online, label: '在线字幕…', selected: false),
     ]);
     if (!mounted || answer == null) return;
+    if (answer == online) {
+      _openPanel(PlayerPanel.onlineSubtitles);
+      return;
+    }
     final track = tracks.where((track) => track.id == answer).firstOrNull;
     if (subtitle) {
       await _player.subtitle(track);
@@ -659,10 +688,17 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
                     ),
                     IconButton(
                       tooltip: '字幕',
-                      onPressed: _player.snapshot.subtitleTracks.isEmpty
+                      onPressed: _player.plan == null
                           ? null
                           : () => _tracks(subtitle: true),
                       icon: const Icon(Icons.subtitles_outlined),
+                    ),
+                    IconButton(
+                      tooltip: '在线字幕',
+                      onPressed: _player.plan == null
+                          ? null
+                          : () => _openPanel(PlayerPanel.onlineSubtitles),
+                      icon: const Icon(Icons.closed_caption_outlined),
                     ),
                     if (_player.hasSubtitleStreams)
                       IconButton(
@@ -678,6 +714,19 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
                             : _subtitleTiming,
                         icon: const Icon(Icons.timelapse_rounded),
                       ),
+                    IconButton(
+                      tooltip: _danmaku.enabled ? '关闭弹幕' : '开启弹幕',
+                      isSelected: _danmaku.enabled,
+                      onPressed: () =>
+                          unawaited(_danmaku.setEnabled(!_danmaku.enabled)),
+                      icon: const Icon(Icons.comments_disabled_outlined),
+                      selectedIcon: const Icon(Icons.comment_rounded),
+                    ),
+                    IconButton(
+                      tooltip: '弹幕设置',
+                      onPressed: () => _openPanel(PlayerPanel.danmaku),
+                      icon: const Icon(Icons.tune_rounded),
+                    ),
                     TextButton(
                       onPressed: _player.plan == null ? null : _speed,
                       child: Text('${_player.rate}×'),
@@ -773,7 +822,7 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
         child: MouseRegion(
           onHover: (_) => _reveal(),
           child: ListenableBuilder(
-            listenable: _player,
+            listenable: Listenable.merge([_player, _danmaku]),
             builder: (context, child) {
               if (_player.snapshot.inPictureInPicture) {
                 return Stack(fit: StackFit.expand, children: [child!]);
@@ -814,6 +863,16 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
                   fit: StackFit.expand,
                   children: [
                     child!,
+                    // Above the picture, below the controls.
+                    if (_danmaku.enabled)
+                      Positioned.fill(
+                        child: IgnorePointer(
+                          child: DanmakuOverlay(
+                            session: _danmaku,
+                            player: _player,
+                          ),
+                        ),
+                      ),
                     if (_touchGestures)
                       PlayerGestureLayer(
                         onTap: _toggleControls,
@@ -1003,6 +1062,16 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
                           television: _tv,
                           onClose: _closePanel,
                         ),
+                        PlayerPanel.danmaku => DanmakuPanel(
+                          session: _danmaku,
+                          television: _tv,
+                          onClose: _closePanel,
+                        ),
+                        PlayerPanel.onlineSubtitles => OnlineSubtitlePanel(
+                          session: _online,
+                          television: _tv,
+                          onClose: _closePanel,
+                        ),
                       },
                   ],
                 ),
@@ -1058,6 +1127,8 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
     _shortcutsFocus.dispose();
     _playFocus.dispose();
     if (_expandedWindow) unawaited(windowManager.setFullScreen(false));
+    _danmaku.dispose();
+    _online.dispose();
     _player.dispose();
     super.dispose();
   }

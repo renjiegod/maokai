@@ -1,5 +1,6 @@
 import 'package:material_ui/material_ui.dart';
 
+import '../danmaku/danmaku_settings_page.dart';
 import '../emby/emby.dart';
 import 'app_controller.dart';
 import 'cloud_view.dart';
@@ -285,6 +286,11 @@ class _SettingsViewState extends State<SettingsView> {
             children: [DownloadSettings(controller: _controller)],
           ),
         ],
+        const SizedBox(height: 17),
+        const _SettingsGroup(
+          title: '弹幕与字幕',
+          children: [DanmakuSubtitleEntries()],
+        ),
         const SizedBox(height: 17),
         const _SettingsGroup(title: '投屏', children: [DlnaReceiverSection()]),
         const SizedBox(height: 17),
