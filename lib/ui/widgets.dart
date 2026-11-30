@@ -400,8 +400,9 @@ double mediaCardExtent(
   final scale = MediaQuery.textScalerOf(context);
   final title = scale.scale(television ? 16 : 14) * 1.45;
   final caption = scale.scale(television ? 13 : 12) * 1.45;
-  // Poster inside the 2 px focus border, then the text paddings.
-  return (width - 4) * 1.5 + 4 + 9 + title + 2 + caption + 6;
+  // Poster inside the 2 px focus border, the text paddings, and 2 px for
+  // glyph metrics that do not scale exactly with the text.
+  return (width - 4) * 1.5 + 4 + 9 + title + 2 + caption + 6 + 2;
 }
 
 String mediaCaption(EmbyItem item) {

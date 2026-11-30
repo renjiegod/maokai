@@ -196,11 +196,6 @@ Future<_Api> _open(
   EmbyItem item, {
   void Function(_Api api)? setup,
 }) async {
-  // Poster grids (CatalogView) leave about one pixel too little height for
-  // the caption line of MediaCard; slightly smaller text keeps the shared
-  // grid from reporting that overflow in pages these tests open.
-  tester.platformDispatcher.textScaleFactorTestValue = 0.95;
-  addTearDown(tester.platformDispatcher.clearTextScaleFactorTestValue);
   tester.view.devicePixelRatio = 1;
   tester.view.physicalSize = const Size(1280, 3200);
   addTearDown(tester.view.resetDevicePixelRatio);
