@@ -1,0 +1,53 @@
+import '../emby/emby.dart';
+import 'player_engine.dart';
+
+/// A title that plays without asking an Emby server, such as a downloaded
+/// copy or a file on network storage.
+class DirectMedia {
+  const DirectMedia({
+    required this.url,
+    this.headers = const {},
+    this.subtitles = const [],
+    this.source,
+    this.label = '本地文件',
+  });
+
+  /// A `file:` URI for local files, or the http(s) address to stream.
+  final Uri url;
+
+  /// Request headers for http(s) addresses, e.g. storage credentials.
+  final Map<String, String> headers;
+
+  /// Side-loaded subtitles, e.g. files saved next to a download.
+  final List<PlayerSubtitle> subtitles;
+
+  /// What is known about the file's streams, e.g. the Emby media source a
+  /// download was made from. Null for files without metadata.
+  final EmbyMediaSource? source;
+
+  /// Where the title plays from, shown by the player, e.g. 离线 or the
+  /// storage name.
+  final String label;
+
+  bool get isLocalFile => url.scheme == 'file';
+}
+
+/// Plays some titles directly instead of streaming them from Emby.
+///
+/// The player asks [mediaFor] before each title. Direct titles skip Emby's
+/// playback negotiation and session reports; [saveProgress] keeps how far
+/// they were watched instead.
+abstract class DirectPlayback {
+  const DirectPlayback();
+
+  /// The media for [item], or null to stream it from the Emby server.
+  Future<DirectMedia?> mediaFor(EmbyItem item);
+
+  /// Called while a direct title plays and when it stops. [finished] is true
+  /// when it played to the end. Emby titles can sync this back later.
+  Future<void> saveProgress(
+    EmbyItem item,
+    Duration position, {
+    required bool finished,
+  }) async {}
+}

@@ -2,6 +2,7 @@ import 'package:dio/dio.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../emby/emby.dart';
+import '../playback/direct_media.dart';
 import '../playback/player_page.dart';
 import 'app_controller.dart';
 import 'cloud_view.dart';
@@ -21,6 +22,7 @@ Future<void> openPlayer(
   bool resume = true,
   String? mediaSourceId,
   Duration? startPosition,
+  DirectPlayback? direct,
 }) async {
   final settings = controller.playback;
   await Navigator.of(context).push<void>(
@@ -36,6 +38,7 @@ Future<void> openPlayer(
         resume: resume,
         mediaSourceId: mediaSourceId,
         startPosition: startPosition,
+        direct: direct,
       ),
     ),
   );

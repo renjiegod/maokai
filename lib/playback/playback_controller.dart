@@ -5,6 +5,7 @@ import 'package:flutter/foundation.dart';
 
 import '../diagnostics.dart';
 import '../emby/emby.dart';
+import 'direct_media.dart';
 import 'playback_plan.dart';
 import 'player_engine.dart';
 import 'session_reporter.dart';
@@ -23,6 +24,7 @@ class PlaybackController extends ChangeNotifier {
     required this.bitrate,
     bool autoplay = true,
     DateTime Function()? clock,
+    this.direct,
   }) : queue = _orderedQueue(item, queue),
        autoNext = autoplay,
        item = item {
@@ -40,12 +42,19 @@ class PlaybackController extends ChangeNotifier {
   final List<EmbyItem> queue;
   final bool originalOnly;
   final int? bitrate;
+
+  /// Plays downloaded or network-storage titles without the Emby server.
+  final DirectPlayback? direct;
   EmbyAccount _account;
 
   EmbyAccount get account => _account;
 
   EmbyItem item;
   PlaybackPlan? plan;
+
+  /// The media of the title on screen when it plays directly, else null.
+  DirectMedia? directMedia;
+  DirectMedia? _directAttempt;
   PlayerSnapshot snapshot = const PlayerSnapshot();
   List<EmbyMediaSource> sources = const [];
   bool loading = true;
@@ -340,6 +349,7 @@ class PlaybackController extends ChangeNotifier {
 
       _pendingLoad = null;
       item = entry;
+      directMedia = null;
       boosted = false;
       _nextShown = false;
       _nextDismissed = false;
@@ -371,65 +381,93 @@ class PlaybackController extends ChangeNotifier {
         final caps = await engine.capabilities();
         if (!_current(generation)) return;
         supportsPictureInPicture = caps['supportsPip'] == true;
-        stage = 'playback_info';
-        final info = await api.playbackInfo(
-          attemptAccount,
-          entry.id,
-          deviceProfile: deviceProfile(caps, bitrate: bitrate),
-          mediaSourceId: sourceId,
-          positionTicks: anchored ? toTicks(start) : 0,
-          maxStreamingBitrate: bitrate,
-          directPlayOnly: originalOnly,
-          forceTranscode: forceTranscode,
-          subtitleStreamIndex: _showSubtitle ? null : -1,
-          cancelToken: token,
-          diagnosticId: id,
-        );
-        if (!_current(generation)) {
-          if (info.playSessionId case final String sessionId) {
-            unawaited(
-              api
-                  .stopEncodings(attemptAccount, sessionId, diagnosticId: id)
-                  .catchError((Object _) {}),
-            );
+        stage = 'direct_media';
+        final media = await direct?.mediaFor(entry);
+        if (!_current(generation)) return;
+        final PlaybackPlan negotiated;
+        if (media == null) {
+          stage = 'playback_info';
+          final info = await api.playbackInfo(
+            attemptAccount,
+            entry.id,
+            deviceProfile: deviceProfile(caps, bitrate: bitrate),
+            mediaSourceId: sourceId,
+            positionTicks: anchored ? toTicks(start) : 0,
+            maxStreamingBitrate: bitrate,
+            directPlayOnly: originalOnly,
+            forceTranscode: forceTranscode,
+            subtitleStreamIndex: _showSubtitle ? null : -1,
+            cancelToken: token,
+            diagnosticId: id,
+          );
+          if (!_current(generation)) {
+            if (info.playSessionId case final String sessionId) {
+              unawaited(
+                api
+                    .stopEncodings(attemptAccount, sessionId, diagnosticId: id)
+                    .catchError((Object _) {}),
+              );
+            }
+            return;
           }
-          return;
+          stage = 'choose_source';
+          negotiated = PlaybackPlan.resolve(
+            api: api,
+            account: attemptAccount,
+            item: entry,
+            info: info,
+            sourceId: sourceId,
+            originalOnly: originalOnly,
+            forceTranscode: forceTranscode,
+            bitrate: bitrate,
+            subtitleFormats: {
+              'srt',
+              'subrip',
+              'vtt',
+              'webvtt',
+              if (caps['ass'] == true) ...['ass', 'ssa'],
+            },
+          );
+          if (anchored && !negotiated.hls) {
+            throw const EmbyException(EmbyErrorKind.server, '当前片源不支持服务端跳转。');
+          }
+          sources = {
+            for (final source in entry.mediaSources) source.id: source,
+            for (final source in info.mediaSources) source.id: source,
+          }.values.toList();
+        } else {
+          // Direct files seek themselves; there is no server-side offset.
+          _resumeOffset = Duration.zero;
+          negotiated = PlaybackPlan(
+            source:
+                media.source ??
+                EmbyMediaSource(
+                  id: 'direct',
+                  name: media.label,
+                  supportsDirectPlay: true,
+                  runTimeTicks: entry.runtimeTicks,
+                ),
+            url: media.url,
+            playSessionId: '',
+            mode: DeliveryMode.original,
+            hls: false,
+            subtitles: media.subtitles,
+          );
+          sources = const [];
         }
-        stage = 'choose_source';
-        final negotiated = PlaybackPlan.resolve(
-          api: api,
-          account: attemptAccount,
-          item: entry,
-          info: info,
-          sourceId: sourceId,
-          originalOnly: originalOnly,
-          forceTranscode: forceTranscode,
-          bitrate: bitrate,
-          subtitleFormats: {
-            'srt',
-            'subrip',
-            'vtt',
-            'webvtt',
-            if (caps['ass'] == true) ...['ass', 'ssa'],
-          },
-        );
-        if (anchored && !negotiated.hls) {
-          throw const EmbyException(EmbyErrorKind.server, '当前片源不支持服务端跳转。');
-        }
-
-        sources = {
-          for (final source in entry.mediaSources) source.id: source,
-          for (final source in info.mediaSources) source.id: source,
-        }.values.toList();
+        directMedia = media;
+        _directAttempt = media;
         plan = negotiated;
         _sourceId = negotiated.source.id;
-        _reporter = SessionReporter(
-          api,
-          attemptAccount,
-          entry,
-          negotiated,
-          diagnosticId: id,
-        );
+        _reporter = media == null
+            ? SessionReporter(
+                api,
+                attemptAccount,
+                entry,
+                negotiated,
+                diagnosticId: id,
+              )
+            : null;
         stage = 'open_engine';
         final play = playWhenReady && _sleepHold != generation;
         if (!play) _playWhenReady = false;
@@ -438,12 +476,18 @@ class PlaybackController extends ChangeNotifier {
             generation: generation,
             diagnosticId: id,
             url: negotiated.url,
-            route: attemptAccount.route,
-            headers: api.mediaHeaders(attemptAccount, negotiated.url),
-            position: anchored ? Duration.zero : start,
+            route: media == null
+                ? attemptAccount.route
+                : EmbyRoute(baseUri: media.url),
+            headers:
+                media?.headers ??
+                api.mediaHeaders(attemptAccount, negotiated.url),
+            position: anchored && media == null ? Duration.zero : start,
             subtitles: negotiated.subtitles,
             hls: negotiated.hls,
             playWhenReady: play,
+            // Local files open as they are; addresses go through the relay.
+            relay: media == null || !media.isLocalFile,
           ),
         );
         if (!_current(generation)) return;
@@ -558,6 +602,19 @@ class PlaybackController extends ChangeNotifier {
         }
       }
     }
+    if (_hasMotion && reporter == null && _directAttempt != null) {
+      if (!_hasReportedStart && next.state != EngineState.ended) {
+        _hasReportedStart = true;
+        _heartbeat = Timer.periodic(const Duration(seconds: 10), (_) {
+          if (snapshot.state == EngineState.playing) {
+            unawaited(_saveDirect(item, finished: false));
+          }
+        });
+      } else if (next.state == EngineState.paused &&
+          before == EngineState.playing) {
+        unawaited(_saveDirect(item, finished: false));
+      }
+    }
     if (next.state == EngineState.ended) {
       _finished = true;
       _heartbeat?.cancel();
@@ -624,7 +681,9 @@ class PlaybackController extends ChangeNotifier {
   /// without chapters, so chapters, intro skipping and credits work.
   void _lookUpChapters() {
     final entry = item;
-    if (entry.mediaSegments.isNotEmpty || !_chapterLookups.add(entry.id)) {
+    if (directMedia != null ||
+        entry.mediaSegments.isNotEmpty ||
+        !_chapterLookups.add(entry.id)) {
       return;
     }
     final generation = _generation;
@@ -831,6 +890,24 @@ class PlaybackController extends ChangeNotifier {
     }
   }
 
+  /// Keeps how far a direct title played, like session reports do for
+  /// streamed titles: a local resume point plus [DirectPlayback.saveProgress].
+  Future<void> _saveDirect(EmbyItem entry, {required bool finished}) async {
+    final playback = direct;
+    if (playback == null) return;
+    final at = position;
+    try {
+      await store.saveResumePoint(
+        account,
+        entry.id,
+        finished ? 0 : toTicks(at),
+      );
+      await playback.saveProgress(entry, at, finished: finished);
+    } catch (error, stack) {
+      recordFailure(error, stack, operation: '保存播放进度', id: _diagnosticId);
+    }
+  }
+
   Future<void> _releaseAttempt({
     bool keepDisplay = false,
     EmbyRoute? nextRoute,
@@ -839,6 +916,11 @@ class PlaybackController extends ChangeNotifier {
     _startup?.cancel();
     final reporter = _reporter;
     _reporter = null;
+    final directAttempt = _directAttempt;
+    _directAttempt = null;
+    if (directAttempt != null && _hasMotion) {
+      unawaited(_saveDirect(item, finished: _finished));
+    }
     Future<void>? stopped;
     if (reporter != null) {
       _releasingReporter = reporter;

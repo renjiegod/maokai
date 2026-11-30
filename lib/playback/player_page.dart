@@ -13,6 +13,7 @@ import '../ui/dlna_view.dart';
 import '../ui/widgets.dart';
 import 'android_player.dart';
 import 'desktop_player.dart';
+import 'direct_media.dart';
 import 'playback_controller.dart';
 import 'playback_plan.dart';
 import 'player_engine.dart';
@@ -34,6 +35,7 @@ class PlayerPage extends StatefulWidget {
     this.mediaSourceId,
     this.startPosition,
     this.engine,
+    this.direct,
   });
 
   final AppController controller;
@@ -50,6 +52,9 @@ class PlayerPage extends StatefulWidget {
   /// hands playback over.
   final Duration? startPosition;
   final PlayerEngine? engine;
+
+  /// Plays downloaded or network-storage titles without the Emby server.
+  final DirectPlayback? direct;
 
   @override
   State<PlayerPage> createState() => _PlayerPageState();
@@ -96,6 +101,7 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
       autoplay: widget.autoplay,
       originalOnly: widget.originalOnly,
       bitrate: widget.bitrate,
+      direct: widget.direct,
     );
     _remote = PlaybackRemote(_player, close: _closeFromRemote);
     RemotePlayback.instance.attach(_remote);
