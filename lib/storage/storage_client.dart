@@ -109,3 +109,23 @@ StorageException storageNetworkFailure(Object error, String host) {
   }
   return StorageException(EmbyErrorKind.network, '与 $host 的连接中断，请重试。');
 }
+
+/// A share answered with a redirect, which API calls do not follow.
+StorageException? storageRedirectFailure(
+  int status,
+  String? location,
+  Uri from,
+) {
+  if (status < 300 || status >= 400 || status == 304) return null;
+  if (from.scheme == 'http' &&
+      (location?.toLowerCase().startsWith('https:') ?? false)) {
+    return const StorageException(
+      EmbyErrorKind.invalidAddress,
+      '服务器要求使用 HTTPS，请打开“使用 HTTPS”并检查端口。',
+    );
+  }
+  return const StorageException(
+    EmbyErrorKind.invalidAddress,
+    '服务器把请求转到了其他地址，请检查端口和路径。',
+  );
+}

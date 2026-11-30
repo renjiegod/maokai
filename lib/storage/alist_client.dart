@@ -187,6 +187,12 @@ class AListClient extends ProxiedStorageClient {
     } catch (error) {
       throw storageNetworkFailure(error, connection.host);
     }
+    final redirect = storageRedirectFailure(
+      response.statusCode ?? 0,
+      response.headers.value(HttpHeaders.locationHeader),
+      _endpoint(api),
+    );
+    if (redirect != null) throw redirect;
     final data = response.data;
     if (data is Map && data['code'] != null) {
       return Map<String, dynamic>.from(data);

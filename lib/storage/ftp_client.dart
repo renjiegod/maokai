@@ -516,6 +516,9 @@ class FtpStorageClient extends ProxiedStorageClient {
         await _withSession((session) => session.size(remote(file.path)))
             .catchError((Object _) => null) ??
         file.size;
+    // Playback opens a connection per range; free the browsing one so
+    // servers that limit connections per address keep a slot for it.
+    await _releaseBrowsing();
     return publish(
       FtpStreamSource(endpoint, remote(file.path), length: size),
       file.name,
@@ -539,6 +542,17 @@ class FtpStorageClient extends ProxiedStorageClient {
     final session = _session;
     _session = null;
     await session?.quit();
+  }
+
+  /// Closes the browsing connection; the next listing opens a new one.
+  Future<void> _releaseBrowsing() {
+    final result = _queue.then((_) async {
+      final session = _session;
+      _session = null;
+      await session?.quit();
+    });
+    _queue = result.then((_) {}, onError: (Object _) {});
+    return result;
   }
 
   /// Runs [action] on the shared browsing connection, one at a time,

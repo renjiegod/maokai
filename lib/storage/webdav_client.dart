@@ -73,6 +73,12 @@ class WebDavClient extends ProxiedStorageClient {
       throw storageNetworkFailure(error, connection.host);
     }
     final status = response.statusCode ?? 0;
+    final redirect = storageRedirectFailure(
+      status,
+      response.headers.value(HttpHeaders.locationHeader),
+      target,
+    );
+    if (redirect != null) throw redirect;
     if (status == 405 || status == 501) {
       throw const StorageException(
         EmbyErrorKind.invalidAddress,
