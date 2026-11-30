@@ -561,7 +561,8 @@ void main() {
     });
 
     test('the local proxy turns HTTP ranges into REST and RETR', () async {
-      await start();
+      // PASV with an internal address, as servers behind NAT answer.
+      await start(extended: false);
       final client = FtpStorageClient(
         _connection(StorageProtocol.ftp, ftp.port, path: '/share'),
         password: 'secret',
@@ -594,6 +595,7 @@ void main() {
       expect(tail.status, 206);
       expect(tail.body, movie.sublist(299000));
       expect(ftp.rests, contains(299000));
+      expect(ftp.commands, contains('PASV'));
 
       final whole = await fetch(published.url);
       expect(whole.status, 200);

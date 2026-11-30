@@ -359,6 +359,7 @@ internal class SmbStreamServer(private val shares: SmbShares, private val pool: 
     private fun copy(target: SmbTarget, path: String, start: Long, end: Long, output: OutputStream, head: ByteArray) {
         var position = start
         var file: File? = null
+        var buffer = ByteArray(0)
         var retried = false
         var headSent = false
         try {
@@ -373,10 +374,10 @@ internal class SmbStreamServer(private val shares: SmbShares, private val pool: 
                         return
                     }
                     file = current
+                    val chunk = chunkSize(current)
+                    if (buffer.size != chunk) buffer = ByteArray(chunk)
                 }
-                val chunk = chunkSize(current)
-                val buffer = ByteArray(chunk)
-                val wanted = minOf(chunk.toLong(), end - position + 1).toInt()
+                val wanted = minOf(buffer.size.toLong(), end - position + 1).toInt()
                 val read = try {
                     current.read(buffer, position, 0, wanted)
                 } catch (error: Exception) {

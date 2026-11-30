@@ -51,6 +51,14 @@ android {
         }
     }
 
+    packaging {
+        resources {
+            // BouncyCastle, which SMBJ uses for SMB crypto, ships data files
+            // for algorithms SMB never uses (about 1.2 MB).
+            excludes += "org/bouncycastle/**"
+        }
+    }
+
     buildTypes {
         release {
             signingConfig = signingConfigs.findByName("distribution") ?: signingConfigs.getByName("debug")
