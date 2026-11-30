@@ -1,6 +1,6 @@
 # Maokai
 
-面向自建 Emby 的电影和剧集客户端，支持 Android 手机、Android TV、搭载 Apple Silicon 的 Mac（macOS 13 或更新版本）和 Windows。Android 手机和 TV 使用 Media3，桌面使用 libmpv。项目采用原创界面。
+面向自建 Emby 的电影和剧集客户端，支持 Android 手机、Android TV、搭载 Apple Silicon 的 Mac（macOS 13 或更新版本）和 Windows。Android 手机和 TV 默认使用 Media3（ExoPlayer），也可改用 mpv；桌面使用 libmpv。项目采用原创界面。
 
 ## 浏览、搜索和收藏
 
@@ -16,7 +16,8 @@
 - **章节**：显示章节截图并高亮当前章节，点选即跳转。从列表进入、缺少章节数据的影片会在开播后补取一次详情，片头跳过和片尾识别也随之可用。
 - **选集**：在播放器里列出播放队列中的剧集，标出正在播放和已看过的分集，点选直接切换。
 - **睡眠定时**：15、30、45、60、90 分钟或「播完本集」，按钮上显示剩余时间。到点后暂停并提示「睡眠定时已暂停播放」；如果正好在切换下一集，下一集会以暂停状态打开。
-- **画面比例**：适应画面、填充裁切、拉伸铺满，桌面版另有强制 16:9 和强制 4:3。切换剧集后保持所选比例。
+- **画面比例**：适应画面、填充裁切、拉伸铺满，桌面版和 Android 的 mpv 内核另有强制 16:9 和强制 4:3。切换剧集后保持所选比例。
+- **播放内核**（仅 Android）：在「设置 → 播放 → 播放内核」选择 ExoPlayer（默认）或 mpv。mpv 优先用 MediaCodec 硬件解码，设备不支持时自动改用软件解码，可直接播放 DTS、TrueHD、AV1 等更多格式，并完整渲染 ASS 特效字幕和 PGS 图形字幕；不支持画中画。播放中可点工具栏的「播放内核」只为当前影片切换，从当前进度继续，不改默认设置。ExoPlayer 无法打开或解码片源时，错误提示里有「用 mpv 重试」。
 - **倍速**：0.25× 到 3×。
 - **手机手势**（仅 Android 手机）：双击左侧或右侧快退、快进 10 秒，连续双击会累加；双击中间暂停或继续；长按临时 2 倍速；左右滑动拖动进度；右半边上下滑动调节播放器音量（不改系统音量）。
 - **字幕时间线**：向 Emby 请求转换后的文字字幕，支持 SRT、WebVTT 和 ASS。列表跟随播放进度（已计入字幕偏移），点某一句跳到对应位置，可搜索、可切换字幕轨，默认选当前显示的字幕，其次是中文字幕。横屏时显示在画面旁边，竖屏手机显示在画面下方；PGS 等图片字幕没有文字，会给出说明。
@@ -72,7 +73,7 @@ Android 生成手机和 TV 各自的 ARM64 和 ARMv7 APK。添加 `--android-x64
 
 构建机可以复用本地缓存。在新机器上，将对应文件从自有镜像复制到同一目录，再为 `build` 指定 `--native-cache <目录>`，或设置环境变量 `MAOKAI_NATIVE_CACHE`。工具会用已锁定依赖提供的校验值检查 SQLite 和播放器二进制。
 
-- Android 需要 Gradle Wrapper 指定的发行 ZIP、`libsqlite3.arm.android.so`、`libsqlite3.arm64.android.so`，以及构建机运行 Flutter 测试所需的 SQLite 文件，例如 `libsqlite3.x64.linux.so`。构建 x64 APK 时还要准备对应的 Flutter 引擎依赖和 `libsqlite3.x64.android.so`。
+- Android 需要 Gradle Wrapper 指定的发行 ZIP、`libsqlite3.arm.android.so`、`libsqlite3.arm64.android.so`，以及构建机运行 Flutter 测试所需的 SQLite 文件，例如 `libsqlite3.x64.linux.so`。mpv 内核还需要 `libmpv-android-video-v1.1.7-default-arm64-v8a.jar`、`libmpv-android-video-v1.1.7-default-armeabi-v7a.jar`、`libmpv-android-video-v1.1.7-default-x86_64.jar` 和 `libmpv-android-video-v1.1.7-default-x86.jar`：即 [libmpv-android-video-build](https://github.com/media-kit/libmpv-android-video-build/releases/tag/v1.1.7) 发布的 `default-<ABI>.jar` 加上版本前缀，Gradle 配置时四个都会检查，工具按锁定的 SHA-256 校验后放到 `build/media_kit_libs_android_video/v1.1.7/`。构建 x64 APK 时还要准备对应的 Flutter 引擎依赖和 `libsqlite3.x64.android.so`。
 - macOS 需要 `libsqlite3.arm64.macos.dylib` 和 `libmpv-xcframeworks-v0.6.0-macos-universal.tar.gz`。
 - Windows 需要 `sqlite3.x64.windows.dll`、`mpv-dev-x86_64-20230924-git-652a1dd.7z` 和 `ANGLE.7z`。
 
