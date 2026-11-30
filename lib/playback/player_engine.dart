@@ -183,6 +183,13 @@ abstract class PlayerEngine {
   Future<void> fit(VideoFit value) async {}
   bool get supportsSubtitleDelay => false;
   Future<void> subtitleDelay(Duration offset) async {}
+
+  /// Whether [addSubtitle] can add a subtitle file while a title plays.
+  /// Without it, the controller reopens the title with the file side-loaded.
+  bool get supportsAddingSubtitles => false;
+
+  /// Adds [subtitle] to the playing title and shows it.
+  Future<void> addSubtitle(PlayerSubtitle subtitle) async {}
   Future<bool> pictureInPicture() async => false;
   Future<void> selectAudio(String id);
   Future<void> selectSubtitle(String? id);

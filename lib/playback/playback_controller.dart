@@ -192,6 +192,70 @@ class PlaybackController extends ChangeNotifier {
     return found;
   }
 
+  /// Indexes from here on mark subtitle files attached while playing, such
+  /// as downloaded online subtitles, apart from Emby's own streams.
+  static const attachedSubtitleBase = 100000;
+
+  List<PlayerSubtitle> _attached = const [];
+  String? _attachedItem;
+  int? _attachedShown;
+  int? _pendingAttached;
+
+  /// Subtitle files attached to the title on screen; they are side-loaded
+  /// again whenever it reopens.
+  List<PlayerSubtitle> get attachedSubtitles =>
+      _attachedItem == item.id ? _attached : const [];
+
+  /// The index of the attached subtitle on screen, if one is.
+  int? get attachedSubtitleShown =>
+      _attachedItem == item.id ? _attachedShown : null;
+
+  /// Adds a subtitle file to the title on screen and shows it. Engines that
+  /// cannot add one while playing reopen the title where it is.
+  Future<void> attachSubtitle(PlayerSubtitle subtitle) async {
+    if (_closed || plan == null) return;
+    if (_attachedItem != item.id) {
+      _attached = const [];
+      _attachedItem = item.id;
+    }
+    _attached = [
+      for (final attached in _attached)
+        if (attached.index != subtitle.index) attached,
+      subtitle,
+    ];
+    _attachedShown = subtitle.index;
+    _showSubtitle = true;
+    _preferredSubtitleLanguage = null;
+    if (engine.supportsAddingSubtitles) {
+      await _control('加载字幕', () => engine.addSubtitle(subtitle));
+      _update();
+      return;
+    }
+    await _load(
+      item,
+      position,
+      sourceId: _sourceId,
+      forceTranscode: _forced,
+      anchored: _resumeOffset > Duration.zero,
+      playWhenReady: _playWhenReady,
+    );
+  }
+
+  /// Forgets an attached subtitle, hiding it if it is on screen. Engines
+  /// keep the track until the title reopens.
+  Future<void> detachSubtitle(int index) async {
+    _attached = [
+      for (final attached in _attached)
+        if (attached.index != index) attached,
+    ];
+    if (_attachedShown == index) {
+      _attachedShown = null;
+      _showSubtitle = false;
+      await _control('切换字幕', () => engine.selectSubtitle(null));
+    }
+    _update();
+  }
+
   /// Subtitle streams of the playing version that Emby can serve as text.
   List<EmbyMediaStream> get textSubtitles => [
     for (final stream in plan?.source.streams ?? const <EmbyMediaStream>[])
@@ -201,7 +265,9 @@ class PlaybackController extends ChangeNotifier {
 
   /// Whether the playing version has any subtitle stream, text or image.
   bool get hasSubtitleStreams =>
-      plan?.source.streams.any((stream) => stream.type == 'Subtitle') ?? false;
+      (plan?.source.streams.any((stream) => stream.type == 'Subtitle') ??
+          false) ||
+      attachedSubtitles.isNotEmpty;
 
   /// The Emby index of the subtitle on screen, matching embedded tracks by
   /// order when the engine does not report the index.
@@ -349,6 +415,12 @@ class PlaybackController extends ChangeNotifier {
 
       _pendingLoad = null;
       item = entry;
+      if (_attachedItem != entry.id) {
+        _attached = const [];
+        _attachedItem = null;
+        _attachedShown = null;
+      }
+      _pendingAttached = _attachedShown;
       directMedia = null;
       boosted = false;
       _nextShown = false;
@@ -483,7 +555,7 @@ class PlaybackController extends ChangeNotifier {
                 media?.headers ??
                 api.mediaHeaders(attemptAccount, negotiated.url),
             position: anchored && media == null ? Duration.zero : start,
-            subtitles: negotiated.subtitles,
+            subtitles: [...negotiated.subtitles, ...attachedSubtitles],
             hls: negotiated.hls,
             playWhenReady: play,
             // Local files open as they are; addresses go through the relay.
@@ -577,6 +649,17 @@ class PlaybackController extends ChangeNotifier {
         (next.audioTracks.isNotEmpty || next.subtitleTracks.isNotEmpty)) {
       _pendingSelections = false;
       unawaited(_applyTrackPreferences());
+    }
+    if (_pendingAttached case final int wanted when !_pendingSelections) {
+      final track = next.subtitleTracks
+          .where((track) => track.streamIndex == wanted)
+          .firstOrNull;
+      if (track != null) {
+        _pendingAttached = null;
+        if (!track.selected) {
+          unawaited(_control('切换字幕', () => engine.selectSubtitle(track.id)));
+        }
+      }
     }
     final reporter = _reporter;
     if (_hasMotion && reporter != null) {
@@ -823,10 +906,14 @@ class PlaybackController extends ChangeNotifier {
     speed: rate,
     subtitleOffset: subtitleOffset.inMilliseconds / 1000,
     audioIndex: _streamIndex(snapshot.audioTracks, 'audio'),
-    subtitleIndex: _showSubtitle
-        ? _streamIndex(snapshot.subtitleTracks, 'subtitle')
-        : -1,
+    subtitleIndex: _showSubtitle ? _reportedSubtitleIndex : -1,
   );
+
+  /// The subtitle stream reported to Emby; attached files are not Emby's.
+  int? get _reportedSubtitleIndex {
+    final index = _streamIndex(snapshot.subtitleTracks, 'subtitle');
+    return index != null && index >= attachedSubtitleBase ? null : index;
+  }
 
   int? _streamIndex(List<PlayerTrack> tracks, String type) {
     final selected = tracks.where((track) => track.selected).firstOrNull;
@@ -841,6 +928,8 @@ class PlaybackController extends ChangeNotifier {
   }
 
   Future<void> _applyTrackPreferences() async {
+    // An attached subtitle chosen for this title wins over the language.
+    final keepAttached = _attachedShown != null;
     final audio = snapshot.audioTracks
         .where(
           (t) =>
@@ -860,7 +949,7 @@ class PlaybackController extends ChangeNotifier {
     if (audio != null) {
       await _control('切换音轨', () => engine.selectAudio(audio.id));
     }
-    if (!_showSubtitle || subtitle != null) {
+    if (!keepAttached && (!_showSubtitle || subtitle != null)) {
       await _control(
         '切换字幕',
         () => engine.selectSubtitle(_showSubtitle ? subtitle?.id : null),
@@ -1046,6 +1135,12 @@ class PlaybackController extends ChangeNotifier {
   }
 
   Future<void> subtitle(PlayerTrack? track) async {
+    final shown = track?.streamIndex;
+    _attachedShown =
+        shown != null && attachedSubtitles.any((file) => file.index == shown)
+        ? shown
+        : null;
+    _pendingAttached = null;
     _showSubtitle = track != null;
     _preferredSubtitleLanguage = track?.language;
     await _control('切换字幕', () => engine.selectSubtitle(track?.id));

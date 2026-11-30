@@ -1255,6 +1255,37 @@ class EmbyApi {
     return text.startsWith('\uFEFF') ? text.substring(1) : text;
   }
 
+  /// Subtitles that the server's own subtitle providers find for an item,
+  /// as Emby RemoteSubtitleInfo objects. [language] is a three-letter code.
+  Future<List<Map<String, dynamic>>> searchRemoteSubtitles(
+    EmbyAccount account, {
+    required String itemId,
+    required String language,
+    CancelToken? cancelToken,
+  }) => _call(
+    account,
+    'Items/${_id(itemId)}/RemoteSearch/Subtitles/${_id(language)}',
+    (response) => embyObjects(_json(response)),
+    endpoint: 'Items/{itemId}/RemoteSearch/Subtitles/{language}',
+    cancelToken: cancelToken,
+  );
+
+  /// Has the server download a subtitle found by [searchRemoteSubtitles];
+  /// it then shows up as an external subtitle stream of the item.
+  Future<void> downloadRemoteSubtitle(
+    EmbyAccount account, {
+    required String itemId,
+    required String subtitleId,
+    CancelToken? cancelToken,
+  }) => _call(
+    account,
+    'Items/${_id(itemId)}/RemoteSearch/Subtitles/${_id(subtitleId)}',
+    _ignore,
+    endpoint: 'Items/{itemId}/RemoteSearch/Subtitles/{subtitleId}',
+    method: 'POST',
+    cancelToken: cancelToken,
+  );
+
   void close() {
     _images.clear();
     _imageBytes = 0;
