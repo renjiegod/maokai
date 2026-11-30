@@ -463,13 +463,17 @@ class QueryCatalog extends StatefulWidget {
     this.leading = const [],
     this.trailing = const [],
     this.onMenu,
+    this.autofocus = false,
   });
 
   final EmbyApi api;
   final EmbyAccount account;
   final bool television;
 
-  /// The starting query. A new value replaces the user's choices.
+  /// Focuses the first title once it loads.
+  final bool autofocus;
+
+  /// The starting query. A different query replaces the user's choices.
   final EmbyQuery query;
   final MediaSelection onOpen;
   final int revision;
@@ -495,7 +499,7 @@ class _QueryCatalogState extends State<QueryCatalog> {
   @override
   void didUpdateWidget(covariant QueryCatalog oldWidget) {
     super.didUpdateWidget(oldWidget);
-    if (!identical(oldWidget.query, widget.query)) {
+    if (oldWidget.query.signature != widget.query.signature) {
       _query = widget.query;
       _total = null;
       _version++;
@@ -545,7 +549,7 @@ class _QueryCatalogState extends State<QueryCatalog> {
       account: widget.account,
       television: widget.television,
       revision: widget.revision,
-      autofocus: false,
+      autofocus: widget.autofocus,
       emptyTitle: _query.narrowing > 0 ? '没有符合筛选条件的内容' : widget.emptyTitle,
       header: BrowseControls(
         sortLabel: sort.label,

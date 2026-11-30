@@ -382,6 +382,41 @@ void main() {
     );
   });
 
+  testWidgets('refreshing a library keeps its sort and filters', (
+    tester,
+  ) async {
+    _desktop(tester);
+    final api = _Api()
+      ..onBrowse = (_, query) => EmbyPage([_movie('m1', '沙丘')], total: 1);
+    final controller = _controller(api);
+    addTearDown(controller.dispose);
+    const library = EmbyItem(
+      id: 'lib-movies',
+      name: '电影',
+      type: 'CollectionFolder',
+      collectionType: 'movies',
+    );
+    await _pumpPage(
+      tester,
+      controller,
+      (scope) => LibraryPage(scope: scope, library: library),
+    );
+    await tester.tap(find.text('筛选'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('未看'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('确定'));
+    await tester.pumpAndSettle();
+    expect(api.browsed.last.query.filters, {'IsUnplayed'});
+
+    final calls = api.browsed.length;
+    await tester.tap(find.byTooltip('刷新媒体库'));
+    await tester.pumpAndSettle();
+    expect(api.browsed.length, greaterThan(calls));
+    expect(api.browsed.last.query.filters, {'IsUnplayed'});
+    expect(find.text('筛选 · 1'), findsOneWidget);
+  });
+
   testWidgets('filters stay a draft until confirmed', (tester) async {
     _desktop(tester);
     final api = _Api()

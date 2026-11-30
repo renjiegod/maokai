@@ -45,6 +45,10 @@ class EmbyQuery {
 
   bool get isRandom => sortBy.contains('Random');
 
+  /// Equal for queries that ask the server for the same list.
+  String get signature =>
+      parameters(startIndex: 0, limit: 0, fields: '').toString();
+
   /// How many filters narrow the list, for the filter button badge.
   int get narrowing =>
       filters.length +

@@ -546,6 +546,7 @@ class _ItemBrowserPageState extends State<ItemBrowserPage> {
         revision: _revision,
         sorts: _folder ? folderSorts : catalogSorts,
         filterable: !_folder,
+        autofocus: _scope.television,
         emptyTitle: _folder ? '这个文件夹是空的' : '这里还没有电影或剧集',
         onOpen: (item) => openItem(context, _scope, item),
       ),
@@ -728,6 +729,7 @@ class _LibraryPageState extends State<LibraryPage> {
             Padding(
               padding: const EdgeInsets.only(right: 8),
               child: ChoiceChip(
+                autofocus: _scope.television && tab == _selected,
                 label: Text(tab.label),
                 selected: tab == _selected,
                 onSelected: (_) => _select(tab),
