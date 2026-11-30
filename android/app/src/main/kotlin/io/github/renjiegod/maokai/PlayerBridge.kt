@@ -19,6 +19,8 @@ import androidx.media3.common.Player
 import androidx.media3.common.TrackSelectionOverride
 import androidx.media3.common.Tracks
 import androidx.media3.common.util.UnstableApi
+import androidx.media3.datasource.DataSource
+import androidx.media3.datasource.DefaultDataSource
 import androidx.media3.datasource.HttpDataSource
 import androidx.media3.datasource.okhttp.OkHttpDataSource
 import androidx.media3.exoplayer.ExoPlayer
@@ -264,8 +266,10 @@ internal class PlayerBridge(
         }
 
         fun open(call: MethodCall, attempt: Long) {
-            val route = RouteConfig.parse(call.argument<Any>("route"))
-            val uri = parseMediaUri(call.argument<String>("url"))
+            val url = call.argument<String>("url")
+            // Downloaded titles open from app storage without an Emby route.
+            val route = if (isLocalFile(url)) null else RouteConfig.parse(call.argument<Any>("route"))
+            val uri = parseMediaUri(url)
             val headers = call.argument<Map<String, String>>("headers").orEmpty()
             val position = call.argument<Number>("positionMs")?.toLong()?.coerceAtLeast(0) ?: 0
             val startPlaying = call.argument<Boolean>("playWhenReady") ?: true
@@ -276,8 +280,11 @@ internal class PlayerBridge(
                 .setMimeType(call.argument<String>("mimeType"))
                 .setSubtitleConfigurations(subtitles)
                 .build()
-            val factory = OkHttpDataSource.Factory(clients.client(route))
-                .setDefaultRequestProperties(headers)
+            val factory: DataSource.Factory = if (route == null) {
+                DefaultDataSource.Factory(activity)
+            } else {
+                OkHttpDataSource.Factory(clients.client(route)).setDefaultRequestProperties(headers)
+            }
             release()
             generation = attempt
             lastSnapshot = null
@@ -501,7 +508,12 @@ internal class PlayerBridge(
         }
     }
 
+    private fun isLocalFile(value: String?) = value?.startsWith("file:///") == true
+
     private fun parseMediaUri(value: String?): Uri {
+        if (isLocalFile(value)) {
+            return Uri.parse(value).also { require(!it.path.isNullOrEmpty()) }
+        }
         val resource = value?.toHttpUrlOrNull() ?: throw IllegalArgumentException()
         require(resource.encodedUsername.isEmpty() && resource.encodedPassword.isEmpty())
         return Uri.parse(resource.toString())
@@ -520,7 +532,7 @@ internal class PlayerBridge(
 
     private fun describePlaybackError(
         error: PlaybackException,
-        route: RouteConfig,
+        route: RouteConfig?,
         causes: List<Throwable>,
         status: Int?,
     ): NetworkProblem {
