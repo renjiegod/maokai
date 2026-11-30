@@ -21,6 +21,10 @@ internal fun isTelevision(context: Context): Boolean =
         context.packageManager.hasSystemFeature(PackageManager.FEATURE_LEANBACK) ||
         context.getSystemService(UiModeManager::class.java)?.currentModeType == Configuration.UI_MODE_TYPE_TELEVISION
 
+internal fun isEmulator(hardware: String, manufacturer: String): Boolean =
+    hardware.contains("ranchu", ignoreCase = true) || hardware.contains("goldfish", ignoreCase = true) ||
+        hardware.contains("vbox86", ignoreCase = true) || manufacturer.contains("Genymotion", ignoreCase = true)
+
 internal fun supportsPlaybackPip(context: Context): Boolean =
     !isTelevision(context) && context.packageManager.hasSystemFeature(PackageManager.FEATURE_PICTURE_IN_PICTURE)
 
@@ -56,6 +60,7 @@ internal fun playbackCapabilities(context: Context): Map<String, Any> {
 
     return mapOf(
         "isTelevision" to isTelevision(context),
+        "isEmulator" to isEmulator(Build.HARDWARE, Build.MANUFACTURER),
         "supportsPip" to supportsPlaybackPip(context),
         "hasH264" to avc.isNotEmpty(),
         "hasHevc" to hevc.isNotEmpty(),

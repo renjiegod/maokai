@@ -47,8 +47,8 @@ class PlayerEngines {
         PlayerKernel.mpv => MpvPlayer(),
       };
 
-  /// The kernel a failed title can be retried with: mpv when ExoPlayer could
-  /// not open, parse or decode the media.
+  /// Offers mpv for media failures in ExoPlayer and ExoPlayer when mpv stops
+  /// responding.
   PlayerKernel? retryKernel(PlayerKernel? kernel, AppDiagnostic? failure) {
     if (!android || failure == null) return null;
     if (kernel == PlayerKernel.mpv && failure.code == 'engine_unresponsive') {

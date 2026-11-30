@@ -31,7 +31,6 @@ MediaKitSetup androidMpvSetup({SubtitleFont? subtitleFont}) => MediaKitSetup(
   player: PlayerConfiguration(libass: subtitleFont != null),
   video: const VideoControllerConfiguration(
     vo: 'gpu',
-    // media_kit chooses auto-safe on devices and software on emulators.
     // The video output gets its Android surface once the video size is known.
     androidAttachSurfaceAfterVideoParameters: true,
   ),
@@ -39,6 +38,10 @@ MediaKitSetup androidMpvSetup({SubtitleFont? subtitleFont}) => MediaKitSetup(
     // AudioTrack keeps audio in sync better than OpenSL ES, which stays as
     // the fallback.
     'ao': 'audiotrack,opensles',
+    // On devices, try zero-copy MediaCodec before the copy-back decoder.
+    'hwdec': (await _deviceFacts())['isEmulator'] == true
+        ? 'no'
+        : 'mediacodec,mediacodec-copy',
     ...?await subtitleFont?.mpvProperties(),
   },
   // media_kit reports every decoder error. These ones only mean that mpv
@@ -46,14 +49,15 @@ MediaKitSetup androidMpvSetup({SubtitleFont? subtitleFont}) => MediaKitSetup(
   recoverableErrors: RegExp(
     r'^(Could not open codec\.|Error while decoding frame)',
   ),
-  capabilities: () async => mpvCapabilities(
-    await const MethodChannel('maokai/player')
-            .invokeMapMethod<String, Object?>('capabilities') ??
-        const {},
-    libass: subtitleFont != null,
-  ),
-  unresponsiveMessage: 'mpv 内核没有响应。可以改用 ExoPlayer 播放，重启 Maokai 后才能再用 mpv。',
+  capabilities: () async =>
+      mpvCapabilities(await _deviceFacts(), libass: subtitleFont != null),
+  unresponsiveMessage: 'mpv 内核暂时没有响应。可以稍后重试或改用 ExoPlayer。',
 );
+
+Future<Map<String, Object?>> _deviceFacts() async =>
+    await const MethodChannel('maokai/player')
+        .invokeMapMethod<String, Object?>('capabilities') ??
+    const {};
 
 /// What mpv plays on Android, given the device facts the ExoPlayer bridge
 /// reports. FFmpeg decodes in software what MediaCodec lacks; the hardware

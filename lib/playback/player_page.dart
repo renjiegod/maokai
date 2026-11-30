@@ -907,6 +907,14 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
                 return Stack(fit: StackFit.expand, children: [child!]);
               }
               final failure = _player.error;
+              final unresponsive = failure?.code == 'engine_unresponsive';
+              final retryKernel = failure == null
+                  ? null
+                  : _engines.retryKernel(_kernel, failure) ??
+                        _engines.retryKernel(
+                          _kernel,
+                          _player.originalMediaFailure,
+                        );
               final hideOnBack =
                   _tv &&
                   _controls &&
@@ -1052,25 +1060,25 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
                                     spacing: 8,
                                     alignment: WrapAlignment.center,
                                     children: [
-                                      if (failure.code != 'engine_unresponsive')
-                                        FilledButton(
-                                          autofocus: true,
-                                          onPressed: _player.retry,
-                                          child: const Text('重试'),
-                                        ),
-                                      if (_engines.retryKernel(
-                                            _kernel,
-                                            _player.originalMediaFailure ??
-                                                failure,
-                                          )
+                                      FilledButton(
+                                        autofocus: !unresponsive,
+                                        onPressed: _player.retry,
+                                        child: const Text('重试'),
+                                      ),
+                                      if (retryKernel
                                           case final PlayerKernel kernel)
                                         OutlinedButton(
-                                          autofocus:
-                                              failure.code ==
-                                              'engine_unresponsive',
+                                          autofocus: unresponsive,
                                           onPressed: () =>
                                               _switchKernel(kernel),
                                           child: Text('用 ${kernel.label} 重试'),
+                                        )
+                                      else if (unresponsive)
+                                        OutlinedButton(
+                                          autofocus: true,
+                                          onPressed: () =>
+                                              Navigator.of(context).pop(),
+                                          child: const Text('退出播放'),
                                         ),
                                       FailureDetailsButton(failure: failure),
                                     ],

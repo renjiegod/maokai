@@ -208,50 +208,65 @@ void main() {
       expect(textOnly['pgs'], isFalse);
     });
 
-    test('leaves hardware selection to media_kit and asks the bridge about the '
-        'device', () async {
-      const channel = MethodChannel('maokai/player');
-      final messenger =
-          TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
-      messenger.setMockMethodCallHandler(channel, (call) async {
-        expect(call.method, 'capabilities');
-        return {'supportsPip': true, 'maxWidth': 3840};
-      });
-      addTearDown(() => messenger.setMockMethodCallHandler(channel, null));
+    test(
+      'uses MediaCodec on devices and software decoding on emulators',
+      () async {
+        const channel = MethodChannel('maokai/player');
+        final messenger =
+            TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+        var emulator = false;
+        messenger.setMockMethodCallHandler(channel, (call) async {
+          expect(call.method, 'capabilities');
+          return {
+            'isEmulator': emulator,
+            'supportsPip': true,
+            'maxWidth': 3840,
+          };
+        });
+        addTearDown(() => messenger.setMockMethodCallHandler(channel, null));
 
-      final setup = androidMpvSetup();
-      final recoverable = setup.recoverableErrors!;
-      expect(recoverable.hasMatch('Could not open codec.'), isTrue);
-      expect(
-        recoverable.hasMatch('Error while decoding frame (hardware decoding)!'),
-        isTrue,
-      );
-      expect(
-        recoverable.hasMatch(
-          "Failed to initialize a decoder for codec 'hevc'.",
-        ),
-        isFalse,
-      );
-      expect(setup.player.libass, isFalse);
-      expect(setup.video.vo, 'gpu');
-      expect(setup.video.hwdec, isNull);
-      expect(await setup.properties(), {'ao': 'audiotrack,opensles'});
-      final caps = await setup.capabilities();
-      expect(caps['supportsPip'], isFalse);
-      expect(caps['maxWidth'], 3840);
-      expect(caps['pgs'], isFalse);
+        final setup = androidMpvSetup();
+        final recoverable = setup.recoverableErrors!;
+        expect(recoverable.hasMatch('Could not open codec.'), isTrue);
+        expect(
+          recoverable.hasMatch(
+            'Error while decoding frame (hardware decoding)!',
+          ),
+          isTrue,
+        );
+        expect(
+          recoverable.hasMatch(
+            "Failed to initialize a decoder for codec 'hevc'.",
+          ),
+          isFalse,
+        );
+        expect(setup.player.libass, isFalse);
+        expect(setup.video.vo, 'gpu');
+        expect(setup.video.hwdec, isNull);
+        expect(await setup.properties(), {
+          'ao': 'audiotrack,opensles',
+          'hwdec': 'mediacodec,mediacodec-copy',
+        });
+        emulator = true;
+        expect((await setup.properties())['hwdec'], 'no');
+        final caps = await setup.capabilities();
+        expect(caps['supportsPip'], isFalse);
+        expect(caps['maxWidth'], 3840);
+        expect(caps['pgs'], isFalse);
 
-      final styled = androidMpvSetup(
-        subtitleFont: const SubtitleFont('/system/fonts/A.ttc', 'A'),
-      );
-      expect(styled.player.libass, isTrue);
-      expect((await styled.capabilities())['pgs'], isTrue);
-    });
+        final styled = androidMpvSetup(
+          subtitleFont: const SubtitleFont('/system/fonts/A.ttc', 'A'),
+        );
+        expect(styled.player.libass, isTrue);
+        expect((await styled.capabilities())['pgs'], isTrue);
+      },
+    );
 
     test(
-      'a stalled native command stops further commands from queuing',
+      'a slow native command blocks new commands until it returns',
       () async {
         final watchdog = MediaKitWatchdog();
+        final slow = Completer<void>();
         final unresponsive = isA<EngineUnresponsive>().having(
           (failure) => failure.message,
           'message',
@@ -259,7 +274,7 @@ void main() {
         );
         await expectLater(
           watchdog.run(
-            () => Completer<void>().future,
+            () => slow.future,
             limit: Duration.zero,
             message: 'mpv stalled',
           ),
@@ -274,6 +289,86 @@ void main() {
           ),
           throwsA(unresponsive),
         );
+        slow.complete();
+        await slow.future;
+        expect(watchdog.stuck, isFalse);
+        expect(
+          await watchdog.run(
+            () async => 42,
+            limit: Duration.zero,
+            message: 'mpv stalled',
+          ),
+          42,
+        );
+      },
+    );
+
+    test('all overdue commands must settle, including failures', () async {
+      final watchdog = MediaKitWatchdog();
+      final first = Completer<void>();
+      final second = Completer<void>();
+      await Future.wait([
+        for (final pending in [first, second])
+          expectLater(
+            watchdog.run(
+              () => pending.future,
+              limit: Duration.zero,
+              message: 'mpv stalled',
+            ),
+            throwsA(isA<EngineUnresponsive>()),
+          ),
+      ]);
+
+      first.completeError(StateError('native command failed'));
+      await expectLater(first.future, throwsStateError);
+      expect(watchdog.stuck, isTrue);
+
+      second.completeError(StateError('queued command failed'));
+      await expectLater(second.future, throwsStateError);
+      expect(watchdog.stuck, isFalse);
+    });
+
+    test(
+      'stop and dispose still queue while a native command is stuck',
+      () async {
+        final watchdog = MediaKitWatchdog();
+        final blocked = Completer<void>();
+        await expectLater(
+          watchdog.run(
+            () => blocked.future,
+            limit: Duration.zero,
+            message: 'mpv stalled',
+          ),
+          throwsA(isA<EngineUnresponsive>()),
+        );
+
+        final queued = <String>[];
+        final executed = <String>[];
+        var tail = blocked.future;
+        Future<void> enqueue(String name) {
+          queued.add(name);
+          final command = tail.then((_) {
+            executed.add(name);
+            if (name == 'stop') throw StateError('stop failed');
+          });
+          tail = command.catchError((Object _) {});
+          return command;
+        }
+
+        for (final name in ['stop', 'dispose']) {
+          await watchdog.cleanup(
+            () => enqueue(name),
+            limit: Duration.zero,
+            message: 'mpv stalled',
+          );
+        }
+        expect(queued, ['stop', 'dispose']);
+        expect(executed, isEmpty);
+
+        blocked.complete();
+        await tail;
+        expect(executed, ['stop', 'dispose']);
+        expect(watchdog.stuck, isFalse);
       },
     );
   });
@@ -470,6 +565,60 @@ void main() {
       expect(find.text('用 mpv 重试'), findsOneWidget);
       expect(exo.opens, hasLength(1), reason: 'the fixture cannot transcode');
     });
+
+    testWidgets(
+      'mpv stalling during transcode offers a working ExoPlayer retry',
+      (tester) async {
+        final harness = await _Harness.pump(
+          tester,
+          kernel: PlayerKernel.mpv,
+          originalOnly: false,
+          supportsTranscoding: true,
+        );
+        final mpv = harness.engines[PlayerKernel.mpv]!;
+        mpv.nextOpenError = const EngineUnresponsive('mpv stalled');
+        mpv.events.add(
+          PlayerSnapshot(
+            generation: mpv.opens.single.generation,
+            state: EngineState.error,
+            position: const Duration(minutes: 7),
+            errorCode: 'decode',
+          ),
+        );
+        await tester.pumpAndSettle();
+        expect(mpv.opens, hasLength(2));
+        expect(mpv.opens.last.hls, isTrue);
+        expect(find.text('mpv stalled'), findsOneWidget);
+        await tester.tap(find.text('用 ExoPlayer 重试'));
+        await _handOver(tester);
+
+        expect(
+          tester.widget<PlayerPage>(find.byType(PlayerPage)).kernel,
+          PlayerKernel.exoplayer,
+        );
+        final exo = harness.engines[PlayerKernel.exoplayer]!;
+        expect(exo.opens.single.position, const Duration(minutes: 7));
+      },
+    );
+
+    testWidgets('a stalled desktop engine offers retry and exit', (
+      tester,
+    ) async {
+      final harness = await _Harness.pump(tester, android: false);
+      final engine = harness.engines[null]!;
+      engine.events.add(
+        PlayerSnapshot(
+          generation: engine.opens.single.generation,
+          state: EngineState.error,
+          errorCode: 'engine_unresponsive',
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(find.text('退出播放'), findsOneWidget);
+      await tester.tap(find.text('重试'));
+      await tester.pump();
+      expect(engine.opens, hasLength(2));
+    });
   });
 }
 
@@ -492,6 +641,8 @@ class _Harness {
     WidgetTester tester, {
     bool android = true,
     bool originalOnly = true,
+    bool supportsTranscoding = false,
+    PlayerKernel? kernel,
   }) async {
     tester.view.physicalSize = const Size(1280, 720);
     tester.view.devicePixelRatio = 1;
@@ -502,9 +653,15 @@ class _Harness {
       android: android,
       build: (kernel) => engines[kernel] = _Engine(),
     );
-    final app = AppController(EmbyApi(transport: _Transport()), _Store())
-      ..account = account
-      ..accounts = [account];
+    final app =
+        AppController(
+            EmbyApi(
+              transport: _Transport(supportsTranscoding: supportsTranscoding),
+            ),
+            _Store(),
+          )
+          ..account = account
+          ..accounts = [account];
     addTearDown(app.dispose);
     final item = episode(2);
     await tester.pumpWidget(
@@ -518,6 +675,7 @@ class _Harness {
           originalOnly: originalOnly,
           bitrate: 8000000,
           resume: false,
+          kernel: kernel,
           engines: factory,
         ),
       ),
@@ -604,6 +762,7 @@ List<int> _nameTable(List<(int, String)> names) {
 class _Engine extends PlayerEngine {
   final events = StreamController<PlayerSnapshot>.broadcast();
   final opens = <PlayerOpen>[];
+  Object? nextOpenError;
   bool disposed = false;
 
   @override
@@ -613,7 +772,13 @@ class _Engine extends PlayerEngine {
   @override
   Future<Map<String, Object?>> capabilities() async => const {};
   @override
-  Future<void> open(PlayerOpen request) async => opens.add(request);
+  Future<void> open(PlayerOpen request) async {
+    opens.add(request);
+    final error = nextOpenError;
+    nextOpenError = null;
+    if (error != null) throw error;
+  }
+
   @override
   Future<void> play() async {}
   @override
@@ -636,6 +801,10 @@ class _Engine extends PlayerEngine {
 }
 
 class _Transport implements EmbyTransport {
+  _Transport({this.supportsTranscoding = false});
+
+  final bool supportsTranscoding;
+
   @override
   Future<EmbyTransportResponse> send(
     EmbyRoute route,
@@ -656,7 +825,14 @@ class _Transport implements EmbyTransport {
             jsonEncode({
               'PlaySessionId': 'session',
               'MediaSources': [
-                {'Id': 'source', 'SupportsDirectPlay': true},
+                {
+                  'Id': 'source',
+                  'SupportsDirectPlay': true,
+                  if (supportsTranscoding) ...{
+                    'SupportsTranscoding': true,
+                    'TranscodingUrl': '/emby/Videos/episode-2/master.m3u8',
+                  },
+                },
               ],
             }),
           ),

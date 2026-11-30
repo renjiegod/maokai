@@ -15,7 +15,7 @@ class MediaKitSetup {
     this.properties = _noProperties,
     this.capabilities = _desktopCapabilities,
     this.recoverableErrors,
-    this.unresponsiveMessage = '播放器没有响应。请重启 Maokai 后再试。',
+    this.unresponsiveMessage = '播放器暂时没有响应。可以稍后重试或退出播放。',
   });
 
   final PlayerConfiguration player;
@@ -50,16 +50,17 @@ class MediaKitSetup {
 /// Notices when libmpv stops answering, e.g. when a video decoder never
 /// returns a frame. media_kit runs the commands of every player under one
 /// shared lock, so a command that never finishes blocks all later players
-/// too. Once one times out, the others fail at once instead of waiting.
+/// too. Once one times out, later playback commands fail until the overdue
+/// commands finish.
 class MediaKitWatchdog {
   MediaKitWatchdog();
 
   /// The watchdog of this app run, shared like media_kit's lock.
   static final shared = MediaKitWatchdog();
 
-  /// Whether a command timed out; libmpv stays unusable until a restart.
-  bool get stuck => _stuck;
-  bool _stuck = false;
+  /// Whether any timed-out command is still pending in media_kit.
+  bool get stuck => _overdue > 0;
+  int _overdue = 0;
 
   /// Runs [command], throwing [EngineUnresponsive] with [message] when it
   /// takes longer than [limit] or libmpv is already stuck.
@@ -68,14 +69,34 @@ class MediaKitWatchdog {
     required Duration limit,
     required String message,
   }) async {
-    if (_stuck) throw EngineUnresponsive(message);
-    return command().timeout(
-      limit,
-      onTimeout: () {
-        _stuck = true;
-        throw EngineUnresponsive(message);
-      },
-    );
+    if (stuck) throw EngineUnresponsive(message);
+    var timedOut = false;
+    return command()
+        .whenComplete(() {
+          if (timedOut) _overdue--;
+        })
+        .timeout(
+          limit,
+          onTimeout: () {
+            timedOut = true;
+            _overdue++;
+            throw EngineUnresponsive(message);
+          },
+        );
+  }
+
+  /// Enqueues stop or disposal even while media_kit's lock is held. The
+  /// caller can close the page and relay while native cleanup waits its turn.
+  Future<void> cleanup(
+    Future<void> Function() command, {
+    required Duration limit,
+    required String message,
+  }) async {
+    if (stuck) {
+      Future<void>.sync(command).ignore();
+      return;
+    }
+    await run(command, limit: limit, message: message);
   }
 }
 
@@ -155,13 +176,21 @@ class MediaKitPlayer extends PlayerEngine {
 
   bool _displayTrack(String id) => id != 'auto' && id != 'no';
 
+  static const _commandTimeout = Duration(seconds: 10);
+
   /// Runs a libmpv command that normally finishes quickly; see
   /// [MediaKitWatchdog].
   Future<T> _guard<T>(
     Future<T> Function() command, {
-    Duration limit = const Duration(seconds: 10),
+    Duration limit = _commandTimeout,
   }) =>
       _watchdog.run(command, limit: limit, message: _setup.unresponsiveMessage);
+
+  Future<void> _cleanup(Future<void> Function() command) => _watchdog.cleanup(
+    command,
+    limit: _commandTimeout,
+    message: _setup.unresponsiveMessage,
+  );
 
   void _emit({String? failure, int? status}) {
     if (!_active || _snapshots.isClosed) return;
@@ -362,6 +391,7 @@ class MediaKitPlayer extends PlayerEngine {
         : _source?.expose(external.url).toString();
     if (external != null && address != null) {
       _external = id;
+      // sub-add waits for the file. Emby may have to extract the track first.
       await _guard(
         () => _player.setSubtitleTrack(
           SubtitleTrack.uri(
@@ -370,6 +400,7 @@ class MediaKitPlayer extends PlayerEngine {
             language: external.language,
           ),
         ),
+        limit: const Duration(minutes: 1),
       );
     } else {
       _external = null;
@@ -391,7 +422,7 @@ class MediaKitPlayer extends PlayerEngine {
     final source = _source;
     _source = null;
     try {
-      if (wasActive) await _guard(_player.stop);
+      if (wasActive) await _cleanup(_player.stop);
     } finally {
       await source?.close();
     }
@@ -406,8 +437,7 @@ class MediaKitPlayer extends PlayerEngine {
         await subscription.cancel();
       }
       try {
-        // A stuck libmpv cannot be released: disposing would wait forever.
-        if (!_watchdog.stuck) await _guard(_player.dispose);
+        await _cleanup(_player.dispose);
       } finally {
         await _snapshots.close();
         _fit.dispose();
