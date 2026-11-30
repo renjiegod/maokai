@@ -234,6 +234,7 @@ class MediaCard extends StatelessWidget {
     final progress = runtime > 0
         ? (item.userData.positionTicks / runtime).clamp(0.0, 1.0).toDouble()
         : 0.0;
+    final unplayed = item.userData.unplayedItemCount ?? 0;
     return FocusCard(
       label: item.name,
       television: television,
@@ -250,6 +251,12 @@ class MediaCard extends StatelessWidget {
               fit: StackFit.expand,
               children: [
                 EmbyArtwork(api: api, account: account, item: item),
+                if (item.hasChineseSubtitles)
+                  const Positioned(
+                    top: 8,
+                    left: 8,
+                    child: MediaBadge(label: '中字', semanticLabel: '有中文字幕'),
+                  ),
                 if (item.userData.played)
                   const Positioned(
                     top: 8,
@@ -259,6 +266,16 @@ class MediaCard extends StatelessWidget {
                       foregroundColor: MaokaiColors.accent,
                       radius: 13,
                       child: Icon(Icons.check, size: 17, semanticLabel: '已观看'),
+                    ),
+                  )
+                else if (item.type == 'Series' && unplayed > 0)
+                  Positioned(
+                    top: 8,
+                    right: 8,
+                    child: MediaBadge(
+                      label: unplayed > 99 ? '99+' : '$unplayed',
+                      semanticLabel: '$unplayed 集未看',
+                      strong: true,
                     ),
                   ),
                 if (progress > 0 && progress < 1 && !item.userData.played)
@@ -310,7 +327,51 @@ class MediaCard extends StatelessWidget {
   }
 }
 
+/// A small label over artwork, such as 中字 or an unwatched count.
+class MediaBadge extends StatelessWidget {
+  const MediaBadge({
+    super.key,
+    required this.label,
+    this.semanticLabel,
+    this.strong = false,
+  });
+
+  final String label;
+  final String? semanticLabel;
+
+  /// Uses the accent fill for counts that need attention.
+  final bool strong;
+
+  @override
+  Widget build(BuildContext context) => Semantics(
+    label: semanticLabel ?? label,
+    excludeSemantics: true,
+    child: Container(
+      padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+      decoration: BoxDecoration(
+        color: strong
+            ? MaokaiColors.accent
+            : MaokaiColors.canvas.withValues(alpha: 0.82),
+        borderRadius: BorderRadius.circular(6),
+        border: strong
+            ? null
+            : Border.all(color: MaokaiColors.accent.withValues(alpha: 0.55)),
+      ),
+      child: Text(
+        label,
+        style: TextStyle(
+          fontSize: 11,
+          height: 1.3,
+          fontWeight: FontWeight.w700,
+          color: strong ? MaokaiColors.ink : MaokaiColors.accent,
+        ),
+      ),
+    ),
+  );
+}
+
 String mediaCaption(EmbyItem item) {
+  if (item.type == 'Person') return '';
   if (item.type == 'Episode') {
     final season = item.seasonNumber;
     final episode = item.episodeNumber;
@@ -330,6 +391,9 @@ String mediaCaption(EmbyItem item) {
       'Movie' => '电影',
       'Series' => '剧集',
       'Season' => '季',
+      'BoxSet' => '合集',
+      'Folder' || 'CollectionFolder' => '文件夹',
+      'Video' => '视频',
       _ => '',
     },
   ].where((value) => value.isNotEmpty).join(' · ');

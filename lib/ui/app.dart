@@ -15,8 +15,11 @@ import '../updates/update_controller.dart';
 import 'app_controller.dart';
 import 'cloud_view.dart';
 import 'dlna_view.dart';
+import 'home_view.dart';
 import 'library_views.dart';
 import 'media_detail.dart';
+import 'navigation.dart';
+import 'search_view.dart';
 import 'server_form.dart';
 import 'settings_view.dart';
 import 'theme.dart';
@@ -261,28 +264,14 @@ class _LibraryShellState extends State<_LibraryShell> {
     if (mounted) setState(() => _revision++);
   }
 
-  Future<void> _openMedia(EmbyItem item) => _showDetails(context, item);
+  BrowseScope get _scope => BrowseScope(
+    controller: _controller,
+    account: _account,
+    television: _television,
+    onChanged: _refreshActivity,
+  );
 
-  Future<void> _showDetails(
-    BuildContext navigatorContext,
-    EmbyItem item, {
-    VoidCallback? onChanged,
-  }) async {
-    await Navigator.of(navigatorContext).push<void>(
-      MaterialPageRoute(
-        builder: (_) => MediaDetailPage(
-          controller: _controller,
-          account: _account,
-          item: item,
-          television: _television,
-          onChanged: () {
-            _refreshActivity();
-            onChanged?.call();
-          },
-        ),
-      ),
-    );
-  }
+  Future<void> _openMedia(EmbyItem item) => openItem(context, _scope, item);
 
   Future<void> _play(EmbyItem item) async {
     if (_launching) return;
@@ -317,56 +306,11 @@ class _LibraryShellState extends State<_LibraryShell> {
     }
   }
 
-  Future<void> _openLibrary(EmbyItem library) async {
-    final api = _controller.api;
-    var revision = 0;
-    await Navigator.of(context).push<void>(
-      MaterialPageRoute(
-        builder: (context) => StatefulBuilder(
-          builder: (context, setLibraryState) => Scaffold(
-            appBar: AppBar(
-              title: Text(library.name),
-              actions: [
-                IconButton(
-                  tooltip: '刷新媒体库',
-                  onPressed: () => setLibraryState(() => revision++),
-                  icon: const Icon(Icons.refresh_rounded),
-                ),
-              ],
-            ),
-            body: SafeArea(
-              top: false,
-              child: CatalogView(
-                api: api,
-                account: _account,
-                television: _television,
-                revision: revision,
-                autofocus: _television,
-                load: (offset, cancelToken) => api.items(
-                  _account,
-                  parentId: library.id,
-                  includeTypes: switch (library.collectionType) {
-                    'movies' => const ['Movie'],
-                    'tvshows' => const ['Series'],
-                    _ => const ['Movie', 'Series'],
-                  },
-                  startIndex: offset,
-                  cancelToken: cancelToken,
-                ),
-                onOpen: (item) => _showDetails(
-                  context,
-                  item,
-                  onChanged: () {
-                    if (context.mounted) setLibraryState(() => revision++);
-                  },
-                ),
-              ),
-            ),
-          ),
-        ),
-      ),
-    );
-  }
+  Future<void> _openLibrary(EmbyItem library) => Navigator.of(context).push(
+    MaterialPageRoute(
+      builder: (_) => LibraryPage(scope: _scope, library: library),
+    ),
+  );
 
   Widget _page(int index) => switch (index) {
     0 => HomeView(
@@ -399,9 +343,9 @@ class _LibraryShellState extends State<_LibraryShell> {
       television: _television,
       revision: _revision,
       autofocus: _television,
-      load: (offset, cancelToken) => _controller.api.items(
+      load: (offset, cancelToken) => _controller.api.browse(
         _account,
-        isFavorite: true,
+        const EmbyQuery(filters: {'IsFavorite'}),
         startIndex: offset,
         cancelToken: cancelToken,
       ),

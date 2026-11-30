@@ -6,9 +6,13 @@ import 'package:dio/dio.dart';
 
 import '../diagnostics.dart';
 import 'models.dart';
+import 'query.dart';
 import 'transport.dart';
 
-const _catalogFields = 'Overview,SeriesPrimaryImage,ParentId,MediaSources';
+const _catalogFields =
+    'Overview,SeriesPrimaryImage,ParentId,MediaSources,DateCreated,'
+    'PremiereDate,Genres,OfficialRating,ProductionYear,CommunityRating,'
+    'ChildCount,RecursiveItemCount';
 const _publicPath = 'System/Info/Public';
 const _apiPrefix = 'emby';
 const _maxRedirects = 4;
@@ -278,6 +282,138 @@ class EmbyApi {
     cancelToken: cancelToken,
   );
 
+  /// One page of a filtered, sorted item list with its total size.
+  Future<EmbyPage> browse(
+    EmbyAccount account,
+    EmbyQuery query, {
+    int startIndex = 0,
+    int limit = 40,
+    CancelToken? cancelToken,
+  }) => _call(
+    account,
+    '${_user(account)}/Items',
+    _readPage,
+    endpoint: 'Users/{userId}/Items',
+    query: query.parameters(
+      startIndex: startIndex,
+      limit: limit,
+      fields: _catalogFields,
+    ),
+    cancelToken: cancelToken,
+  );
+
+  /// The next unwatched episode of each series in progress, or of one series.
+  Future<List<EmbyItem>> nextUp(
+    EmbyAccount account, {
+    String? seriesId,
+    int limit = 20,
+    CancelToken? cancelToken,
+  }) => _list(
+    account,
+    'Shows/NextUp',
+    'Shows/NextUp',
+    query: {
+      'UserId': account.userId,
+      'SeriesId': seriesId,
+      'Limit': limit,
+      'Fields': _catalogFields,
+      'EnableUserData': true,
+      'EnableTotalRecordCount': false,
+    },
+    cancelToken: cancelToken,
+  );
+
+  Future<List<EmbyItem>> similar(
+    EmbyAccount account,
+    String itemId, {
+    int limit = 16,
+    CancelToken? cancelToken,
+  }) => _list(
+    account,
+    'Items/${_id(itemId)}/Similar',
+    'Items/{itemId}/Similar',
+    query: {
+      'UserId': account.userId,
+      'Limit': limit,
+      'Fields': _catalogFields,
+      'EnableUserData': true,
+    },
+    cancelToken: cancelToken,
+  );
+
+  /// Genres used by the movies or series below [parentId].
+  Future<List<EmbyItem>> genres(
+    EmbyAccount account, {
+    String? parentId,
+    List<String> includeTypes = const ['Movie', 'Series'],
+    CancelToken? cancelToken,
+  }) => _list(
+    account,
+    'Genres',
+    'Genres',
+    query: {
+      'UserId': account.userId,
+      'ParentId': parentId,
+      'IncludeItemTypes': includeTypes.isEmpty ? null : includeTypes.join(','),
+      'Recursive': true,
+      'SortBy': 'SortName',
+      'SortOrder': 'Ascending',
+      'EnableTotalRecordCount': false,
+    },
+    cancelToken: cancelToken,
+  );
+
+  /// Release years present below [parentId], newest first.
+  Future<List<int>> years(
+    EmbyAccount account, {
+    String? parentId,
+    List<String> includeTypes = const ['Movie', 'Series'],
+    CancelToken? cancelToken,
+  }) async {
+    final items = await _list(
+      account,
+      'Years',
+      'Years',
+      query: {
+        'UserId': account.userId,
+        'ParentId': parentId,
+        'IncludeItemTypes': includeTypes.isEmpty
+            ? null
+            : includeTypes.join(','),
+        'Recursive': true,
+        'SortBy': 'SortName',
+        'SortOrder': 'Descending',
+        'EnableTotalRecordCount': false,
+      },
+      cancelToken: cancelToken,
+    );
+    final years = items.map((item) => int.tryParse(item.name)).nonNulls;
+    return {
+      for (final year in years)
+        if (year > 1800 && year < 3000) year,
+    }.toList()..sort((a, b) => b.compareTo(a));
+  }
+
+  /// People whose name matches [searchTerm].
+  Future<List<EmbyItem>> people(
+    EmbyAccount account, {
+    required String searchTerm,
+    int limit = 24,
+    CancelToken? cancelToken,
+  }) => _list(
+    account,
+    'Persons',
+    'Persons',
+    query: {
+      'UserId': account.userId,
+      'SearchTerm': searchTerm.trim(),
+      'Limit': limit,
+      'Fields': 'PrimaryImageAspectRatio',
+      'EnableTotalRecordCount': false,
+    },
+    cancelToken: cancelToken,
+  );
+
   Future<EmbyItem> detail(
     EmbyAccount account,
     String itemId, {
@@ -365,21 +501,86 @@ class EmbyApi {
     int width = 320,
     CancelToken? cancelToken,
   }) async {
-    var imageId = item.id;
-    var tag = type == 'Backdrop' ? item.backdropImageTag : item.primaryImageTag;
-    if (tag == null &&
-        type == 'Backdrop' &&
-        item.parentBackdropItemId != null &&
-        item.parentBackdropImageTag != null) {
-      imageId = item.parentBackdropItemId!;
-      tag = item.parentBackdropImageTag;
-    } else if (tag == null &&
-        type == 'Primary' &&
-        item.seriesId != null &&
-        item.seriesPrimaryImageTag != null) {
-      imageId = item.seriesId!;
-      tag = item.seriesPrimaryImageTag;
+    final (imageId, tag) = imageSource(item, type);
+    return _image(
+      account,
+      imageId,
+      type,
+      tag: tag,
+      width: width,
+      cancelToken: cancelToken,
+    );
+  }
+
+  /// The item and tag that hold [type] artwork for [item], falling back to
+  /// its series or parent the way Emby clients do.
+  static (String, String?) imageSource(EmbyItem item, String type) {
+    switch (type) {
+      case 'Backdrop':
+        if (item.backdropImageTag != null) {
+          return (item.id, item.backdropImageTag);
+        }
+        if (item.parentBackdropItemId != null &&
+            item.parentBackdropImageTag != null) {
+          return (item.parentBackdropItemId!, item.parentBackdropImageTag);
+        }
+      case 'Thumb':
+        if (item.thumbImageTag != null) return (item.id, item.thumbImageTag);
+        if (item.parentThumbItemId != null &&
+            item.parentThumbImageTag != null) {
+          return (item.parentThumbItemId!, item.parentThumbImageTag);
+        }
+        if (item.seriesId != null && item.seriesThumbImageTag != null) {
+          return (item.seriesId!, item.seriesThumbImageTag);
+        }
+      case 'Logo':
+        if (item.logoImageTag != null) return (item.id, item.logoImageTag);
+        if (item.parentLogoItemId != null && item.parentLogoImageTag != null) {
+          return (item.parentLogoItemId!, item.parentLogoImageTag);
+        }
+      case 'Primary':
+        if (item.primaryImageTag != null) {
+          return (item.id, item.primaryImageTag);
+        }
+        if (item.seriesId != null && item.seriesPrimaryImageTag != null) {
+          return (item.seriesId!, item.seriesPrimaryImageTag);
+        }
     }
+    return (item.id, null);
+  }
+
+  /// Whether [item] or its series has [type] artwork, so callers can pick
+  /// another image type before requesting a missing one.
+  static bool hasImage(EmbyItem item, String type) =>
+      imageSource(item, type).$2 != null;
+
+  /// The still Emby extracted for a chapter.
+  Future<Uint8List?> chapterImage(
+    EmbyAccount account,
+    EmbyItem item,
+    EmbyMediaSegment chapter, {
+    int width = 320,
+    CancelToken? cancelToken,
+  }) async {
+    if (chapter.imageTag == null) return null;
+    return _image(
+      account,
+      item.id,
+      'Chapter/${chapter.index}',
+      tag: chapter.imageTag,
+      width: width,
+      cancelToken: cancelToken,
+    );
+  }
+
+  Future<Uint8List?> _image(
+    EmbyAccount account,
+    String imageId,
+    String type, {
+    required String? tag,
+    required int width,
+    CancelToken? cancelToken,
+  }) async {
     final key = embyStorageKey([
       account.key,
       account.route.key,
@@ -396,7 +597,7 @@ class EmbyApi {
     try {
       final bytes = await _call(
         account,
-        'Items/${_id(imageId)}/Images/${_id(type)}',
+        'Items/${_id(imageId)}/Images/${type.split('/').map(_id).join('/')}',
         (response) {
           if (!(response
                   .header('content-type')
@@ -620,7 +821,10 @@ class EmbyApi {
     cancelToken: cancelToken,
   );
 
-  static List<EmbyItem> _readList(EmbyTransportResponse response) {
+  static List<EmbyItem> _readList(EmbyTransportResponse response) =>
+      _readPage(response).items;
+
+  static EmbyPage _readPage(EmbyTransportResponse response) {
     final decoded = _json(response);
     final items = decoded is List ? decoded : embyObject(decoded)['Items'];
     if (items is! List) {
@@ -629,10 +833,15 @@ class EmbyApi {
         'Emby 返回了无效的媒体列表。',
       );
     }
-    return embyObjects(items)
-        .map(EmbyItem.fromJson)
-        .where((item) => item.id.isNotEmpty)
-        .toList();
+    return EmbyPage(
+      embyObjects(items)
+          .map(EmbyItem.fromJson)
+          .where((item) => item.id.isNotEmpty)
+          .toList(),
+      total: decoded is List
+          ? null
+          : embyInt(embyObject(decoded)['TotalRecordCount']),
+    );
   }
 
   static void _ignore(EmbyTransportResponse _) {}

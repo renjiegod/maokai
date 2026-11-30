@@ -6,6 +6,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 
 import '../diagnostics.dart';
 import '../emby/emby.dart';
+import 'client_preferences.dart';
 
 final appControllerProvider = Provider<AppController>((ref) {
   final controller = AppController(EmbyApi(), EmbyStore());
@@ -27,10 +28,14 @@ class PlaybackPreferences {
 }
 
 class AppController extends ChangeNotifier {
-  AppController(this.api, this.store);
+  AppController(this.api, this.store, {ClientPreferences? preferences})
+    : preferences = preferences ?? ClientPreferences();
 
   final EmbyApi api;
   final EmbyStore store;
+
+  /// Search history and library sort choices kept on this device.
+  final ClientPreferences preferences;
   late final _prefs = SharedPreferencesAsync();
 
   List<EmbyAccount> accounts = const [];
