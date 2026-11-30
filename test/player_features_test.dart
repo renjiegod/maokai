@@ -1,0 +1,715 @@
+import 'dart:async';
+import 'dart:convert';
+
+import 'package:dio/dio.dart';
+import 'package:flutter/services.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:maokai/diagnostics.dart';
+import 'package:maokai/emby/emby.dart';
+import 'package:maokai/playback/playback_controller.dart';
+import 'package:maokai/playback/player_engine.dart';
+import 'package:maokai/playback/player_page.dart';
+import 'package:maokai/playback/player_panels.dart';
+import 'package:maokai/playback/sleep_timer.dart';
+import 'package:maokai/ui/app_controller.dart';
+import 'package:material_ui/material_ui.dart';
+
+final account = EmbyAccount(
+  serverId: 'test-server',
+  userId: 'user',
+  serverName: 'Emby Test',
+  userName: 'Viewer',
+  token: 'test-only-token',
+  route: EmbyRoute(baseUri: Uri.parse('https://emby.example/emby/')),
+  deviceId: 'test-device',
+);
+
+const _minute = 600000000;
+
+EmbyItem episode(int number, {List<EmbyMediaSegment> chapters = const []}) =>
+    EmbyItem(
+      id: 'episode-$number',
+      name: '第$number集',
+      type: 'Episode',
+      seasonNumber: 1,
+      episodeNumber: number,
+      runtimeTicks: 24 * _minute,
+      mediaSegments: chapters,
+    );
+
+const chapters = [
+  EmbyMediaSegment(startTicks: 0, name: 'Opening', index: 0),
+  EmbyMediaSegment(startTicks: 2 * _minute, name: '正片', index: 1),
+  EmbyMediaSegment(startTicks: 22 * _minute, name: '片尾', index: 2),
+];
+
+const subtitleSource = {
+  'Id': 'source',
+  'SupportsDirectPlay': true,
+  'MediaStreams': [
+    {'Index': 0, 'Type': 'Video', 'Codec': 'h264'},
+    {'Index': 2, 'Type': 'Subtitle', 'Codec': 'srt', 'Language': 'eng'},
+    {
+      'Index': 3,
+      'Type': 'Subtitle',
+      'Codec': 'ass',
+      'Language': 'chi',
+      'DisplayTitle': '简体中文',
+    },
+    {'Index': 4, 'Type': 'Subtitle', 'Codec': 'PGSSUB'},
+  ],
+};
+
+void main() {
+  test(
+    'jumps to a queued episode and fetches chapters a list item lacks',
+    () async {
+      final transport = _Transport(
+        details: {
+          'episode-3': {
+            'Id': 'episode-3',
+            'Name': '第3集',
+            'Type': 'Episode',
+            'Chapters': [
+              {'StartPositionTicks': 0, 'Name': 'A'},
+              {'StartPositionTicks': _minute, 'Name': 'B'},
+            ],
+          },
+        },
+      );
+      final harness = _Harness(
+        transport,
+        item: episode(1),
+        queue: [episode(1), episode(2), episode(3)],
+      );
+      addTearDown(harness.close);
+      await harness.controller.begin(resume: false);
+      await harness.controller.jumpTo(episode(3));
+      final open = harness.engine.opens.last;
+      expect(harness.controller.item.id, 'episode-3');
+      expect(open.url.path, '/emby/Videos/episode-3/stream');
+
+      harness.emit(EngineState.playing, position: const Duration(seconds: 5));
+      await pumpEventQueue();
+      expect(
+        transport.paths.where(
+          (path) => path == '/emby/Users/user/Items/episode-3',
+        ),
+        hasLength(1),
+      );
+      expect(harness.controller.item.mediaSegments, hasLength(2));
+      expect(harness.controller.chapterIndex, 0);
+
+      // A second first frame for the same title does not fetch again.
+      await harness.controller.retry();
+      harness.emit(EngineState.playing, position: const Duration(seconds: 5));
+      await pumpEventQueue();
+      expect(
+        transport.paths.where(
+          (path) => path == '/emby/Users/user/Items/episode-3',
+        ),
+        hasLength(1),
+      );
+    },
+  );
+
+  testWidgets('credits show the next episode and count down to it', (
+    tester,
+  ) async {
+    final harness = _Harness(
+      _Transport(),
+      item: episode(1, chapters: chapters),
+      queue: [
+        episode(1, chapters: chapters),
+        episode(2),
+      ],
+    );
+    await harness.controller.begin(resume: false);
+    await tester.pump();
+    expect(harness.controller.creditsStart, const Duration(minutes: 22));
+
+    harness.emit(EngineState.playing, position: const Duration(minutes: 10));
+    await tester.pump();
+    expect(harness.controller.nextPrompt, isNull);
+
+    harness.emit(
+      EngineState.playing,
+      position: const Duration(minutes: 22, seconds: 1),
+    );
+    await tester.pump();
+    var prompt = harness.controller.nextPrompt!;
+    expect(prompt.item.id, 'episode-2');
+    expect(prompt.secondsLeft, PlaybackController.nextCountdown);
+
+    await tester.pump(const Duration(seconds: 3));
+    expect(
+      harness.controller.nextPrompt!.secondsLeft,
+      PlaybackController.nextCountdown - 3,
+    );
+
+    harness.controller.dismissNext();
+    expect(harness.controller.nextPrompt, isNull);
+    await tester.pump(const Duration(seconds: 20));
+    expect(harness.engine.opens, hasLength(1));
+
+    // Going back before the credits arms the card again.
+    harness.emit(EngineState.playing, position: const Duration(minutes: 15));
+    await tester.pump();
+    harness.emit(
+      EngineState.playing,
+      position: const Duration(minutes: 22, seconds: 30),
+    );
+    await tester.pump();
+    prompt = harness.controller.nextPrompt!;
+    expect(prompt.secondsLeft, PlaybackController.nextCountdown);
+    await tester.pump(
+      const Duration(seconds: PlaybackController.nextCountdown),
+    );
+    await tester.pump();
+    expect(harness.engine.opens, hasLength(2));
+    expect(harness.engine.opens.last.url.path, '/emby/Videos/episode-2/stream');
+    await harness.discard(tester);
+  });
+
+  testWidgets('without auto-next the card waits for a choice', (tester) async {
+    final harness = _Harness(
+      _Transport(),
+      item: episode(1),
+      queue: [episode(1), episode(2)],
+      autoplay: false,
+    );
+    await harness.controller.begin(resume: false);
+    await tester.pump();
+    // No credits chapter: the last 30 seconds count as credits.
+    harness.emit(
+      EngineState.playing,
+      position: const Duration(minutes: 23, seconds: 40),
+    );
+    await tester.pump();
+    expect(harness.controller.nextPrompt!.secondsLeft, isNull);
+    await tester.pump(const Duration(seconds: 15));
+    expect(harness.engine.opens, hasLength(1));
+    await harness.controller.playNext();
+    expect(harness.engine.opens.last.url.path, '/emby/Videos/episode-2/stream');
+    await harness.discard(tester);
+  });
+
+  test('the sleep timer pauses, and stops at the end of the title', () async {
+    var now = DateTime(2026, 11, 30, 23);
+    final harness = _Harness(
+      _Transport(),
+      item: episode(1),
+      queue: [episode(1), episode(2)],
+      clock: () => now,
+    );
+    addTearDown(harness.close);
+    await harness.controller.begin(resume: false);
+    harness.emit(EngineState.playing, position: const Duration(minutes: 3));
+    await pumpEventQueue();
+
+    harness.controller.sleep.start(const Duration(minutes: 15));
+    now = now.add(const Duration(minutes: 16));
+    harness.controller.sleep.tick();
+    await pumpEventQueue();
+    expect(harness.engine.pauses, 1);
+    expect(harness.controller.sleepPaused, isTrue);
+    harness.emit(EngineState.playing, position: const Duration(minutes: 4));
+    await pumpEventQueue();
+    expect(harness.controller.sleepPaused, isFalse);
+
+    harness.controller.sleep.stopAtEnd();
+    harness.emit(EngineState.ended, position: const Duration(minutes: 24));
+    await pumpEventQueue();
+    expect(harness.engine.opens, hasLength(1));
+    expect(harness.controller.sleepPaused, isTrue);
+    expect(harness.controller.sleep.mode, SleepMode.off);
+  });
+
+  test('fit, boost and volume reach the engine and survive a reload', () async {
+    final harness = _Harness(_Transport(), item: episode(1), queue: const []);
+    addTearDown(harness.close);
+    await harness.controller.begin(resume: false);
+    harness.emit(EngineState.playing, position: const Duration(seconds: 1));
+    await pumpEventQueue();
+
+    await harness.controller.setFit(VideoFit.cover);
+    await harness.controller.setSpeed(1.5);
+    await harness.controller.setBoost(true);
+    expect(harness.controller.boosted, isTrue);
+    await harness.controller.setBoost(false);
+    await harness.controller.setVolume(1.4);
+    expect(harness.engine.fits, [VideoFit.cover]);
+    expect(harness.engine.speeds, [1.5, 2.0, 1.5]);
+    expect(harness.engine.volumes, [1.0]);
+    await harness.controller.setVolume(0.4);
+
+    await harness.controller.retry();
+    expect(harness.engine.fits, [VideoFit.cover, VideoFit.cover]);
+    expect(harness.engine.speeds.last, 1.5);
+    expect(harness.engine.volumes.last, 0.4);
+    expect(harness.controller.boosted, isFalse);
+  });
+
+  test('the subtitle on screen maps to its Emby stream', () async {
+    final harness = _Harness(
+      _Transport(source: subtitleSource),
+      item: episode(1),
+      queue: const [],
+    );
+    addTearDown(harness.close);
+    await harness.controller.begin(resume: false);
+    expect(harness.controller.textSubtitles.map((s) => s.index), [2, 3]);
+    expect(harness.controller.hasSubtitleStreams, isTrue);
+
+    harness.emit(
+      EngineState.playing,
+      subtitles: const [
+        PlayerTrack(id: 'a', label: 'English'),
+        PlayerTrack(id: 'b', label: '中文', selected: true),
+        PlayerTrack(id: 'c', label: 'PGS'),
+      ],
+    );
+    await pumpEventQueue();
+    expect(harness.controller.subtitleStreamIndex, 3);
+
+    harness.emit(
+      EngineState.playing,
+      subtitles: const [
+        PlayerTrack(id: 'x', label: '外挂', streamIndex: 9, selected: true),
+      ],
+    );
+    await pumpEventQueue();
+    expect(harness.controller.subtitleStreamIndex, 9);
+  });
+
+  test('subtitle text is fetched as a converted stream', () async {
+    final transport = _Transport(
+      text: Uint8List.fromList([0xEF, 0xBB, 0xBF, ...utf8.encode('WEBVTT\n')]),
+    );
+    final api = EmbyApi(transport: transport, diagnostics: DiagnosticLog());
+    addTearDown(api.close);
+    final text = await api.subtitleText(
+      account,
+      itemId: 'movie',
+      mediaSourceId: 'source',
+      streamIndex: 3,
+      format: 'vtt',
+    );
+    expect(text, 'WEBVTT\n');
+    expect(
+      transport.paths.single,
+      '/emby/Videos/movie/source/Subtitles/3/Stream.vtt',
+    );
+  });
+
+  testWidgets('the player opens chapters and the subtitle timeline', (
+    tester,
+  ) async {
+    tester.view.physicalSize = const Size(1280, 720);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    final transport = _Transport(
+      source: subtitleSource,
+      text: Uint8List.fromList(
+        utf8.encode(
+          'WEBVTT\n\n00:01.000 --> 00:03.000\n第一句台词\n\n'
+          '00:04.000 --> 00:06.000\n第二句台词\n\n'
+          '00:30.000 --> 00:32.000\n很久以后\n',
+        ),
+      ),
+    );
+    final engine = _Engine();
+    final app = AppController(EmbyApi(transport: transport), _Store())
+      ..account = account
+      ..accounts = [account];
+    addTearDown(app.dispose);
+    final item = episode(1, chapters: chapters);
+    await tester.pumpWidget(
+      MaterialApp(
+        home: PlayerPage(
+          controller: app,
+          account: account,
+          item: item,
+          queue: [item, episode(2)],
+          originalOnly: true,
+          resume: false,
+          engine: engine,
+        ),
+      ),
+    );
+    await tester.pump();
+    final open = engine.opens.single;
+    engine.events.add(
+      PlayerSnapshot(
+        generation: open.generation,
+        state: EngineState.paused,
+        position: const Duration(seconds: 5),
+        duration: const Duration(minutes: 24),
+        seekable: true,
+        firstFrame: true,
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.byTooltip('章节'));
+    await tester.pumpAndSettle();
+    expect(find.byType(ChaptersPanel), findsOneWidget);
+    expect(find.text('片尾'), findsOneWidget);
+    await tester.tap(find.text('片尾'));
+    await tester.pumpAndSettle();
+    expect(engine.seeks.last, const Duration(minutes: 22));
+    expect(find.byType(ChaptersPanel), findsNothing);
+
+    await tester.tap(find.byTooltip('选集'));
+    await tester.pumpAndSettle();
+    expect(find.text('S1E2 · 第2集'), findsOneWidget);
+    await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+    await tester.pumpAndSettle();
+    expect(find.byType(EpisodesPanel), findsNothing);
+    expect(find.byType(PlayerPage), findsOneWidget);
+
+    await tester.tap(find.byTooltip('字幕时间线'));
+    await tester.pumpAndSettle();
+    expect(find.byType(SubtitleTimelinePanel), findsOneWidget);
+    // The Chinese stream is preferred and asked for as WebVTT.
+    expect(transport.paths.where((path) => path.contains('/Subtitles/')), [
+      '/emby/Videos/episode-1/source/Subtitles/3/Stream.vtt',
+    ]);
+    expect(find.text('第二句台词'), findsOneWidget);
+    expect(find.text('简体中文'), findsOneWidget);
+
+    await tester.enterText(find.byType(TextField), '很久');
+    await tester.pumpAndSettle();
+    expect(find.text('第一句台词'), findsNothing);
+    await tester.tap(find.text('很久以后'));
+    await tester.pumpAndSettle();
+    expect(engine.seeks.last, const Duration(seconds: 30));
+
+    await tester.tap(find.byTooltip('关闭'));
+    await tester.pumpAndSettle();
+    expect(find.byType(SubtitleTimelinePanel), findsNothing);
+
+    await tester.tap(find.text('1.0×'));
+    await tester.pumpAndSettle();
+    expect(find.text('0.25×'), findsOneWidget);
+    expect(find.text('3.0×'), findsOneWidget);
+    await tester.tap(find.text('3.0×'));
+    await tester.pumpAndSettle();
+    expect(engine.speeds.last, 3.0);
+
+    await tester.tap(find.byTooltip('睡眠定时'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('30 分钟'));
+    await tester.pumpAndSettle();
+    expect(find.text('30:00'), findsOneWidget);
+
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
+  testWidgets('a panel row takes focus from the player shortcuts', (
+    tester,
+  ) async {
+    final shortcuts = FocusNode();
+    addTearDown(shortcuts.dispose);
+    var closed = 0;
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Stack(
+          children: [
+            Focus(
+              focusNode: shortcuts,
+              autofocus: true,
+              child: const SizedBox(),
+            ),
+            PlayerPanelFrame(
+              title: '章节',
+              onClose: () => closed++,
+              child: ListView(
+                children: [
+                  TextButton(onPressed: () {}, child: const Text('第一章')),
+                  TextButton(
+                    autofocus: true,
+                    onPressed: () {},
+                    child: const Text('当前章'),
+                  ),
+                ],
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(Focus.of(tester.element(find.text('当前章'))).hasPrimaryFocus, isTrue);
+    await tester.tapAt(const Offset(20, 300));
+    expect(closed, 1);
+  });
+
+  testWidgets('phone gestures seek, boost, scrub and change volume', (
+    tester,
+  ) async {
+    final seeks = <Duration>[];
+    final boosts = <bool>[];
+    final volumes = <double>[];
+    var toggles = 0;
+    var taps = 0;
+    await tester.pumpWidget(
+      MaterialApp(
+        home: SizedBox(
+          width: 900,
+          height: 400,
+          child: PlayerGestureLayer(
+            onTap: () => taps++,
+            position: () => const Duration(minutes: 1),
+            duration: () => const Duration(minutes: 30),
+            canSeek: () => true,
+            volume: () => 0.5,
+            onSeek: seeks.add,
+            onTogglePlay: () => toggles++,
+            onBoost: boosts.add,
+            onVolume: volumes.add,
+          ),
+        ),
+      ),
+    );
+    final layer = find.byType(PlayerGestureLayer);
+    final box = tester.getRect(layer);
+
+    Future<void> doubleTap(Offset at) async {
+      await tester.tapAt(at);
+      await tester.pump(const Duration(milliseconds: 60));
+      await tester.tapAt(at);
+      await tester.pump(const Duration(milliseconds: 60));
+    }
+
+    final right = Offset(box.left + box.width * 0.85, box.center.dy);
+    await doubleTap(right);
+    expect(seeks.last, const Duration(minutes: 1, seconds: 10));
+    expect(find.text('+10 秒'), findsOneWidget);
+    await doubleTap(right);
+    expect(seeks.last, const Duration(minutes: 1, seconds: 20));
+    expect(find.text('+20 秒'), findsOneWidget);
+    await tester.pump(const Duration(seconds: 1));
+    await doubleTap(Offset(box.left + box.width * 0.1, box.center.dy));
+    expect(seeks.last, const Duration(seconds: 50));
+    await doubleTap(box.center);
+    expect(toggles, 1);
+    await tester.pump(const Duration(seconds: 1));
+
+    await tester.tapAt(box.center);
+    await tester.pump(const Duration(milliseconds: 400));
+    expect(taps, 1);
+
+    final press = await tester.startGesture(box.center);
+    await tester.pump(const Duration(milliseconds: 700));
+    expect(boosts, [true]);
+    expect(find.text('2× 倍速播放中'), findsOneWidget);
+    await press.up();
+    await tester.pump();
+    expect(boosts, [true, false]);
+
+    // A drag across half the width moves 50 seconds.
+    await tester.dragFrom(
+      Offset(box.left + 100, box.center.dy),
+      Offset(box.width / 2, 0),
+    );
+    await tester.pump();
+    expect(seeks.last.inSeconds, closeTo(110, 3));
+
+    await tester.dragFrom(
+      Offset(box.left + box.width * 0.8, box.center.dy + 100),
+      const Offset(0, -140),
+    );
+    await tester.pump();
+    expect(volumes.last, greaterThan(0.5));
+    await tester.dragFrom(
+      Offset(box.left + box.width * 0.2, box.center.dy + 100),
+      const Offset(0, -140),
+    );
+    await tester.pump(const Duration(seconds: 1));
+    expect(volumes.every((value) => value > 0.5), isTrue);
+  });
+}
+
+class _Harness {
+  _Harness(
+    this.transport, {
+    required EmbyItem item,
+    required List<EmbyItem> queue,
+    bool autoplay = true,
+    DateTime Function()? clock,
+  }) : api = EmbyApi(transport: transport, diagnostics: DiagnosticLog()) {
+    controller = PlaybackController(
+      api: api,
+      store: _Store(),
+      account: account,
+      engine: engine,
+      item: item,
+      queue: queue,
+      originalOnly: true,
+      bitrate: null,
+      autoplay: autoplay,
+      clock: clock,
+    );
+  }
+
+  final _Transport transport;
+  final EmbyApi api;
+  final engine = _Engine();
+  late final PlaybackController controller;
+
+  void emit(
+    EngineState state, {
+    Duration position = Duration.zero,
+    List<PlayerTrack> subtitles = const [],
+  }) {
+    engine.events.add(
+      PlayerSnapshot(
+        generation: engine.opens.last.generation,
+        state: state,
+        position: position,
+        duration: const Duration(minutes: 24),
+        seekable: true,
+        firstFrame: true,
+        subtitleTracks: subtitles,
+      ),
+    );
+  }
+
+  Future<void> close() async {
+    await controller.close();
+    controller.dispose();
+    api.close();
+  }
+
+  /// Widget tests run in fake time, where awaiting the close chain stalls;
+  /// dispose starts the close and cancels the controller's timers at once.
+  Future<void> discard(WidgetTester tester) async {
+    controller.dispose();
+    api.close();
+    await tester.pump();
+  }
+}
+
+class _Engine extends PlayerEngine {
+  final events = StreamController<PlayerSnapshot>.broadcast();
+  final opens = <PlayerOpen>[];
+  final seeks = <Duration>[];
+  final speeds = <double>[];
+  final volumes = <double>[];
+  final fits = <VideoFit>[];
+  int pauses = 0;
+
+  @override
+  Stream<PlayerSnapshot> get snapshots => events.stream;
+  @override
+  Widget surface() => const SizedBox.expand();
+  @override
+  Future<Map<String, Object?>> capabilities() async => const {};
+  @override
+  Future<void> open(PlayerOpen request) async => opens.add(request);
+  @override
+  Future<void> play() async {}
+  @override
+  Future<void> pause() async => pauses++;
+  @override
+  Future<bool> seek(Duration position) async {
+    seeks.add(position);
+    return true;
+  }
+
+  @override
+  Future<void> speed(double value) async => speeds.add(value);
+  @override
+  Future<void> volume(double value) async => volumes.add(value);
+  @override
+  Set<VideoFit> get supportedFits => VideoFit.values.toSet();
+  @override
+  Future<void> fit(VideoFit value) async => fits.add(value);
+  @override
+  Future<void> selectAudio(String id) async {}
+  @override
+  Future<void> selectSubtitle(String? id) async {}
+  @override
+  Future<void> stop() async {}
+  @override
+  Future<void> dispose() async => events.close();
+}
+
+class _Transport implements EmbyTransport {
+  _Transport({
+    this.details = const {},
+    this.source = const {'Id': 'source', 'SupportsDirectPlay': true},
+    this.text,
+  });
+
+  final Map<String, Map<String, Object?>> details;
+  final Map<String, Object?> source;
+  final Uint8List? text;
+  final paths = <String>[];
+
+  EmbyTransportResponse _json(Object payload) => EmbyTransportResponse(
+    statusCode: 200,
+    headers: const {
+      'Content-Type': ['application/json'],
+    },
+    body: Uint8List.fromList(utf8.encode(jsonEncode(payload))),
+  );
+
+  @override
+  Future<EmbyTransportResponse> send(
+    EmbyRoute route,
+    Uri uri, {
+    required String method,
+    Map<String, String> headers = const {},
+    Uint8List? body,
+    CancelToken? cancelToken,
+  }) async {
+    final path = uri.path;
+    paths.add(path);
+    if (path.endsWith('/PlaybackInfo')) {
+      return _json({
+        'PlaySessionId': 'session',
+        'MediaSources': [source],
+      });
+    }
+    if (path.contains('/Subtitles/') && text != null) {
+      return EmbyTransportResponse(
+        statusCode: 200,
+        headers: const {
+          'Content-Type': ['text/vtt'],
+        },
+        body: text!,
+      );
+    }
+    final detail = details[uri.pathSegments.last];
+    if (detail != null && path.contains('/Users/')) return _json(detail);
+    return EmbyTransportResponse(
+      statusCode: 204,
+      headers: const {},
+      body: Uint8List(0),
+    );
+  }
+
+  @override
+  void close() {}
+}
+
+class _Store extends Fake implements EmbyStore {
+  @override
+  Future<int?> resumePoint(EmbyAccount account, String itemId) async => null;
+
+  @override
+  Future<void> saveResumePoint(
+    EmbyAccount account,
+    String itemId,
+    int positionTicks,
+  ) async {}
+
+  @override
+  Future<List<EmbyRoute>> routes(EmbyAccount account) async => const [];
+
+  @override
+  Future<void> close() async {}
+}

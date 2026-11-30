@@ -25,6 +25,7 @@ import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.analytics.AnalyticsListener
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.media3.session.MediaSession
+import androidx.media3.ui.AspectRatioFrameLayout
 import androidx.media3.ui.PlayerView
 import io.flutter.plugin.common.BinaryMessenger
 import io.flutter.plugin.common.EventChannel
@@ -132,6 +133,11 @@ internal class PlayerBridge(
                 session.release()
                 if (session.view == null) sessions.remove(id)
                 if (activeId == id) activeId = null
+                result.success(null)
+                return
+            }
+            if (call.method == "fit") {
+                session.setFit(call.argument<String>("mode"))
                 result.success(null)
                 return
             }
@@ -245,6 +251,17 @@ internal class PlayerBridge(
         private var audioCodec: String? = null
         private var videoCodec: String? = null
         private var mediaSession: MediaSession? = null
+        private var resizeMode = AspectRatioFrameLayout.RESIZE_MODE_FIT
+
+        fun setFit(mode: String?) {
+            resizeMode = when (mode) {
+                "contain", null -> AspectRatioFrameLayout.RESIZE_MODE_FIT
+                "cover" -> AspectRatioFrameLayout.RESIZE_MODE_ZOOM
+                "fill" -> AspectRatioFrameLayout.RESIZE_MODE_FILL
+                else -> throw IllegalArgumentException()
+            }
+            view?.resizeMode = resizeMode
+        }
 
         fun open(call: MethodCall, attempt: Long) {
             val route = RouteConfig.parse(call.argument<Any>("route"))
@@ -361,6 +378,7 @@ internal class PlayerBridge(
             view?.player = null
             view = playerView
             playerView.player = player
+            playerView.resizeMode = resizeMode
             updateScreenAwake()
         }
 

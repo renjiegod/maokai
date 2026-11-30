@@ -139,6 +139,14 @@ class AndroidPlayer extends PlayerEngine {
   Future<void> volume(double value) =>
       _command('volume', {'volume': value.clamp(0.0, 1.0)});
   @override
+  Set<VideoFit> get supportedFits => const {
+    VideoFit.contain,
+    VideoFit.cover,
+    VideoFit.fill,
+  };
+  @override
+  Future<void> fit(VideoFit value) => _command('fit', {'mode': value.name});
+  @override
   Future<void> selectAudio(String id) => _command('audioTrack', {'id': id});
   @override
   Future<void> selectSubtitle(String? id) =>
