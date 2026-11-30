@@ -5,6 +5,8 @@ import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:maokai/diagnostics.dart';
+import 'package:maokai/downloads/download_manager.dart';
+import 'package:maokai/downloads/download_repository.dart';
 import 'package:maokai/emby/emby.dart';
 import 'package:maokai/ui/app.dart';
 import 'package:maokai/ui/app_controller.dart';
@@ -147,6 +149,18 @@ class FixtureStore extends Fake implements EmbyStore {
   Future<void> close() async {}
 }
 
+AppController fixtureController(FixtureApi api, FixtureStore store) =>
+    AppController(
+      api,
+      store,
+      downloads: DownloadManager(
+        api: api,
+        repository: MemoryDownloadRepository(),
+        accountFor: (_) => fixtureAccount,
+        observeLifecycle: false,
+      ),
+    );
+
 void configureTelevision(WidgetTester tester) {
   tester.view.devicePixelRatio = 1;
   tester.view.physicalSize = const Size(1100, 760);
@@ -169,7 +183,7 @@ void main() {
       );
       final api = FixtureApi();
       final store = FixtureStore(savedRoutes: [direct, proxy, slow]);
-      final controller = AppController(api, store)
+      final controller = fixtureController(api, store)
         ..loading = false
         ..account = fixtureAccount
         ..accounts = [fixtureAccount];
@@ -248,7 +262,8 @@ void main() {
         (_) async => null,
       );
       final api = FixtureApi();
-      final controller = AppController(api, FixtureStore())..loading = false;
+      final controller = fixtureController(api, FixtureStore())
+        ..loading = false;
       addTearDown(controller.dispose);
       await tester.pumpWidget(
         ProviderScope(
@@ -342,7 +357,7 @@ void main() {
     'TV select opens film details and Back restores the same poster focus',
     (tester) async {
       configureTelevision(tester);
-      final controller = AppController(FixtureApi(), FixtureStore())
+      final controller = fixtureController(FixtureApi(), FixtureStore())
         ..loading = false
         ..account = fixtureAccount
         ..accounts = [fixtureAccount];
