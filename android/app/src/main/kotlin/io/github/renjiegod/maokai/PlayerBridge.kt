@@ -19,6 +19,7 @@ import androidx.media3.common.Player
 import androidx.media3.common.TrackSelectionOverride
 import androidx.media3.common.Tracks
 import androidx.media3.common.util.UnstableApi
+import androidx.media3.datasource.DefaultDataSource
 import androidx.media3.datasource.HttpDataSource
 import androidx.media3.datasource.okhttp.OkHttpDataSource
 import androidx.media3.exoplayer.ExoPlayer
@@ -34,6 +35,7 @@ import io.flutter.plugin.common.MethodChannel
 import io.flutter.plugin.common.StandardMessageCodec
 import io.flutter.plugin.platform.PlatformView
 import io.flutter.plugin.platform.PlatformViewFactory
+import java.io.File
 import java.io.IOException
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 
@@ -291,7 +293,8 @@ internal class PlayerBridge(
             preferredSubtitleId = call.argument<String>("subtitleTrackId")
 
             val current = ExoPlayer.Builder(activity)
-                .setMediaSourceFactory(DefaultMediaSourceFactory(factory))
+                // Wrapped so that subtitles saved in app storage load from file: URIs.
+                .setMediaSourceFactory(DefaultMediaSourceFactory(DefaultDataSource.Factory(activity, factory)))
                 .setAudioAttributes(
                     AudioAttributes.Builder().setUsage(C.USAGE_MEDIA).setContentType(C.AUDIO_CONTENT_TYPE_MOVIE).build(),
                     true,
@@ -507,8 +510,17 @@ internal class PlayerBridge(
         return Uri.parse(resource.toString())
     }
 
+    // Subtitles come from Emby or, once downloaded online, from the app's own storage.
+    private fun parseSubtitleUri(value: String?): Uri {
+        if (value == null || !value.startsWith("file:")) return parseMediaUri(value)
+        val file = File(Uri.parse(value).path ?: throw IllegalArgumentException()).canonicalFile
+        val storage = activity.filesDir.parentFile?.canonicalFile ?: throw IllegalArgumentException()
+        require(file.path.startsWith(storage.path + File.separator))
+        return Uri.fromFile(file)
+    }
+
     private fun subtitleConfiguration(subtitle: Map<String, Any?>): MediaItem.SubtitleConfiguration {
-        val uri = parseMediaUri(subtitle["url"] as? String)
+        val uri = parseSubtitleUri(subtitle["url"] as? String)
         val mimeType = subtitle["mimeType"] as? String ?: throw IllegalArgumentException()
         val builder = MediaItem.SubtitleConfiguration.Builder(uri).setMimeType(mimeType)
         (subtitle["id"] as? String)?.let(builder::setId)
