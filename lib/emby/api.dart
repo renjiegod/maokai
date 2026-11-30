@@ -1255,6 +1255,43 @@ class EmbyApi {
     return text.startsWith('\uFEFF') ? text.substring(1) : text;
   }
 
+  /// The original file of [itemId] as stored on the server, for offline
+  /// copies. Requests need [mediaHeaders].
+  Uri downloadUri(
+    EmbyAccount account,
+    String itemId, {
+    String? mediaSourceId,
+  }) => _endpoint(account.route.baseUri, 'Items/${_id(itemId)}/Download', {
+    'MediaSourceId': ?mediaSourceId,
+  });
+
+  /// Saves how far [itemId] was watched, e.g. progress made offline. Null
+  /// fields are left out of the request.
+  Future<void> updateUserData(
+    EmbyAccount account,
+    String itemId, {
+    required int positionTicks,
+    required bool played,
+    int? playCount,
+    bool? isFavorite,
+    DateTime? lastPlayedDate,
+  }) async {
+    await _call(
+      account,
+      '${_user(account)}/Items/${_id(itemId)}/UserData',
+      _ignore,
+      endpoint: 'Users/{userId}/Items/{itemId}/UserData',
+      method: 'POST',
+      data: {
+        'PlaybackPositionTicks': positionTicks,
+        'Played': played,
+        'PlayCount': ?playCount,
+        'IsFavorite': ?isFavorite,
+        'LastPlayedDate': ?lastPlayedDate?.toUtc().toIso8601String(),
+      },
+    );
+  }
+
   void close() {
     _images.clear();
     _imageBytes = 0;

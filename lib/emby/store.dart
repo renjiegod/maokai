@@ -362,6 +362,12 @@ class EmbyStore {
   static String _proxyKey(String serverId, String routeId) =>
       'emby.proxy.${embyStorageKey([serverId, routeId])}';
 
+  /// Runs [action] in this store's operation queue with direct access to the
+  /// database, for features that keep their own tables, such as downloads.
+  Future<T> withDatabase<T>(
+    Future<T> Function(DatabaseConnectionUser database) action,
+  ) => _queued(() => action(_database));
+
   Future<void> close() => _queued(_database.close);
 }
 
@@ -377,7 +383,7 @@ class _EmbyDatabase extends GeneratedDatabase {
   _EmbyDatabase(super.executor);
 
   @override
-  int get schemaVersion => 1;
+  int get schemaVersion => 2;
 
   @override
   Iterable<TableInfo<Table, Object?>> get allTables => const [];
@@ -430,6 +436,55 @@ class _EmbyDatabase extends GeneratedDatabase {
             REFERENCES emby_accounts(server_id, user_id) ON DELETE CASCADE
         )
       ''');
+      await _createDownloadTables();
+    },
+    onUpgrade: (_, from, _) async {
+      if (from < 2) await _createDownloadTables();
     },
   );
+
+  /// Version 2: downloaded titles and progress watched offline.
+  Future<void> _createDownloadTables() async {
+    // Downloads outlive the sign-in that made them, so the files can still be
+    // listed and deleted; they are keyed by EmbyAccount.key.
+    await customStatement('''
+      CREATE TABLE downloads (
+        account_key TEXT NOT NULL,
+        item_id TEXT NOT NULL,
+        item_type TEXT NOT NULL,
+        title TEXT NOT NULL,
+        series_id TEXT,
+        series_name TEXT,
+        season_number INTEGER,
+        episode_number INTEGER,
+        media_source_id TEXT,
+        container TEXT,
+        total_bytes INTEGER,
+        received_bytes INTEGER NOT NULL DEFAULT 0,
+        state TEXT NOT NULL,
+        error TEXT,
+        file_path TEXT,
+        poster_path TEXT,
+        thumb_path TEXT,
+        subtitles_json TEXT NOT NULL DEFAULT '[]',
+        item_json TEXT NOT NULL,
+        source_json TEXT,
+        listed INTEGER NOT NULL DEFAULT 1,
+        sort_order INTEGER NOT NULL,
+        created_at INTEGER NOT NULL,
+        updated_at INTEGER NOT NULL,
+        PRIMARY KEY (account_key, item_id)
+      )
+    ''');
+    await customStatement('''
+      CREATE TABLE pending_progress (
+        account_key TEXT NOT NULL,
+        item_id TEXT NOT NULL,
+        position_ticks INTEGER NOT NULL,
+        played INTEGER NOT NULL DEFAULT 0,
+        updated_at INTEGER NOT NULL,
+        PRIMARY KEY (account_key, item_id)
+      )
+    ''');
+  }
 }
