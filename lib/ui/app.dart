@@ -11,8 +11,10 @@ import '../dlna/receiver_settings.dart';
 import '../dlna/renderer_service.dart';
 import '../playback/playback_remote.dart';
 import '../emby/emby.dart';
+import '../security/app_lock.dart';
 import '../updates/update_controller.dart';
 import 'app_controller.dart';
+import 'app_lock_view.dart';
 import 'cloud_view.dart';
 import 'dlna_view.dart';
 import 'favorites_view.dart';
@@ -44,6 +46,8 @@ class _MaokaiAppState extends ConsumerState<MaokaiApp> {
   @override
   void initState() {
     super.initState();
+    // Created before the navigator, so the lock sees back presses first.
+    ref.read(appLockProvider);
     // Signs in to maokai-server and keeps the remote-control link open.
     ref.read(cloudControllerProvider);
     DlnaRendererService.instance.launcher = _playDlna;
@@ -93,9 +97,13 @@ class _MaokaiAppState extends ConsumerState<MaokaiApp> {
   @override
   Widget build(BuildContext context) {
     final controller = ref.watch(appControllerProvider);
+    final lock = ref.watch(appLockProvider);
     final television = widget.television;
     return MaterialApp(
       navigatorKey: _navigator,
+      // Above the navigator, so the lock covers every page and the player.
+      builder: (context, child) =>
+          AppLockGate(controller: lock, television: television, child: child!),
       title: 'Maokai',
       debugShowCheckedModeBanner: false,
       theme: maokaiTheme(television: television),

@@ -2,6 +2,7 @@ import 'package:material_ui/material_ui.dart';
 
 import '../emby/emby.dart';
 import 'app_controller.dart';
+import 'app_lock_view.dart';
 import 'cloud_view.dart';
 import 'connection_routes.dart';
 import 'dlna_view.dart';
@@ -279,6 +280,11 @@ class _SettingsViewState extends State<SettingsView> {
         ),
         const SizedBox(height: 17),
         const _SettingsGroup(title: '投屏', children: [DlnaReceiverSection()]),
+        const SizedBox(height: 17),
+        _SettingsGroup(
+          title: '隐私',
+          children: [AppLockSettingsSection(television: widget.television)],
+        ),
         const SizedBox(height: 17),
         const _SettingsGroup(title: '关于 Maokai', children: [UpdateEntry()]),
       ],
