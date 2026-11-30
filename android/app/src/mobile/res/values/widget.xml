@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="widget_label">Maokai 继续观看</string>
+    <string name="widget_title">继续观看</string>
+    <string name="widget_description">在桌面查看没看完的影片，点一下打开详情</string>
+    <string name="widget_empty">没有需要继续观看的影片</string>
+    <string name="widget_empty_signed_out">打开 Maokai 后，这里会显示继续观看</string>
+    <color name="widget_background">#F2141E25</color>
+    <color name="widget_raised">#FF1C2931</color>
+    <color name="widget_track">#FF35464E</color>
+    <color name="widget_accent">#FF9CE6CA</color>
+    <color name="widget_foreground">#FFF2F5F3</color>
+    <color name="widget_muted">#FFA8B7BC</color>
+</resources>

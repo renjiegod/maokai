@@ -11,6 +11,7 @@ import '../dlna/receiver_settings.dart';
 import '../dlna/renderer_service.dart';
 import '../playback/playback_remote.dart';
 import '../emby/emby.dart';
+import '../home_widget/continue_watching.dart';
 import '../security/app_lock.dart';
 import '../updates/update_controller.dart';
 import 'app_controller.dart';
@@ -48,6 +49,7 @@ class _MaokaiAppState extends ConsumerState<MaokaiApp> {
     super.initState();
     // Created before the navigator, so the lock sees back presses first.
     ref.read(appLockProvider);
+    startHomeWidget(ref.read(appControllerProvider));
     // Signs in to maokai-server and keeps the remote-control link open.
     ref.read(cloudControllerProvider);
     DlnaRendererService.instance.launcher = _playDlna;
@@ -206,6 +208,8 @@ class _LibraryShellState extends State<_LibraryShell> {
   void initState() {
     super.initState();
     RemotePlayback.instance.launcher = _playFromRemote;
+    HomeWidgetLinks.instance.addListener(_openWidgetLink);
+    WidgetsBinding.instance.addPostFrameCallback((_) => _openWidgetLink());
   }
 
   @override
@@ -213,7 +217,13 @@ class _LibraryShellState extends State<_LibraryShell> {
     if (RemotePlayback.instance.launcher == _playFromRemote) {
       RemotePlayback.instance.launcher = null;
     }
+    HomeWidgetLinks.instance.removeListener(_openWidgetLink);
     super.dispose();
+  }
+
+  /// Opens a title tapped on the Android home-screen widget.
+  void _openWidgetLink() {
+    if (mounted) HomeWidgetLinks.instance.open(context, _scope);
   }
 
   /// Opens a title that another device of the Maokai account sent here.
