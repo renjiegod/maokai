@@ -187,7 +187,7 @@ class _StorageConnectionFormState extends State<StorageConnectionForm> {
 
   Future<void> _test() async {
     if (_busy || !_check()) return;
-    if (!widget.television) FocusScope.of(context).unfocus();
+    if (!widget.television) FocusManager.instance.primaryFocus?.unfocus();
     final connection = _connection();
     final password = _anonymous ? null : _password.text;
     await showStorageTest(
