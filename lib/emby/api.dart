@@ -1241,9 +1241,10 @@ class EmbyApi {
   }) => _call(
     account,
     'Videos/${_id(itemId)}/${_id(mediaSourceId)}/Subtitles/$streamIndex/'
-        'Stream.${_id(format)}',
+    'Stream.${_id(format)}',
     (response) => _subtitleText(response.body),
-    endpoint: 'Videos/{itemId}/{mediaSourceId}/Subtitles/{index}/Stream.{format}',
+    endpoint:
+        'Videos/{itemId}/{mediaSourceId}/Subtitles/{index}/Stream.{format}',
     accept: 'text/*, application/x-subrip, */*',
     cancelToken: cancelToken,
   );
