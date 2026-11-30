@@ -12,7 +12,7 @@ import 'transport.dart';
 const _catalogFields =
     'Overview,SeriesPrimaryImage,ParentId,MediaSources,DateCreated,'
     'PremiereDate,Genres,OfficialRating,ProductionYear,CommunityRating,'
-    'ChildCount,RecursiveItemCount';
+    'ChildCount,RecursiveItemCount,ProviderIds';
 const _publicPath = 'System/Info/Public';
 const _apiPrefix = 'emby';
 const _maxRedirects = 4;
@@ -394,25 +394,40 @@ class EmbyApi {
     }.toList()..sort((a, b) => b.compareTo(a));
   }
 
-  /// People whose name matches [searchTerm].
+  /// People matching [searchTerm], appearing below [parentId], or marked as
+  /// favorites.
   Future<List<EmbyItem>> people(
     EmbyAccount account, {
-    required String searchTerm,
+    String? searchTerm,
+    String? parentId,
+    List<String> personTypes = const [],
+    bool favoritesOnly = false,
+    int startIndex = 0,
     int limit = 24,
     CancelToken? cancelToken,
-  }) => _list(
-    account,
-    'Persons',
-    'Persons',
-    query: {
-      'UserId': account.userId,
-      'SearchTerm': searchTerm.trim(),
-      'Limit': limit,
-      'Fields': 'PrimaryImageAspectRatio',
-      'EnableTotalRecordCount': false,
-    },
-    cancelToken: cancelToken,
-  );
+  }) {
+    final term = searchTerm?.trim();
+    return _list(
+      account,
+      'Persons',
+      'Persons',
+      query: {
+        'UserId': account.userId,
+        'SearchTerm': term == null || term.isEmpty ? null : term,
+        'ParentId': parentId,
+        'PersonTypes': personTypes.isEmpty ? null : personTypes.join(','),
+        'IsFavorite': favoritesOnly ? true : null,
+        'StartIndex': startIndex,
+        'Limit': limit,
+        'SortBy': term == null || term.isEmpty ? 'SortName' : null,
+        'SortOrder': term == null || term.isEmpty ? 'Ascending' : null,
+        'Fields': 'PrimaryImageAspectRatio,ChildCount',
+        'EnableUserData': true,
+        'EnableTotalRecordCount': false,
+      },
+      cancelToken: cancelToken,
+    );
+  }
 
   Future<EmbyItem> detail(
     EmbyAccount account,
@@ -492,6 +507,54 @@ class EmbyApi {
       endpoint: 'Users/{userId}/PlayedItems/{itemId}',
       method: played ? 'POST' : 'DELETE',
     );
+  }
+
+  /// Removes a title from continue watching. Servers without the
+  /// HideFromResume endpoint get the saved position cleared instead.
+  Future<void> hideFromResume(EmbyAccount account, String itemId) async {
+    try {
+      await _call(
+        account,
+        '${_user(account)}/Items/${_id(itemId)}/HideFromResume',
+        _ignore,
+        endpoint: 'Users/{userId}/Items/{itemId}/HideFromResume',
+        method: 'POST',
+        query: {'Hide': true},
+        ignoreNotFound: true,
+      );
+    } on EmbyException catch (error) {
+      if (error.kind != EmbyErrorKind.notFound) rethrow;
+      await _call(
+        account,
+        '${_user(account)}/Items/${_id(itemId)}/UserData',
+        _ignore,
+        endpoint: 'Users/{userId}/Items/{itemId}/UserData',
+        method: 'POST',
+        data: {'PlaybackPositionTicks': 0},
+      );
+    }
+  }
+
+  /// The folders above [itemId], from its library down to its parent.
+  Future<List<EmbyItem>> ancestors(
+    EmbyAccount account,
+    String itemId, {
+    CancelToken? cancelToken,
+  }) async {
+    final nearestFirst = await _list(
+      account,
+      'Items/${_id(itemId)}/Ancestors',
+      'Items/{itemId}/Ancestors',
+      query: {'UserId': account.userId},
+      cancelToken: cancelToken,
+    );
+    // The server root and the user's view container are not browsable.
+    return nearestFirst.reversed
+        .where(
+          (item) =>
+              item.type != 'UserRootFolder' && item.type != 'AggregateFolder',
+        )
+        .toList();
   }
 
   Future<Uint8List?> image(

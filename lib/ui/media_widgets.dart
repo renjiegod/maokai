@@ -22,12 +22,14 @@ class ShelfHeader extends StatelessWidget {
     this.subtitle,
     this.onMore,
     this.television = false,
+    this.trailing,
   });
 
   final String title;
   final String? subtitle;
   final VoidCallback? onMore;
   final bool television;
+  final Widget? trailing;
 
   @override
   Widget build(BuildContext context) => Row(
@@ -46,6 +48,7 @@ class ShelfHeader extends StatelessWidget {
           ],
         ),
       ),
+      ?trailing,
       if (onMore != null)
         TextButton(
           onPressed: onMore,
@@ -75,6 +78,10 @@ class PosterShelf extends StatelessWidget {
     this.subtitle,
     this.onMore,
     this.landscape = false,
+    this.onMenu,
+    this.trailing,
+    this.captionOf,
+    this.autofocus = false,
   });
 
   final String title;
@@ -86,6 +93,18 @@ class PosterShelf extends StatelessWidget {
   final ItemAction onOpen;
   final VoidCallback? onMore;
   final bool landscape;
+
+  /// Secondary actions for one card, e.g. removing it from the row.
+  final ItemAction? onMenu;
+
+  /// Extra header action, such as 换一批.
+  final Widget? trailing;
+
+  /// Replaces the second line of landscape cards, e.g. with time left.
+  final String? Function(EmbyItem item)? captionOf;
+
+  /// Focuses the first card, e.g. when TV search results arrive.
+  final bool autofocus;
 
   @override
   Widget build(BuildContext context) {
@@ -102,6 +121,7 @@ class PosterShelf extends StatelessWidget {
             subtitle: subtitle,
             onMore: onMore,
             television: television,
+            trailing: trailing,
           ),
           const SizedBox(height: 9),
           SizedBox(
@@ -128,14 +148,19 @@ class PosterShelf extends StatelessWidget {
                           account: account,
                           item: item,
                           television: television,
+                          autofocus: autofocus && index == 0,
+                          caption: captionOf?.call(item),
                           onTap: () => onOpen(item),
+                          onMenu: onMenu == null ? null : () => onMenu!(item),
                         )
                       : MediaCard(
                           api: api,
                           account: account,
                           item: item,
                           television: television,
+                          autofocus: autofocus && index == 0,
                           onTap: () => onOpen(item),
+                          onMenu: onMenu == null ? null : () => onMenu!(item),
                         ),
                 );
               },
@@ -159,6 +184,7 @@ class LandscapeCard extends StatelessWidget {
     this.autofocus = false,
     this.title,
     this.caption,
+    this.onMenu,
   });
 
   final EmbyApi api;
@@ -167,6 +193,7 @@ class LandscapeCard extends StatelessWidget {
   final bool television;
   final VoidCallback onTap;
   final bool autofocus;
+  final VoidCallback? onMenu;
 
   /// Overrides the item name, e.g. with the series name for an episode.
   final String? title;
@@ -189,6 +216,7 @@ class LandscapeCard extends StatelessWidget {
       television: television,
       autofocus: autofocus,
       onTap: onTap,
+      onMenu: onMenu,
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [

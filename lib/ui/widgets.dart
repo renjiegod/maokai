@@ -25,6 +25,7 @@ class FocusCard extends StatefulWidget {
     this.onFocus,
     this.radius = 13,
     this.label,
+    this.onMenu,
   });
 
   final Widget child;
@@ -35,6 +36,9 @@ class FocusCard extends StatefulWidget {
   final void Function(bool)? onFocus;
   final double radius;
   final String? label;
+
+  /// Secondary actions: long-press, right-click, or the remote's menu key.
+  final VoidCallback? onMenu;
 
   @override
   State<FocusCard> createState() => _FocusCardState();
@@ -65,7 +69,8 @@ class _FocusCardState extends State<FocusCard> {
   @override
   Widget build(BuildContext context) {
     final radius = BorderRadius.circular(widget.radius);
-    return Semantics(
+    final menu = widget.onMenu;
+    Widget card = Semantics(
       button: widget.onTap != null,
       label: widget.label,
       child: AnimatedContainer(
@@ -83,6 +88,8 @@ class _FocusCardState extends State<FocusCard> {
           clipBehavior: Clip.antiAlias,
           child: InkWell(
             onTap: widget.onTap,
+            onLongPress: menu,
+            onSecondaryTap: menu,
             focusNode: widget.focusNode,
             onFocusChange: _onFocus,
             autofocus: widget.autofocus,
@@ -94,6 +101,16 @@ class _FocusCardState extends State<FocusCard> {
         ),
       ),
     );
+    if (menu != null) {
+      card = CallbackShortcuts(
+        bindings: {
+          const SingleActivator(LogicalKeyboardKey.contextMenu): menu,
+          const SingleActivator(LogicalKeyboardKey.gameButtonY): menu,
+        },
+        child: card,
+      );
+    }
+    return card;
   }
 }
 
@@ -216,6 +233,7 @@ class MediaCard extends StatelessWidget {
     this.focusNode,
     this.autofocus = false,
     this.onFocus,
+    this.onMenu,
   });
 
   final EmbyApi api;
@@ -226,6 +244,7 @@ class MediaCard extends StatelessWidget {
   final FocusNode? focusNode;
   final bool autofocus;
   final void Function(bool)? onFocus;
+  final VoidCallback? onMenu;
 
   @override
   Widget build(BuildContext context) {
@@ -242,6 +261,7 @@ class MediaCard extends StatelessWidget {
       autofocus: autofocus,
       onFocus: onFocus,
       onTap: onTap,
+      onMenu: onMenu,
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
@@ -368,6 +388,20 @@ class MediaBadge extends StatelessWidget {
       ),
     ),
   );
+}
+
+/// The height a [MediaCard] of [width] needs, including both text lines at
+/// the current text scale, so grid cells never clip the caption.
+double mediaCardExtent(
+  BuildContext context,
+  double width, {
+  required bool television,
+}) {
+  final scale = MediaQuery.textScalerOf(context);
+  final title = scale.scale(television ? 16 : 14) * 1.45;
+  final caption = scale.scale(television ? 13 : 12) * 1.45;
+  // Poster inside the 2 px focus border, then the text paddings.
+  return (width - 4) * 1.5 + 4 + 9 + title + 2 + caption + 6;
 }
 
 String mediaCaption(EmbyItem item) {

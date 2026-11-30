@@ -15,6 +15,7 @@ import '../updates/update_controller.dart';
 import 'app_controller.dart';
 import 'cloud_view.dart';
 import 'dlna_view.dart';
+import 'favorites_view.dart';
 import 'home_view.dart';
 import 'library_views.dart';
 import 'media_detail.dart';
@@ -271,8 +272,6 @@ class _LibraryShellState extends State<_LibraryShell> {
     onChanged: _refreshActivity,
   );
 
-  Future<void> _openMedia(EmbyItem item) => openItem(context, _scope, item);
-
   Future<void> _play(EmbyItem item) async {
     if (_launching) return;
     _launching = true;
@@ -314,11 +313,8 @@ class _LibraryShellState extends State<_LibraryShell> {
 
   Widget _page(int index) => switch (index) {
     0 => HomeView(
-      api: _controller.api,
-      account: _account,
-      television: _television,
+      scope: _scope,
       revision: _revision,
-      onMedia: _openMedia,
       onPlay: _play,
       onLibrary: _openLibrary,
     ),
@@ -328,29 +324,8 @@ class _LibraryShellState extends State<_LibraryShell> {
       television: _television,
       onLibrary: _openLibrary,
     ),
-    2 => SearchView(
-      api: _controller.api,
-      account: _account,
-      television: _television,
-      revision: _revision,
-      onMedia: _openMedia,
-    ),
-    3 => CatalogView(
-      title: '收藏',
-      emptyTitle: '收藏列表为空',
-      api: _controller.api,
-      account: _account,
-      television: _television,
-      revision: _revision,
-      autofocus: _television,
-      load: (offset, cancelToken) => _controller.api.browse(
-        _account,
-        const EmbyQuery(filters: {'IsFavorite'}),
-        startIndex: offset,
-        cancelToken: cancelToken,
-      ),
-      onOpen: _openMedia,
-    ),
+    2 => SearchView(scope: _scope, revision: _revision),
+    3 => FavoritesView(scope: _scope, revision: _revision),
     _ => SettingsView(
       controller: _controller,
       account: _account,

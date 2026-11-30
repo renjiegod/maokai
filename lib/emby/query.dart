@@ -14,6 +14,7 @@ class EmbyQuery {
     this.studioIds = const [],
     this.searchTerm,
     this.resolution,
+    this.minRating,
     this.excludeVirtual = true,
   });
 
@@ -36,6 +37,9 @@ class EmbyQuery {
   final String? searchTerm;
   final EmbyResolution? resolution;
 
+  /// Lowest community rating, from 0 to 10.
+  final double? minRating;
+
   /// Hides episodes the library lists without a file.
   final bool excludeVirtual;
 
@@ -46,7 +50,8 @@ class EmbyQuery {
       filters.length +
       (genreIds.isEmpty ? 0 : 1) +
       (years.isEmpty ? 0 : 1) +
-      (resolution == null ? 0 : 1);
+      (resolution == null ? 0 : 1) +
+      (minRating == null ? 0 : 1);
 
   EmbyQuery copyWith({
     String? parentId,
@@ -62,6 +67,8 @@ class EmbyQuery {
     String? searchTerm,
     EmbyResolution? resolution,
     bool clearResolution = false,
+    double? minRating,
+    bool clearMinRating = false,
     bool? excludeVirtual,
   }) => EmbyQuery(
     parentId: parentId ?? this.parentId,
@@ -76,6 +83,7 @@ class EmbyQuery {
     studioIds: studioIds ?? this.studioIds,
     searchTerm: searchTerm ?? this.searchTerm,
     resolution: clearResolution ? null : resolution ?? this.resolution,
+    minRating: clearMinRating ? null : minRating ?? this.minRating,
     excludeVirtual: excludeVirtual ?? this.excludeVirtual,
   );
 
@@ -106,6 +114,7 @@ class EmbyQuery {
       'StudioIds': studioIds.isEmpty ? null : studioIds.join('|'),
       'IsHD': resolution == EmbyResolution.hd ? true : null,
       'Is4K': resolution == EmbyResolution.uhd ? true : null,
+      'MinCommunityRating': minRating,
       'ExcludeLocationTypes': excludeVirtual ? 'Virtual' : null,
       'Fields': fields,
       'EnableUserData': true,

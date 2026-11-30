@@ -84,6 +84,31 @@ class FixtureApi extends EmbyApi {
   }) async => const [];
 
   @override
+  Future<List<EmbyItem>> nextUp(
+    EmbyAccount account, {
+    String? seriesId,
+    int limit = 20,
+    CancelToken? cancelToken,
+  }) async => const [];
+
+  @override
+  Future<List<EmbyItem>> similar(
+    EmbyAccount account,
+    String itemId, {
+    int limit = 16,
+    CancelToken? cancelToken,
+  }) async => const [];
+
+  @override
+  Future<EmbyPage> browse(
+    EmbyAccount account,
+    EmbyQuery query, {
+    int startIndex = 0,
+    int limit = 40,
+    CancelToken? cancelToken,
+  }) async => const EmbyPage([], total: 0);
+
+  @override
   Future<EmbyItem> detail(
     EmbyAccount account,
     String itemId, {

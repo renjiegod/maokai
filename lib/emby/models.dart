@@ -388,6 +388,7 @@ class EmbyItem {
     this.locationType,
     this.path,
     this.productionLocations = const [],
+    this.providerIds = const {},
   });
 
   factory EmbyItem.fromJson(Map<String, dynamic> json) {
@@ -456,6 +457,11 @@ class EmbyItem {
       locationType: embyString(json['LocationType']),
       path: embyString(json['Path']),
       productionLocations: embyStrings(json['ProductionLocations']),
+      providerIds: {
+        for (final entry in embyObject(json['ProviderIds']).entries)
+          if (embyString(entry.value) case final String value)
+            entry.key.toLowerCase(): value,
+      },
     );
   }
 
@@ -523,6 +529,9 @@ class EmbyItem {
 
   /// For people, the birth place.
   final List<String> productionLocations;
+
+  /// External IDs keyed by lower-case provider, e.g. tmdb, imdb, tvdb.
+  final Map<String, String> providerIds;
 
   bool get isPlayable =>
       type == 'Movie' || type == 'Episode' || type == 'Video';

@@ -5,6 +5,9 @@ import 'package:dio/dio.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../emby/emby.dart';
+import 'browse_controls.dart';
+import 'client_preferences.dart';
+import 'media_widgets.dart';
 import 'navigation.dart';
 import 'theme.dart';
 import 'widgets.dart';
@@ -190,6 +193,8 @@ class CatalogView extends StatefulWidget {
     this.autofocus = false,
     this.header,
     this.onTotal,
+    this.onMenu,
+    this.queryKey,
   });
 
   final EmbyApi api;
@@ -203,6 +208,12 @@ class CatalogView extends StatefulWidget {
 
   /// Receives the server's item count after each load.
   final ValueChanged<int?>? onTotal;
+
+  /// Secondary actions for one card.
+  final void Function(EmbyItem item)? onMenu;
+
+  /// A new value starts the list over from the top, e.g. after re-sorting.
+  final Object? queryKey;
   final MediaSelection onOpen;
   final String? title;
   final String emptyTitle;
@@ -233,7 +244,18 @@ class _CatalogViewState extends State<CatalogView> {
   @override
   void didUpdateWidget(covariant CatalogView oldWidget) {
     super.didUpdateWidget(oldWidget);
-    if (widget.revision != oldWidget.revision) _reload();
+    if (widget.queryKey != oldWidget.queryKey) {
+      _request?.cancel();
+      _items.clear();
+      _offset = 0;
+      _hasMore = true;
+      _busy = false;
+      _error = null;
+      if (_scroll.hasClients) _scroll.jumpTo(0);
+      unawaited(_page());
+    } else if (widget.revision != oldWidget.revision) {
+      _reload();
+    }
   }
 
   @override
@@ -360,8 +382,11 @@ class _CatalogViewState extends State<CatalogView> {
                     crossAxisCount: columns,
                     crossAxisSpacing: 12,
                     mainAxisSpacing: 12,
-                    mainAxisExtent:
-                        (cardWidth - 4) * 1.5 + (widget.television ? 62 : 57),
+                    mainAxisExtent: mediaCardExtent(
+                      context,
+                      cardWidth,
+                      television: widget.television,
+                    ),
                   ),
                   delegate: SliverChildBuilderDelegate(
                     (context, index) {
@@ -374,6 +399,9 @@ class _CatalogViewState extends State<CatalogView> {
                         autofocus: index == 0 && widget.autofocus,
                         television: widget.television,
                         onTap: () => widget.onOpen(item),
+                        onMenu: widget.onMenu == null
+                            ? null
+                            : () => widget.onMenu!(item),
                       );
                     },
                     childCount: _items.length,
@@ -415,8 +443,9 @@ class _CatalogViewState extends State<CatalogView> {
   }
 }
 
-/// A titled grid of the items matching a query, e.g. a genre or a folder.
-class ItemBrowserPage extends StatelessWidget {
+/// A titled, sortable grid of the items matching a query, e.g. a genre or a
+/// folder. Folders also offer 跳转到 for the folders above them.
+class ItemBrowserPage extends StatefulWidget {
   const ItemBrowserPage({
     super.key,
     required this.scope,
@@ -429,34 +458,131 @@ class ItemBrowserPage extends StatelessWidget {
   final EmbyQuery query;
 
   @override
+  State<ItemBrowserPage> createState() => _ItemBrowserPageState();
+}
+
+class _ItemBrowserPageState extends State<ItemBrowserPage> {
+  int _revision = 0;
+
+  bool get _folder => !widget.query.recursive && widget.query.parentId != null;
+
+  BrowseScope get _scope => widget.scope.withChanged(() {
+    if (mounted) setState(() => _revision++);
+  });
+
+  Future<void> _jump() async {
+    final folderId = widget.query.parentId;
+    if (folderId == null) return;
+    final List<EmbyItem> path;
+    try {
+      path = await _scope.api.ancestors(_scope.account, folderId);
+    } catch (error, stack) {
+      final failure = recordFailure(error, stack, operation: '读取上级目录');
+      if (mounted) showFailure(context, failure);
+      return;
+    }
+    if (!mounted) return;
+    final target = await showDialog<EmbyItem>(
+      context: context,
+      builder: (context) => SimpleDialog(
+        title: const Text('跳转到'),
+        children: [
+          if (path.isEmpty)
+            const Padding(
+              padding: EdgeInsets.all(20),
+              child: Text('已经是最上层目录。'),
+            ),
+          for (final (depth, folder) in path.indexed)
+            SimpleDialogOption(
+              onPressed: () => Navigator.pop(context, folder),
+              child: Padding(
+                padding: EdgeInsets.only(left: depth * 14.0),
+                child: Row(
+                  children: [
+                    Icon(
+                      depth == 0
+                          ? Icons.video_library_outlined
+                          : Icons.folder_outlined,
+                      size: 19,
+                      color: MaokaiColors.accent,
+                    ),
+                    const SizedBox(width: 10),
+                    Flexible(child: Text(folder.name)),
+                  ],
+                ),
+              ),
+            ),
+        ],
+      ),
+    );
+    if (target != null && mounted) await openItem(context, _scope, target);
+  }
+
+  @override
   Widget build(BuildContext context) => Scaffold(
-    appBar: AppBar(title: Text(title)),
+    appBar: AppBar(
+      title: Text(widget.title),
+      actions: [
+        if (_folder)
+          IconButton(
+            tooltip: '跳转到',
+            onPressed: _jump,
+            icon: const Icon(Icons.account_tree_outlined),
+          ),
+        IconButton(
+          tooltip: '刷新',
+          onPressed: () => setState(() => _revision++),
+          icon: const Icon(Icons.refresh_rounded),
+        ),
+      ],
+    ),
     body: SafeArea(
       top: false,
-      child: CatalogView(
-        api: scope.api,
-        account: scope.account,
-        television: scope.television,
-        revision: 0,
-        autofocus: scope.television,
-        load: (offset, cancelToken) => scope.api.browse(
-          scope.account,
-          query,
-          startIndex: offset,
-          cancelToken: cancelToken,
-        ),
-        onOpen: (item) => openItem(context, scope, item),
+      child: QueryCatalog(
+        api: _scope.api,
+        account: _scope.account,
+        television: _scope.television,
+        query: widget.query,
+        revision: _revision,
+        sorts: _folder ? folderSorts : catalogSorts,
+        filterable: !_folder,
+        emptyTitle: _folder ? '这个文件夹是空的' : '这里还没有电影或剧集',
+        onOpen: (item) => openItem(context, _scope, item),
       ),
     ),
   );
 }
 
-/// One Emby library.
+enum LibraryTab {
+  all('全部'),
+  resumable('继续播放'),
+  favorites('收藏'),
+  collections('合集'),
+  genres('类型'),
+  people('演员'),
+  folders('文件夹');
+
+  const LibraryTab(this.label);
+
+  final String label;
+}
+
+/// One Emby library: its titles by category, genres, actors and folders,
+/// with a remembered sort order and 随机抽卡.
 class LibraryPage extends StatefulWidget {
-  const LibraryPage({super.key, required this.scope, required this.library});
+  const LibraryPage({
+    super.key,
+    required this.scope,
+    required this.library,
+    this.initialSort,
+  });
 
   final BrowseScope scope;
   final EmbyItem library;
+
+  /// Opens sorted this way instead of the remembered order, e.g. 加入时间
+  /// from a 最近添加 row.
+  final SortChoice? initialSort;
 
   @override
   State<LibraryPage> createState() => _LibraryPageState();
@@ -464,49 +590,732 @@ class LibraryPage extends StatefulWidget {
 
 class _LibraryPageState extends State<LibraryPage> {
   int _revision = 0;
+  LibraryTab? _tab;
+  List<String> _sortBy = nameSort.fields;
+  bool _descending = false;
+  late final Future<void> _restored = _restore();
+
+  EmbyItem get _library => widget.library;
 
   BrowseScope get _scope => widget.scope.withChanged(() {
     if (mounted) setState(() => _revision++);
   });
 
-  @override
-  Widget build(BuildContext context) {
-    final library = widget.library;
-    return Scaffold(
-      appBar: AppBar(
-        title: Text(library.name),
-        actions: [
-          IconButton(
-            tooltip: '刷新媒体库',
-            onPressed: () => setState(() => _revision++),
-            icon: const Icon(Icons.refresh_rounded),
-          ),
-        ],
-      ),
-      body: SafeArea(
-        top: false,
-        child: CatalogView(
-          api: _scope.api,
-          account: _scope.account,
-          television: _scope.television,
-          revision: _revision,
-          autofocus: _scope.television,
-          load: (offset, cancelToken) => _scope.api.browse(
-            _scope.account,
-            EmbyQuery(
-              parentId: library.id,
-              includeTypes: switch (library.collectionType) {
-                'movies' => const ['Movie'],
-                'tvshows' => const ['Series'],
-                _ => const ['Movie', 'Series'],
-              },
+  String? get _kind => _library.collectionType;
+
+  bool get _video =>
+      const {'movies', 'tvshows', 'boxsets', 'mixed', null}.contains(_kind);
+
+  List<LibraryTab> get _tabs => switch (_kind) {
+    'movies' => LibraryTab.values,
+    'tvshows' =>
+      LibraryTab.values.where((tab) => tab != LibraryTab.collections).toList(),
+    'boxsets' => const [LibraryTab.all, LibraryTab.favorites],
+    'mixed' || null => const [
+      LibraryTab.all,
+      LibraryTab.resumable,
+      LibraryTab.favorites,
+      LibraryTab.genres,
+      LibraryTab.folders,
+    ],
+    _ => const [LibraryTab.folders],
+  };
+
+  LibraryTab get _selected {
+    final tab = _tab;
+    if (tab != null && _tabs.contains(tab)) return tab;
+    return _video ? _tabs.first : LibraryTab.folders;
+  }
+
+  List<String> get _types => switch (_kind) {
+    'movies' => const ['Movie'],
+    'tvshows' => const ['Series'],
+    'boxsets' => const ['BoxSet'],
+    _ => const ['Movie', 'Series'],
+  };
+
+  Future<void> _restore() async {
+    final initial = widget.initialSort;
+    if (initial != null) {
+      _sortBy = initial.fields;
+      _descending = initial.descendingFirst;
+    }
+    try {
+      final saved = await widget.scope.controller.preferences.libraryView(
+        widget.scope.account,
+        _library.id,
+      );
+      if (saved == null || !mounted) return;
+      _tab = LibraryTab.values
+          .where((tab) => tab.name == saved.tab)
+          .firstOrNull;
+      if (initial == null) {
+        _sortBy = saved.sortBy.split(',');
+        _descending = saved.descending;
+      }
+    } catch (error, stack) {
+      // The library still opens with the default order.
+      recordFailure(error, stack, operation: '读取媒体库排序');
+    }
+  }
+
+  void _remember() {
+    unawaited(
+      widget.scope.controller.preferences
+          .saveLibraryView(
+            widget.scope.account,
+            _library.id,
+            LibraryView(
+              sortBy: _sortBy.join(','),
+              descending: _descending,
+              tab: _selected.name,
             ),
-            startIndex: offset,
-            cancelToken: cancelToken,
-          ),
-          onOpen: (item) => openItem(context, _scope, item),
-        ),
-      ),
+          )
+          .catchError((Object error, StackTrace stack) {
+            recordFailure(error, stack, operation: '保存媒体库排序');
+          }),
     );
   }
+
+  void _select(LibraryTab tab) {
+    if (tab == _selected) return;
+    setState(() => _tab = tab);
+    _remember();
+  }
+
+  EmbyQuery _query(LibraryTab tab) {
+    final base = EmbyQuery(
+      parentId: _library.id,
+      includeTypes: _types,
+      sortBy: _sortBy,
+      descending: _descending,
+    );
+    return switch (tab) {
+      LibraryTab.resumable => base.copyWith(
+        includeTypes: switch (_kind) {
+          'movies' => const ['Movie'],
+          'tvshows' => const ['Episode'],
+          _ => const ['Movie', 'Episode'],
+        },
+        filters: const {'IsResumable'},
+      ),
+      LibraryTab.favorites => base.copyWith(
+        includeTypes: _kind == 'tvshows' ? const ['Series', 'Episode'] : null,
+        filters: const {'IsFavorite'},
+      ),
+      LibraryTab.collections => base.copyWith(includeTypes: const ['BoxSet']),
+      _ => base,
+    };
+  }
+
+  Future<void> _gacha() => showGacha(
+    context,
+    scope: _scope,
+    query: EmbyQuery(parentId: _library.id, includeTypes: _types),
+  );
+
+  Widget _tabBar() => SizedBox(
+    height: 52,
+    child: FocusTraversalGroup(
+      child: ListView(
+        scrollDirection: Axis.horizontal,
+        padding: EdgeInsets.symmetric(
+          horizontal: pageGutter(context, _scope.television),
+          vertical: 6,
+        ),
+        children: [
+          for (final tab in _tabs)
+            Padding(
+              padding: const EdgeInsets.only(right: 8),
+              child: ChoiceChip(
+                label: Text(tab.label),
+                selected: tab == _selected,
+                onSelected: (_) => _select(tab),
+              ),
+            ),
+        ],
+      ),
+    ),
+  );
+
+  Widget _body() {
+    final tab = _selected;
+    return switch (tab) {
+      LibraryTab.genres => GenreGrid(
+        key: ValueKey('genres-$_revision'),
+        scope: _scope,
+        parentId: _library.id,
+        includeTypes: _types,
+      ),
+      LibraryTab.people => PeopleGrid(
+        key: ValueKey('people-$_revision'),
+        scope: _scope,
+        load: (offset, cancelToken) => _scope.api.people(
+          _scope.account,
+          parentId: _library.id,
+          personTypes: const ['Actor'],
+          startIndex: offset,
+          limit: PeopleGrid.pageSize,
+          cancelToken: cancelToken,
+        ),
+      ),
+      LibraryTab.folders => QueryCatalog(
+        key: const ValueKey('folders'),
+        api: _scope.api,
+        account: _scope.account,
+        television: _scope.television,
+        query: folderQuery(_library.id),
+        revision: _revision,
+        sorts: folderSorts,
+        filterable: false,
+        emptyTitle: '这个媒体库没有文件夹',
+        onOpen: (item) => openItem(context, _scope, item),
+      ),
+      _ => QueryCatalog(
+        key: ValueKey(tab),
+        api: _scope.api,
+        account: _scope.account,
+        television: _scope.television,
+        query: _query(tab),
+        revision: _revision,
+        emptyTitle: switch (tab) {
+          LibraryTab.resumable => '没有看到一半的内容',
+          LibraryTab.favorites => '这个媒体库还没有收藏',
+          LibraryTab.collections => '这个媒体库没有合集',
+          _ => '这里还没有电影或剧集',
+        },
+        onQueryChanged: (query) {
+          _sortBy = query.sortBy;
+          _descending = query.descending;
+          _remember();
+        },
+        onOpen: (item) => openItem(context, _scope, item),
+      ),
+    };
+  }
+
+  @override
+  Widget build(BuildContext context) => Scaffold(
+    appBar: AppBar(
+      title: Text(_library.name),
+      actions: [
+        if (_video)
+          IconButton(
+            tooltip: '随机抽卡',
+            onPressed: _gacha,
+            icon: const Icon(Icons.casino_outlined),
+          ),
+        IconButton(
+          tooltip: '刷新媒体库',
+          onPressed: () => setState(() => _revision++),
+          icon: const Icon(Icons.refresh_rounded),
+        ),
+      ],
+    ),
+    body: SafeArea(
+      top: false,
+      child: FutureBuilder<void>(
+        future: _restored,
+        builder: (context, snapshot) {
+          if (snapshot.connectionState != ConnectionState.done) {
+            return const Center(child: CircularProgressIndicator());
+          }
+          return Column(
+            children: [
+              if (_tabs.length > 1) _tabBar(),
+              Expanded(child: _body()),
+            ],
+          );
+        },
+      ),
+    ),
+  );
+}
+
+/// The genres used in a library, opening each as a grid.
+class GenreGrid extends StatefulWidget {
+  const GenreGrid({
+    super.key,
+    required this.scope,
+    required this.parentId,
+    required this.includeTypes,
+  });
+
+  final BrowseScope scope;
+  final String? parentId;
+  final List<String> includeTypes;
+
+  @override
+  State<GenreGrid> createState() => _GenreGridState();
+}
+
+class _GenreGridState extends State<GenreGrid> {
+  late Future<List<EmbyItem>> _genres;
+  CancelToken? _request;
+
+  @override
+  void initState() {
+    super.initState();
+    _load();
+  }
+
+  void _load() {
+    _request?.cancel();
+    final request = CancelToken();
+    _request = request;
+    _genres = widget.scope.api.genres(
+      widget.scope.account,
+      parentId: widget.parentId,
+      includeTypes: widget.includeTypes,
+      cancelToken: request,
+    );
+  }
+
+  @override
+  void dispose() {
+    _request?.cancel();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) => FutureBuilder<List<EmbyItem>>(
+    future: _genres,
+    builder: (context, snapshot) {
+      final genres = snapshot.data;
+      if (genres == null) {
+        return snapshot.hasError
+            ? RetryMessage(error: snapshot.error, retry: () => setState(_load))
+            : const Center(child: CircularProgressIndicator());
+      }
+      if (genres.isEmpty) {
+        return const PageMessage(
+          icon: Icons.category_outlined,
+          title: '这个媒体库还没有类型信息',
+        );
+      }
+      final gutter = pageGutter(context, widget.scope.television);
+      return GridView.builder(
+        padding: EdgeInsets.fromLTRB(gutter, 8, gutter, 24),
+        gridDelegate: const SliverGridDelegateWithMaxCrossAxisExtent(
+          maxCrossAxisExtent: 220,
+          mainAxisExtent: 64,
+          crossAxisSpacing: 10,
+          mainAxisSpacing: 10,
+        ),
+        itemCount: genres.length,
+        itemBuilder: (context, index) {
+          final genre = genres[index];
+          return FocusCard(
+            key: ValueKey(genre.id),
+            label: genre.name,
+            television: widget.scope.television,
+            autofocus: widget.scope.television && index == 0,
+            onTap: () => openQuery(
+              context,
+              widget.scope,
+              title: genre.name,
+              query: EmbyQuery(
+                parentId: widget.parentId,
+                includeTypes: widget.includeTypes,
+                genreIds: [genre.id],
+              ),
+            ),
+            child: Container(
+              color: MaokaiColors.panel,
+              padding: const EdgeInsets.symmetric(horizontal: 14),
+              child: Row(
+                children: [
+                  const Icon(
+                    Icons.local_offer_outlined,
+                    color: MaokaiColors.accent,
+                    size: 19,
+                  ),
+                  const SizedBox(width: 10),
+                  Expanded(
+                    child: Text(
+                      genre.name,
+                      maxLines: 2,
+                      overflow: TextOverflow.ellipsis,
+                      style: const TextStyle(fontWeight: FontWeight.w600),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          );
+        },
+      );
+    },
+  );
+}
+
+/// A paged grid of people, opening each person's page.
+class PeopleGrid extends StatefulWidget {
+  const PeopleGrid({
+    super.key,
+    required this.scope,
+    required this.load,
+    this.emptyTitle = '没有找到演员',
+  });
+
+  static const pageSize = 60;
+
+  final BrowseScope scope;
+  final Future<List<EmbyItem>> Function(int offset, CancelToken cancelToken)
+  load;
+  final String emptyTitle;
+
+  @override
+  State<PeopleGrid> createState() => _PeopleGridState();
+}
+
+class _PeopleGridState extends State<PeopleGrid> {
+  final _people = <EmbyItem>[];
+  CancelToken? _request;
+  bool _busy = false;
+  bool _hasMore = true;
+  Object? _error;
+
+  @override
+  void initState() {
+    super.initState();
+    unawaited(_next());
+  }
+
+  @override
+  void dispose() {
+    _request?.cancel();
+    super.dispose();
+  }
+
+  Future<void> _next() async {
+    if (_busy || !_hasMore) return;
+    final request = CancelToken();
+    _request = request;
+    setState(() {
+      _busy = true;
+      _error = null;
+    });
+    try {
+      final page = await widget.load(_people.length, request);
+      if (!mounted || request != _request) return;
+      final seen = _people.map((person) => person.id).toSet();
+      setState(() {
+        _people.addAll(page.where((person) => seen.add(person.id)));
+        _hasMore = page.length >= PeopleGrid.pageSize;
+      });
+    } catch (error, stack) {
+      if (mounted && request == _request) {
+        setState(() => _error = recordFailure(error, stack, operation: '载入演员'));
+      }
+    } finally {
+      if (mounted && request == _request) setState(() => _busy = false);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    if (_people.isEmpty) {
+      if (_error != null) return RetryMessage(error: _error, retry: _next);
+      if (_busy) return const Center(child: CircularProgressIndicator());
+      return PageMessage(
+        icon: Icons.person_search_outlined,
+        title: widget.emptyTitle,
+      );
+    }
+    final scope = widget.scope;
+    final gutter = pageGutter(context, scope.television);
+    return CustomScrollView(
+      slivers: [
+        SliverPadding(
+          padding: EdgeInsets.fromLTRB(gutter, 8, gutter, 12),
+          sliver: SliverGrid(
+            gridDelegate: SliverGridDelegateWithMaxCrossAxisExtent(
+              maxCrossAxisExtent: scope.television ? 150 : 128,
+              mainAxisExtent: (scope.television ? 150 : 128) + 44,
+              crossAxisSpacing: 8,
+              mainAxisSpacing: 10,
+            ),
+            delegate: SliverChildBuilderDelegate((context, index) {
+              final person = _people[index];
+              return PersonCard(
+                key: ValueKey(person.id),
+                api: scope.api,
+                account: scope.account,
+                person: person,
+                role: switch (person.childCount) {
+                  final int count when count > 0 => '$count 部作品',
+                  _ => null,
+                },
+                television: scope.television,
+                autofocus: scope.television && index == 0,
+                onTap: () => openItem(context, scope, person),
+              );
+            }, childCount: _people.length),
+          ),
+        ),
+        if (_hasMore || _error != null)
+          SliverToBoxAdapter(
+            child: Padding(
+              padding: const EdgeInsets.only(bottom: 24),
+              child: Center(
+                child: _busy
+                    ? const CircularProgressIndicator()
+                    : _error != null
+                    ? RetryMessage(
+                        error: _error,
+                        retry: _next,
+                        autofocus: false,
+                      )
+                    : OutlinedButton(
+                        onPressed: _next,
+                        child: const Text('加载更多'),
+                      ),
+              ),
+            ),
+          ),
+      ],
+    );
+  }
+}
+
+/// 随机抽卡: draws random titles from [query] and flips them over one by
+/// one. Picking a card opens it.
+Future<void> showGacha(
+  BuildContext context, {
+  required BrowseScope scope,
+  required EmbyQuery query,
+}) async {
+  final picked = await showDialog<EmbyItem>(
+    context: context,
+    builder: (context) => _GachaDialog(scope: scope, query: query),
+  );
+  if (picked != null && context.mounted) {
+    await openItem(context, scope, picked);
+  }
+}
+
+class _GachaDialog extends StatefulWidget {
+  const _GachaDialog({required this.scope, required this.query});
+
+  final BrowseScope scope;
+  final EmbyQuery query;
+
+  @override
+  State<_GachaDialog> createState() => _GachaDialogState();
+}
+
+class _GachaDialogState extends State<_GachaDialog> {
+  static const _counts = [1, 3, 5];
+
+  int _count = 3;
+  bool _unplayedOnly = true;
+  List<EmbyItem> _cards = const [];
+  int _revealed = 0;
+  int _draw = 0;
+  bool _busy = false;
+  Object? _error;
+  CancelToken? _request;
+  Timer? _flip;
+
+  @override
+  void initState() {
+    super.initState();
+    unawaited(_drawCards());
+  }
+
+  @override
+  void dispose() {
+    _request?.cancel();
+    _flip?.cancel();
+    super.dispose();
+  }
+
+  Future<void> _drawCards() async {
+    _request?.cancel();
+    _flip?.cancel();
+    final request = CancelToken();
+    _request = request;
+    setState(() {
+      _busy = true;
+      _error = null;
+      _revealed = 0;
+    });
+    try {
+      final page = await widget.scope.api.browse(
+        widget.scope.account,
+        widget.query.copyWith(
+          sortBy: const ['Random'],
+          filters: {...widget.query.filters, if (_unplayedOnly) 'IsUnplayed'},
+        ),
+        limit: 20,
+        cancelToken: request,
+      );
+      if (!mounted || request != _request) return;
+      setState(() {
+        _cards = page.items.take(_count).toList();
+        _draw++;
+      });
+      _flip = Timer.periodic(const Duration(milliseconds: 260), (timer) {
+        if (!mounted || _revealed >= _cards.length) {
+          timer.cancel();
+          return;
+        }
+        setState(() => _revealed++);
+      });
+    } catch (error, stack) {
+      if (mounted && request == _request) {
+        setState(() => _error = recordFailure(error, stack, operation: '随机抽卡'));
+      }
+    } finally {
+      if (mounted && request == _request) setState(() => _busy = false);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final scope = widget.scope;
+    final cardWidth = scope.television ? 150.0 : 118.0;
+    return AlertDialog(
+      title: const Text('随机抽卡'),
+      content: SizedBox(
+        width: 560,
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Wrap(
+              spacing: 8,
+              runSpacing: 8,
+              crossAxisAlignment: WrapCrossAlignment.center,
+              children: [
+                for (final count in _counts)
+                  ChoiceChip(
+                    label: Text('$count 张'),
+                    selected: _count == count,
+                    onSelected: (_) => setState(() => _count = count),
+                  ),
+                FilterChip(
+                  label: const Text('只抽未看'),
+                  selected: _unplayedOnly,
+                  onSelected: (value) => setState(() => _unplayedOnly = value),
+                ),
+              ],
+            ),
+            const SizedBox(height: 18),
+            SizedBox(
+              height: cardWidth * 1.5 + 58,
+              child: _error != null
+                  ? RetryMessage(error: _error, retry: _drawCards)
+                  : _cards.isEmpty
+                  ? Center(
+                      child: _busy
+                          ? const CircularProgressIndicator()
+                          : const Text(
+                              '没有可以抽的影片。',
+                              style: TextStyle(color: MaokaiColors.muted),
+                            ),
+                    )
+                  : Center(
+                      child: SingleChildScrollView(
+                        scrollDirection: Axis.horizontal,
+                        child: Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            for (final (index, item) in _cards.indexed)
+                              Padding(
+                                padding: const EdgeInsets.symmetric(
+                                  horizontal: 5,
+                                ),
+                                child: SizedBox(
+                                  width: cardWidth,
+                                  child: _FlipCard(
+                                    key: ValueKey('$_draw-${item.id}'),
+                                    revealed: index < _revealed,
+                                    back: _CardBack(width: cardWidth),
+                                    front: MediaCard(
+                                      api: scope.api,
+                                      account: scope.account,
+                                      item: item,
+                                      television: scope.television,
+                                      autofocus: scope.television && index == 0,
+                                      onTap: () => Navigator.pop(context, item),
+                                    ),
+                                  ),
+                                ),
+                              ),
+                          ],
+                        ),
+                      ),
+                    ),
+            ),
+          ],
+        ),
+      ),
+      actions: [
+        TextButton(
+          onPressed: () => Navigator.pop(context),
+          child: const Text('关闭'),
+        ),
+        FilledButton.icon(
+          onPressed: _busy ? null : _drawCards,
+          icon: const Icon(Icons.casino_outlined),
+          label: const Text('再抽一次'),
+        ),
+      ],
+    );
+  }
+}
+
+class _FlipCard extends StatelessWidget {
+  const _FlipCard({
+    super.key,
+    required this.revealed,
+    required this.front,
+    required this.back,
+  });
+
+  final bool revealed;
+  final Widget front;
+  final Widget back;
+
+  @override
+  Widget build(BuildContext context) => TweenAnimationBuilder<double>(
+    tween: Tween(end: revealed ? 1 : 0),
+    duration: const Duration(milliseconds: 420),
+    curve: Curves.easeInOutCubic,
+    builder: (context, value, _) {
+      final showFront = value >= 0.5;
+      final angle = (showFront ? 1 - value : value) * math.pi;
+      return Transform(
+        alignment: Alignment.center,
+        transform: Matrix4.identity()
+          ..setEntry(3, 2, 0.0012)
+          ..rotateY(angle),
+        child: showFront ? front : ExcludeFocus(child: back),
+      );
+    },
+  );
+}
+
+class _CardBack extends StatelessWidget {
+  const _CardBack({required this.width});
+
+  final double width;
+
+  @override
+  Widget build(BuildContext context) => Container(
+    height: width * 1.5,
+    decoration: BoxDecoration(
+      color: MaokaiColors.raised,
+      borderRadius: BorderRadius.circular(13),
+      border: Border.all(color: MaokaiColors.accent.withValues(alpha: 0.5)),
+    ),
+    alignment: Alignment.center,
+    child: const Icon(
+      Icons.question_mark_rounded,
+      color: MaokaiColors.accent,
+      size: 34,
+    ),
+  );
 }

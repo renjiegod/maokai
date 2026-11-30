@@ -4,27 +4,29 @@ import 'package:dio/dio.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../emby/emby.dart';
+import 'browse_controls.dart';
 import 'library_views.dart';
+import 'media_widgets.dart';
+import 'navigation.dart';
 import 'theme.dart';
 import 'widgets.dart';
 
+/// Library types whose newest titles get a row on the home page.
+const _videoLibraries = {'movies', 'tvshows', 'mixed', 'homevideos', null};
+
+/// The home page. Every row loads on its own, so one failing request shows
+/// an inline retry instead of blanking the page.
 class HomeView extends StatefulWidget {
   const HomeView({
     super.key,
-    required this.api,
-    required this.account,
-    required this.television,
+    required this.scope,
     required this.revision,
-    required this.onMedia,
     required this.onPlay,
     required this.onLibrary,
   });
 
-  final EmbyApi api;
-  final EmbyAccount account;
-  final bool television;
+  final BrowseScope scope;
   final int revision;
-  final MediaSelection onMedia;
   final MediaSelection onPlay;
   final MediaSelection onLibrary;
 
@@ -33,8 +35,18 @@ class HomeView extends StatefulWidget {
 }
 
 class _HomeViewState extends State<HomeView> {
-  late Future<List<List<EmbyItem>>> _rows;
   CancelToken? _request;
+  late Future<List<EmbyItem>> _resume;
+  late Future<List<EmbyItem>> _nextUp;
+  late Future<List<EmbyItem>> _latest;
+  late Future<List<EmbyItem>> _views;
+  late Future<List<EmbyItem>> _mix;
+  final _libraryLatest = <String, Future<List<EmbyItem>>>{};
+  late Future<bool> _unreachable;
+
+  BrowseScope get _scope => widget.scope;
+  EmbyApi get _api => _scope.api;
+  EmbyAccount get _account => _scope.account;
 
   @override
   void initState() {
@@ -48,49 +60,197 @@ class _HomeViewState extends State<HomeView> {
     if (widget.revision != oldWidget.revision) _load();
   }
 
-  Future<void> _load() async {
-    _request?.cancel();
-    final request = CancelToken();
-    _request = request;
-    _rows = Future.wait([
-      widget.api.resume(widget.account, cancelToken: request),
-      widget.api.latest(widget.account, cancelToken: request),
-      widget.api.views(widget.account, cancelToken: request),
-    ]);
-    await _rows.then<void>((_) {}, onError: (Object _) {});
-  }
-
-  void _refresh() => setState(() => unawaited(_load()));
-
   @override
   void dispose() {
     _request?.cancel();
     super.dispose();
   }
 
+  CancelToken get _token => _request ??= CancelToken();
+
+  static Future<T> _quiet<T>(Future<T> future) => future..ignore();
+
+  void _load() {
+    _request?.cancel();
+    _request = CancelToken();
+    _resume = _loadResume();
+    _nextUp = _loadNextUp();
+    _latest = _loadLatest();
+    _views = _quiet(_api.views(_account, cancelToken: _token));
+    _mix = _loadMix();
+    _libraryLatest.clear();
+    // The whole page shows one error only when nothing could load, which
+    // usually means the server or route is unreachable.
+    _unreachable = Future.wait([
+      for (final rows in [_resume, _latest, _views])
+        rows.then((_) => false, onError: (Object _) => true),
+    ]).then((failed) => failed.every((value) => value));
+  }
+
+  Future<List<EmbyItem>> _loadResume() => _quiet(
+    _api
+        .resume(_account, cancelToken: _token)
+        .then((items) => items.where((item) => item.isPlayable).toList()),
+  );
+
+  Future<List<EmbyItem>> _loadNextUp() =>
+      _quiet(_api.nextUp(_account, limit: 16, cancelToken: _token));
+
+  Future<List<EmbyItem>> _loadLatest() => _quiet(
+    _api
+        .latest(_account, limit: 24, cancelToken: _token)
+        .then(
+          (items) => items
+              .where((item) => item.type == 'Movie' || item.type == 'Series')
+              .toList(),
+        ),
+  );
+
+  Future<List<EmbyItem>> _loadMix() => _quiet(
+    _api
+        .browse(
+          _account,
+          const EmbyQuery(sortBy: ['Random'], filters: {'IsUnplayed'}),
+          limit: 12,
+          cancelToken: _token,
+        )
+        .then((page) => page.items),
+  );
+
+  Future<List<EmbyItem>> _latestIn(EmbyItem library) =>
+      _libraryLatest.putIfAbsent(
+        library.id,
+        () => _quiet(
+          _api
+              .latest(
+                _account,
+                parentId: library.id,
+                limit: 16,
+                cancelToken: _token,
+              )
+              .then(
+                (items) =>
+                    items.where((item) => item.type != 'Season').toList(),
+              ),
+        ),
+      );
+
+  void _refresh() => setState(_load);
+
+  Future<void> _resumeMenu(EmbyItem item) async {
+    final action = await showDialog<String>(
+      context: context,
+      builder: (context) => SimpleDialog(
+        title: Text(item.seriesName ?? item.name),
+        children: [
+          SimpleDialogOption(
+            onPressed: () => Navigator.pop(context, 'play'),
+            child: const _MenuRow(Icons.play_arrow_rounded, '继续播放'),
+          ),
+          SimpleDialogOption(
+            onPressed: () => Navigator.pop(context, 'open'),
+            child: const _MenuRow(Icons.info_outline_rounded, '查看详情'),
+          ),
+          SimpleDialogOption(
+            onPressed: () => Navigator.pop(context, 'played'),
+            child: const _MenuRow(Icons.check_circle_outline_rounded, '标为已看'),
+          ),
+          SimpleDialogOption(
+            onPressed: () => Navigator.pop(context, 'hide'),
+            child: const _MenuRow(Icons.visibility_off_outlined, '从继续观看中移除'),
+          ),
+        ],
+      ),
+    );
+    if (!mounted || action == null) return;
+    switch (action) {
+      case 'play':
+        await widget.onPlay(item);
+      case 'open':
+        await openItem(context, _scope, item);
+      case 'played' || 'hide':
+        try {
+          if (action == 'played') {
+            await _api.setPlayed(_account, item.id, true);
+          } else {
+            await _api.hideFromResume(_account, item.id);
+          }
+          if (!mounted) return;
+          setState(() {
+            _resume = _loadResume();
+            if (action == 'played') _nextUp = _loadNextUp();
+          });
+          showMessage(context, action == 'played' ? '已标为已看' : '已从继续观看中移除');
+        } catch (error, stack) {
+          final failure = recordFailure(
+            error,
+            stack,
+            operation: action == 'played' ? '标为已看' : '从继续观看中移除',
+          );
+          if (mounted) showFailure(context, failure);
+        }
+    }
+  }
+
+  /// S1E3 · 剩余 23 分钟, so a resume card says how much is left.
+  static String? _remaining(EmbyItem item) {
+    final runtime = item.runtimeTicks ?? 0;
+    final left = runtime - item.userData.positionTicks;
+    final number = item.type == 'Episode' ? episodeLabel(item) : '';
+    if (runtime <= 0 || left <= 0) return number.isEmpty ? null : number;
+    final minutes = (left / 600000000).ceil();
+    final time = minutes < 60
+        ? '剩余 $minutes 分钟'
+        : minutes % 60 == 0
+        ? '剩余 ${minutes ~/ 60} 小时'
+        : '剩余 ${minutes ~/ 60} 小时 ${minutes % 60} 分';
+    return number.isEmpty ? time : '$number · $time';
+  }
+
+  Widget _row<T>({
+    required Future<T> future,
+    required String title,
+    required VoidCallback retry,
+    required Widget? Function(T data) builder,
+  }) => FutureBuilder<T>(
+    future: future,
+    builder: (context, snapshot) {
+      if (snapshot.hasError) {
+        return Padding(
+          padding: const EdgeInsets.only(bottom: 26),
+          child: _InlineFailure(
+            title: title,
+            error: snapshot.error,
+            retry: retry,
+          ),
+        );
+      }
+      final data = snapshot.data;
+      final child = data == null ? null : builder(data);
+      if (child == null) return const SizedBox.shrink();
+      return Padding(padding: const EdgeInsets.only(bottom: 26), child: child);
+    },
+  );
+
   @override
   Widget build(BuildContext context) {
-    final gutter = pageGutter(context, widget.television);
-    return FutureBuilder<List<List<EmbyItem>>>(
-      future: _rows,
-      builder: (context, snapshot) {
-        final rows = snapshot.data;
-        if (rows == null) {
-          if (snapshot.hasError) {
-            return RetryMessage(error: snapshot.error, retry: _refresh);
-          }
-          return const Center(
-            child: CircularProgressIndicator(semanticsLabel: '载入首页'),
+    final gutter = pageGutter(context, _scope.television);
+    return FutureBuilder<bool>(
+      future: _unreachable,
+      builder: (context, unreachable) {
+        if (unreachable.data == true) {
+          return FutureBuilder<List<EmbyItem>>(
+            future: _views,
+            builder: (context, views) => views.hasError
+                ? RetryMessage(error: views.error, retry: _refresh)
+                : const Center(child: CircularProgressIndicator()),
           );
         }
-        final resume = rows[0].where(_playable).toList();
-        final latest = rows[1].where(_movieOrSeries).toList();
-        final libraries = rows[2];
-        final hero = resume.firstOrNull ?? latest.firstOrNull;
         return RefreshIndicator(
           onRefresh: () {
-            setState(() => unawaited(_load()));
-            return _rows.then<void>((_) {}, onError: (Object _) {});
+            setState(_load);
+            return Future.wait([_resume, _latest, _views])
+                .then<void>((_) {}, onError: (Object _) {});
           },
           child: ListView(
             key: const PageStorageKey('home-scroll'),
@@ -99,7 +259,7 @@ class _HomeViewState extends State<HomeView> {
             children: [
               PageHeading(
                 title: '首页',
-                subtitle: widget.account.serverName,
+                subtitle: _account.serverName,
                 action: IconButton(
                   onPressed: _refresh,
                   icon: const Icon(Icons.refresh_rounded),
@@ -107,65 +267,435 @@ class _HomeViewState extends State<HomeView> {
                 ),
               ),
               const SizedBox(height: 22),
-              if (hero != null) ...[
-                _MediaHero(
-                  api: widget.api,
-                  account: widget.account,
-                  item: hero,
-                  television: widget.television,
-                  resume: resume.isNotEmpty,
-                  onOpen: () => widget.onMedia(hero),
-                  onPlay: () => widget.onPlay(hero),
-                ),
-                const SizedBox(height: 26),
-              ],
-              if (resume.isNotEmpty) ...[
-                _PosterShelf(
-                  key: const ValueKey('resume'),
-                  title: '继续观看',
-                  items: resume,
-                  api: widget.api,
-                  account: widget.account,
-                  television: widget.television,
-                  onOpen: widget.onMedia,
-                ),
-                const SizedBox(height: 26),
-              ],
-              if (latest.isNotEmpty) ...[
-                _PosterShelf(
-                  key: const ValueKey('latest'),
-                  title: '最近添加',
-                  items: latest,
-                  api: widget.api,
-                  account: widget.account,
-                  television: widget.television,
-                  onOpen: widget.onMedia,
-                ),
-                const SizedBox(height: 26),
-              ],
-              if (libraries.isNotEmpty)
-                LibraryStrip(
-                  libraries: libraries,
-                  television: widget.television,
-                  onOpen: widget.onLibrary,
-                ),
-              if (hero == null && libraries.isEmpty)
-                const PageMessage(
-                  icon: Icons.video_library_outlined,
-                  title: '媒体库还没有影片',
-                  description: '可以在 Emby 服务端添加电影或剧集，再回来刷新。',
-                ),
+              FutureBuilder<List<List<EmbyItem>>>(
+                future: Future.wait([
+                  _resume.catchError((Object _) => <EmbyItem>[]),
+                  _latest.catchError((Object _) => <EmbyItem>[]),
+                ]),
+                builder: (context, snapshot) {
+                  final rows = snapshot.data;
+                  if (rows == null) {
+                    return const SizedBox(
+                      height: 280,
+                      child: Center(
+                        child: CircularProgressIndicator(
+                          semanticsLabel: '载入首页',
+                        ),
+                      ),
+                    );
+                  }
+                  final seen = <String>{};
+                  final featured = [
+                    ...rows[0].take(3),
+                    ...rows[1],
+                  ].where((item) => seen.add(item.id)).take(4).toList();
+                  if (featured.isEmpty) return const SizedBox.shrink();
+                  final resumeIds = rows[0].map((item) => item.id).toSet();
+                  return Padding(
+                    padding: const EdgeInsets.only(bottom: 26),
+                    child: _HeroCarousel(
+                      scope: _scope,
+                      items: featured,
+                      resumeIds: resumeIds,
+                      onOpen: (item) => openItem(context, _scope, item),
+                      onPlay: widget.onPlay,
+                    ),
+                  );
+                },
+              ),
+              _row<List<EmbyItem>>(
+                future: _resume,
+                title: '继续观看',
+                retry: () => setState(() {
+                  _resume = _loadResume();
+                }),
+                builder: (items) => items.isEmpty
+                    ? null
+                    : PosterShelf(
+                        key: const ValueKey('resume'),
+                        title: '继续观看',
+                        items: items,
+                        api: _api,
+                        account: _account,
+                        television: _scope.television,
+                        landscape: true,
+                        captionOf: _remaining,
+                        onOpen: (item) => widget.onPlay(item),
+                        onMenu: _resumeMenu,
+                      ),
+              ),
+              _row<List<EmbyItem>>(
+                future: _nextUp,
+                title: '接着看',
+                retry: () => setState(() {
+                  _nextUp = _loadNextUp();
+                }),
+                builder: (items) => items.isEmpty
+                    ? null
+                    : PosterShelf(
+                        key: const ValueKey('next-up'),
+                        title: '接着看',
+                        subtitle: '剧集的下一集',
+                        items: items,
+                        api: _api,
+                        account: _account,
+                        television: _scope.television,
+                        landscape: true,
+                        onOpen: (item) => widget.onPlay(item),
+                        onMenu: (item) => openItem(context, _scope, item),
+                      ),
+              ),
+              _row<List<EmbyItem>>(
+                future: _views,
+                title: '最近添加',
+                retry: () => setState(() {
+                  _views = _quiet(_api.views(_account, cancelToken: _token));
+                }),
+                builder: (views) => _latestRows(views),
+              ),
+              _row<List<EmbyItem>>(
+                future: _mix,
+                title: '随便看看',
+                retry: () => setState(() {
+                  _mix = _loadMix();
+                }),
+                builder: (items) => items.isEmpty
+                    ? null
+                    : PosterShelf(
+                        key: const ValueKey('mix'),
+                        title: '随便看看',
+                        subtitle: '还没看过的片子',
+                        items: items,
+                        api: _api,
+                        account: _account,
+                        television: _scope.television,
+                        trailing: TextButton.icon(
+                          onPressed: () => setState(() {
+                            _mix = _loadMix();
+                          }),
+                          icon: const Icon(Icons.shuffle_rounded, size: 18),
+                          label: const Text('换一批'),
+                        ),
+                        onOpen: (item) => openItem(context, _scope, item),
+                      ),
+              ),
+              FutureBuilder<List<EmbyItem>>(
+                future: _views,
+                builder: (context, snapshot) {
+                  final views = snapshot.data ?? const <EmbyItem>[];
+                  if (views.isEmpty) return const SizedBox.shrink();
+                  return LibraryStrip(
+                    libraries: views,
+                    television: _scope.television,
+                    onOpen: widget.onLibrary,
+                  );
+                },
+              ),
+              FutureBuilder<List<List<EmbyItem>>>(
+                future: Future.wait([
+                  _resume.catchError((Object _) => <EmbyItem>[]),
+                  _latest.catchError((Object _) => <EmbyItem>[]),
+                  _views.catchError((Object _) => <EmbyItem>[]),
+                ]),
+                builder: (context, snapshot) {
+                  final rows = snapshot.data;
+                  if (rows == null || rows.any((row) => row.isNotEmpty)) {
+                    return const SizedBox.shrink();
+                  }
+                  return const PageMessage(
+                    icon: Icons.video_library_outlined,
+                    title: '媒体库还没有影片',
+                    description: '可以在 Emby 服务端添加电影或剧集，再回来刷新。',
+                  );
+                },
+              ),
             ],
           ),
         );
       },
     );
   }
+
+  /// One 最近添加 row per video library, or a single row for the whole
+  /// server when it has at most one.
+  Widget? _latestRows(List<EmbyItem> views) {
+    final libraries = views
+        .where((view) => _videoLibraries.contains(view.collectionType))
+        .toList();
+    if (libraries.length < 2) {
+      final library = libraries.firstOrNull;
+      return _row<List<EmbyItem>>(
+        future: _latest,
+        title: '最近添加',
+        retry: () => setState(() {
+          _latest = _loadLatest();
+        }),
+        builder: (items) => items.isEmpty
+            ? null
+            : PosterShelf(
+                key: const ValueKey('latest'),
+                title: '最近添加',
+                items: items,
+                api: _api,
+                account: _account,
+                television: _scope.television,
+                onMore: library == null ? null : () => _openLatest(library),
+                onOpen: (item) => openItem(context, _scope, item),
+              ),
+      );
+    }
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        for (final library in libraries)
+          _row<List<EmbyItem>>(
+            future: _latestIn(library),
+            title: '${library.name} · 最近添加',
+            retry: () => setState(() {
+              _libraryLatest.remove(library.id);
+            }),
+            builder: (items) => items.isEmpty
+                ? null
+                : PosterShelf(
+                    key: ValueKey('latest-${library.id}'),
+                    title: library.name,
+                    subtitle: '最近添加',
+                    items: items,
+                    api: _api,
+                    account: _account,
+                    television: _scope.television,
+                    onMore: () => _openLatest(library),
+                    onOpen: (item) => openItem(context, _scope, item),
+                  ),
+          ),
+      ],
+    );
+  }
+
+  Future<void> _openLatest(EmbyItem library) => Navigator.of(context).push(
+    MaterialPageRoute(
+      builder: (_) =>
+          LibraryPage(scope: _scope, library: library, initialSort: addedSort),
+    ),
+  );
 }
 
-bool _playable(EmbyItem item) => item.type == 'Movie' || item.type == 'Episode';
-bool _movieOrSeries(EmbyItem item) =>
-    item.type == 'Movie' || item.type == 'Series';
+class _MenuRow extends StatelessWidget {
+  const _MenuRow(this.icon, this.label);
+
+  final IconData icon;
+  final String label;
+
+  @override
+  Widget build(BuildContext context) => Row(
+    children: [
+      Icon(icon, size: 20, color: MaokaiColors.accent),
+      const SizedBox(width: 12),
+      Flexible(child: Text(label)),
+    ],
+  );
+}
+
+/// A one-line failure for a single home row, with 重试.
+class _InlineFailure extends StatelessWidget {
+  const _InlineFailure({
+    required this.title,
+    required this.error,
+    required this.retry,
+  });
+
+  final String title;
+  final Object? error;
+  final VoidCallback retry;
+
+  @override
+  Widget build(BuildContext context) {
+    final failure = failureDiagnostic(error);
+    final message =
+        failure?.message ??
+        switch (error) {
+          EmbyException(:final message) => message,
+          _ => '操作未完成，请稍后重试。',
+        };
+    return Container(
+      padding: const EdgeInsets.fromLTRB(14, 10, 8, 10),
+      decoration: BoxDecoration(
+        color: MaokaiColors.panel,
+        borderRadius: BorderRadius.circular(13),
+        border: Border.all(color: MaokaiColors.border),
+      ),
+      child: Row(
+        children: [
+          const Icon(Icons.cloud_off_outlined, color: MaokaiColors.muted),
+          const SizedBox(width: 12),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  '$title 载入失败',
+                  style: const TextStyle(fontWeight: FontWeight.w600),
+                ),
+                Text(
+                  message,
+                  maxLines: 2,
+                  overflow: TextOverflow.ellipsis,
+                  style: const TextStyle(
+                    color: MaokaiColors.muted,
+                    fontSize: 12,
+                  ),
+                ),
+              ],
+            ),
+          ),
+          if (failure != null) FailureDetailsButton(failure: failure),
+          TextButton.icon(
+            onPressed: retry,
+            icon: const Icon(Icons.refresh_rounded, size: 18),
+            label: const Text('重试'),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+/// Up to four featured titles that advance on their own unless the user is
+/// looking at or interacting with them.
+class _HeroCarousel extends StatefulWidget {
+  const _HeroCarousel({
+    required this.scope,
+    required this.items,
+    required this.resumeIds,
+    required this.onOpen,
+    required this.onPlay,
+  });
+
+  final BrowseScope scope;
+  final List<EmbyItem> items;
+  final Set<String> resumeIds;
+  final MediaSelection onOpen;
+  final MediaSelection onPlay;
+
+  @override
+  State<_HeroCarousel> createState() => _HeroCarouselState();
+}
+
+class _HeroCarouselState extends State<_HeroCarousel> {
+  static const _interval = Duration(seconds: 7);
+
+  final _pages = PageController();
+  Timer? _timer;
+  int _index = 0;
+  bool _focused = false;
+  bool _hovered = false;
+
+  @override
+  void initState() {
+    super.initState();
+    _schedule();
+  }
+
+  @override
+  void didUpdateWidget(covariant _HeroCarousel oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (_index >= widget.items.length) _index = 0;
+  }
+
+  @override
+  void dispose() {
+    _timer?.cancel();
+    _pages.dispose();
+    super.dispose();
+  }
+
+  void _schedule() {
+    _timer?.cancel();
+    if (widget.items.length < 2) return;
+    _timer = Timer.periodic(_interval, (_) {
+      if (!mounted || _focused || _hovered || !_pages.hasClients) return;
+      if (TickerMode.valuesOf(context).enabled == false) return;
+      _go((_index + 1) % widget.items.length);
+    });
+  }
+
+  void _go(int index) {
+    if (!_pages.hasClients) return;
+    unawaited(
+      _pages.animateToPage(
+        index,
+        duration: const Duration(milliseconds: 520),
+        curve: Curves.easeInOutCubic,
+      ),
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final items = widget.items;
+    final television = widget.scope.television;
+    return Focus(
+      canRequestFocus: false,
+      skipTraversal: true,
+      onFocusChange: (focused) => _focused = focused,
+      child: MouseRegion(
+        onEnter: (_) => _hovered = true,
+        onExit: (_) => _hovered = false,
+        child: Column(
+          children: [
+            LayoutBuilder(
+              builder: (context, bounds) => SizedBox(
+                height: bounds.maxWidth >= 650 ? 300 : 320,
+                child: PageView.builder(
+                  controller: _pages,
+                  itemCount: items.length,
+                  onPageChanged: (index) => setState(() => _index = index),
+                  itemBuilder: (context, index) {
+                    final item = items[index];
+                    return _MediaHero(
+                      api: widget.scope.api,
+                      account: widget.scope.account,
+                      item: item,
+                      television: television,
+                      autofocus: television && index == 0,
+                      resume: widget.resumeIds.contains(item.id),
+                      onOpen: () => widget.onOpen(item),
+                      onPlay: () => widget.onPlay(item),
+                    );
+                  },
+                ),
+              ),
+            ),
+            if (items.length > 1) ...[
+              const SizedBox(height: 10),
+              Row(
+                mainAxisAlignment: MainAxisAlignment.center,
+                children: [
+                  for (var index = 0; index < items.length; index++)
+                    GestureDetector(
+                      onTap: () => _go(index),
+                      child: AnimatedContainer(
+                        duration: const Duration(milliseconds: 200),
+                        margin: const EdgeInsets.symmetric(horizontal: 3),
+                        width: index == _index ? 18 : 7,
+                        height: 7,
+                        decoration: BoxDecoration(
+                          color: index == _index
+                              ? MaokaiColors.accent
+                              : MaokaiColors.border,
+                          borderRadius: BorderRadius.circular(4),
+                        ),
+                      ),
+                    ),
+                ],
+              ),
+            ],
+          ],
+        ),
+      ),
+    );
+  }
+}
 
 class _MediaHero extends StatelessWidget {
   const _MediaHero({
@@ -173,6 +703,7 @@ class _MediaHero extends StatelessWidget {
     required this.account,
     required this.item,
     required this.television,
+    required this.autofocus,
     required this.resume,
     required this.onOpen,
     required this.onPlay,
@@ -182,6 +713,7 @@ class _MediaHero extends StatelessWidget {
   final EmbyAccount account;
   final EmbyItem item;
   final bool television;
+  final bool autofocus;
   final bool resume;
   final VoidCallback onOpen;
   final VoidCallback onPlay;
@@ -190,9 +722,12 @@ class _MediaHero extends StatelessWidget {
   Widget build(BuildContext context) => LayoutBuilder(
     builder: (context, bounds) {
       final wide = bounds.maxWidth >= 650;
-      final caption = mediaCaption(item);
-      final hasArt = item.backdropImageTag != null;
-      final showPlayback = _playable(item);
+      final caption = item.type == 'Episode'
+          ? [item.seriesName, episodeLabel(item)].nonNulls.join(' · ')
+          : mediaCaption(item);
+      final hasArt = EmbyApi.hasImage(item, 'Backdrop');
+      final logo = EmbyApi.hasImage(item, 'Logo');
+      final showPlayback = item.isPlayable;
       return DecoratedBox(
         decoration: BoxDecoration(
           color: MaokaiColors.panel,
@@ -202,6 +737,7 @@ class _MediaHero extends StatelessWidget {
         child: ClipRRect(
           borderRadius: BorderRadius.circular(18),
           child: Stack(
+            fit: StackFit.expand,
             children: [
               Positioned.fill(
                 left: wide ? bounds.maxWidth * 0.22 : 0,
@@ -233,74 +769,85 @@ class _MediaHero extends StatelessWidget {
                   ),
                 ),
               ),
-              Container(
-                constraints: BoxConstraints(minHeight: wide ? 280 : 270),
-                width: wide ? bounds.maxWidth * 0.62 : bounds.maxWidth,
+              Align(
                 alignment: Alignment.bottomLeft,
-                padding: EdgeInsets.fromLTRB(
-                  wide ? 29 : 18,
-                  wide ? 25 : 88,
-                  21,
-                  25,
-                ),
-                child: Column(
-                  mainAxisSize: MainAxisSize.min,
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    if (caption.isNotEmpty) ...[
-                      Text(
-                        caption,
-                        style: const TextStyle(
-                          color: MaokaiColors.accent,
-                          fontWeight: FontWeight.w500,
-                        ),
-                      ),
-                      const SizedBox(height: 8),
-                    ],
-                    Text(
-                      item.name,
-                      maxLines: 2,
-                      overflow: TextOverflow.ellipsis,
-                      style: Theme.of(context).textTheme.displaySmall
-                          ?.copyWith(fontSize: wide ? 41 : 32, height: 1.13),
-                    ),
-                    if (item.overview?.isNotEmpty == true) ...[
-                      const SizedBox(height: 9),
-                      Text(
-                        item.overview!,
-                        maxLines: wide ? 2 : 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: const TextStyle(
-                          color: MaokaiColors.muted,
-                          height: 1.45,
-                        ),
-                      ),
-                    ],
-                    const SizedBox(height: 17),
-                    Wrap(
-                      spacing: 9,
-                      runSpacing: 8,
-                      children: [
-                        FilledButton.icon(
-                          onPressed: showPlayback ? onPlay : onOpen,
-                          icon: Icon(
-                            showPlayback
-                                ? Icons.play_arrow_rounded
-                                : Icons.list_alt_rounded,
-                          ),
-                          autofocus: television,
-                          label: Text(
-                            showPlayback ? (resume ? '继续播放' : '播放') : '剧集详情',
+                child: Container(
+                  width: wide ? bounds.maxWidth * 0.62 : bounds.maxWidth,
+                  padding: EdgeInsets.fromLTRB(wide ? 29 : 18, 20, 21, 25),
+                  child: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      if (caption.isNotEmpty) ...[
+                        Text(
+                          caption,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: const TextStyle(
+                            color: MaokaiColors.accent,
+                            fontWeight: FontWeight.w500,
                           ),
                         ),
-                        if (showPlayback)
-                          OutlinedButton(
-                            onPressed: onOpen,
-                            child: const Text('影片详情'),
-                          ),
+                        const SizedBox(height: 8),
                       ],
-                    ),
-                  ],
+                      if (logo)
+                        SizedBox(
+                          height: wide ? 76 : 62,
+                          width: wide ? 320 : 240,
+                          child: Semantics(
+                            label: item.seriesName ?? item.name,
+                            child: EmbyArtwork(
+                              api: api,
+                              account: account,
+                              item: item,
+                              type: 'Logo',
+                              width: 640,
+                              fit: BoxFit.contain,
+                              alignment: Alignment.bottomLeft,
+                              placeholder: _HeroTitle(item: item, wide: wide),
+                            ),
+                          ),
+                        )
+                      else
+                        _HeroTitle(item: item, wide: wide),
+                      if (item.overview?.isNotEmpty == true) ...[
+                        const SizedBox(height: 9),
+                        Text(
+                          item.overview!,
+                          maxLines: wide ? 2 : 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: const TextStyle(
+                            color: MaokaiColors.muted,
+                            height: 1.45,
+                          ),
+                        ),
+                      ],
+                      const SizedBox(height: 17),
+                      Wrap(
+                        spacing: 9,
+                        runSpacing: 8,
+                        children: [
+                          FilledButton.icon(
+                            onPressed: showPlayback ? onPlay : onOpen,
+                            icon: Icon(
+                              showPlayback
+                                  ? Icons.play_arrow_rounded
+                                  : Icons.list_alt_rounded,
+                            ),
+                            autofocus: autofocus,
+                            label: Text(
+                              showPlayback ? (resume ? '继续播放' : '播放') : '查看详情',
+                            ),
+                          ),
+                          if (showPlayback)
+                            OutlinedButton(
+                              onPressed: onOpen,
+                              child: const Text('影片详情'),
+                            ),
+                        ],
+                      ),
+                    ],
+                  ),
                 ),
               ),
             ],
@@ -311,64 +858,18 @@ class _MediaHero extends StatelessWidget {
   );
 }
 
-class _PosterShelf extends StatelessWidget {
-  const _PosterShelf({
-    super.key,
-    required this.title,
-    required this.items,
-    required this.api,
-    required this.account,
-    required this.television,
-    required this.onOpen,
-  });
+class _HeroTitle extends StatelessWidget {
+  const _HeroTitle({required this.item, required this.wide});
 
-  final String title;
-  final List<EmbyItem> items;
-  final EmbyApi api;
-  final EmbyAccount account;
-  final bool television;
-  final MediaSelection onOpen;
+  final EmbyItem item;
+  final bool wide;
 
   @override
-  Widget build(BuildContext context) {
-    final width = television ? 148.0 : 136.0;
-    return FocusTraversalGroup(
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Text(title, style: Theme.of(context).textTheme.titleLarge),
-          const SizedBox(height: 9),
-          SizedBox(
-            height: width * 1.5 + 61,
-            child: ListView.separated(
-              key: PageStorageKey('shelf-$title'),
-              scrollDirection: Axis.horizontal,
-              scrollCacheExtent: const ScrollCacheExtent.pixels(450),
-              itemCount: items.length,
-              findItemIndexCallback: (key) {
-                if (key is! ValueKey<String>) return null;
-                final index = items.indexWhere((item) => item.id == key.value);
-                return index < 0 ? null : index;
-              },
-              separatorBuilder: (_, _) => const SizedBox(width: 9),
-              itemBuilder: (context, index) {
-                final item = items[index];
-                return SizedBox(
-                  key: ValueKey(item.id),
-                  width: width,
-                  child: MediaCard(
-                    api: api,
-                    account: account,
-                    item: item,
-                    television: television,
-                    onTap: () => onOpen(item),
-                  ),
-                );
-              },
-            ),
-          ),
-        ],
-      ),
-    );
-  }
+  Widget build(BuildContext context) => Text(
+    item.type == 'Episode' ? item.seriesName ?? item.name : item.name,
+    maxLines: 2,
+    overflow: TextOverflow.ellipsis,
+    style: Theme.of(context).textTheme.displaySmall
+        ?.copyWith(fontSize: wide ? 41 : 32, height: 1.13),
+  );
 }
