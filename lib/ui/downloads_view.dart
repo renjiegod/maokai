@@ -764,10 +764,12 @@ class _DownloadButtonState extends State<DownloadButton> {
   }
 
   /// The page has the server's current progress; offline playback compares
-  /// its own progress with it.
+  /// its own progress with it. The server is reachable, so progress watched
+  /// offline is sent now too.
   Future<void> _remember() async {
     await _downloads.load();
     await _downloads.rememberServerState(widget.account, widget.item);
+    unawaited(_downloads.syncProgress());
   }
 
   @override

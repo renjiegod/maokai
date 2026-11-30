@@ -854,7 +854,8 @@ class DownloadManager extends ChangeNotifier {
       final size = status == 206
           ? range?.total
           : (length != null && length >= 0 ? length : null);
-      if (size != null) task.totalBytes = size;
+      // Without a length the metadata size may be stale; do not enforce it.
+      task.totalBytes = size ?? (status == 200 ? null : task.totalBytes);
       await _write(task, part, response.data!.stream, start, run);
       break;
     }
