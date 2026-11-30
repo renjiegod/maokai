@@ -84,6 +84,9 @@ class FakeFtpServer {
 
   Future<void> _session(Socket control) async {
     _sockets.add(control);
+    // The client may close control and data sockets after a bounded read.
+    // IOSink.done also reports that disconnect independently of flush/close.
+    control.done.ignore();
     var cwd = '/';
     var offset = 0;
     var signedIn = false;
@@ -96,6 +99,7 @@ class FakeFtpServer {
       final socket = await listener.first;
       await listener.close();
       _sockets.add(socket);
+      socket.done.ignore();
       return socket;
     }
 

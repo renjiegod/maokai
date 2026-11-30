@@ -15,6 +15,7 @@ void main() {
   late _EmbyServer server;
   late Directory root;
   late EmbyApi api;
+  late DiagnosticLog diagnostics;
   late EmbyAccount account;
   late MemoryDownloadRepository repository;
   final managers = <DownloadManager>[];
@@ -46,9 +47,10 @@ void main() {
   setUp(() async {
     server = await _EmbyServer.start();
     root = await Directory.systemTemp.createTemp('maokai-downloads-');
+    diagnostics = DiagnosticLog(supportDirectory: () async => root);
     api = EmbyApi(
       transport: DioEmbyTransport(useAndroidBridge: false),
-      diagnostics: DiagnosticLog(supportDirectory: () async => root),
+      diagnostics: diagnostics,
     );
     account = EmbyAccount(
       serverId: 'server',
@@ -69,6 +71,7 @@ void main() {
     managers.clear();
     api.close();
     await server.close();
+    await diagnostics.flush();
     await root.delete(recursive: true);
   });
 

@@ -73,6 +73,9 @@ class DiagnosticLog {
 
   static String newId() => const Uuid().v4();
 
+  /// Waits for log writes already queued.
+  Future<void> flush() => _pending;
+
   /// Supply only application messages and structured fields here. Raw exception
   /// messages, headers, payloads and full URLs can contain credentials.
   AppDiagnostic record({

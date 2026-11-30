@@ -66,6 +66,8 @@ class FtpListing {
 /// and binary transfers.
 class FtpSession {
   FtpSession._(this._socket, this.endpoint) {
+    // Command writes handle failures through flush().
+    _socket.done.ignore();
     _subscription = _socket.listen(
       _receive,
       onError: (Object error) {
