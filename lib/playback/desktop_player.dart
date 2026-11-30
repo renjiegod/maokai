@@ -30,6 +30,7 @@ class DesktopPlayer extends PlayerEngine {
   late final VideoController _controller;
   final _snapshots = StreamController<PlayerSnapshot>.broadcast();
   final _subscriptions = <StreamSubscription<dynamic>>[];
+  final _fit = ValueNotifier(VideoFit.contain);
 
   DesktopMediaSource? _source;
   List<PlayerSubtitle> _subtitles = const [];
@@ -46,7 +47,28 @@ class DesktopPlayer extends PlayerEngine {
   Duration get startupTimeout => const Duration(seconds: 60);
 
   @override
-  Widget surface() => Video(controller: _controller, controls: NoVideoControls);
+  Widget surface() => ValueListenableBuilder<VideoFit>(
+    valueListenable: _fit,
+    // A new key rebuilds the view: media_kit keeps a forced aspect ratio
+    // when the widget later passes none.
+    builder: (context, fit, _) => Video(
+      key: ValueKey(fit),
+      controller: _controller,
+      controls: NoVideoControls,
+      fit: switch (fit) {
+        VideoFit.cover => BoxFit.cover,
+        VideoFit.fill => BoxFit.fill,
+        _ => BoxFit.contain,
+      },
+      aspectRatio: fit.aspectRatio,
+    ),
+  );
+
+  @override
+  Set<VideoFit> get supportedFits => VideoFit.values.toSet();
+
+  @override
+  Future<void> fit(VideoFit value) async => _fit.value = value;
 
   @override
   Future<Map<String, Object?>> capabilities() async => const {
@@ -269,6 +291,7 @@ class DesktopPlayer extends PlayerEngine {
       }
       await _player.dispose();
       await _snapshots.close();
+      _fit.dispose();
     }
   }
 }

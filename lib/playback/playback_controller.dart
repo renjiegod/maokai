@@ -8,6 +8,8 @@ import '../emby/emby.dart';
 import 'playback_plan.dart';
 import 'player_engine.dart';
 import 'session_reporter.dart';
+import 'sleep_timer.dart';
+import 'subtitle_cues.dart';
 
 class PlaybackController extends ChangeNotifier {
   PlaybackController({
@@ -20,11 +22,17 @@ class PlaybackController extends ChangeNotifier {
     required this.originalOnly,
     required this.bitrate,
     bool autoplay = true,
+    DateTime Function()? clock,
   }) : queue = _orderedQueue(item, queue),
        autoNext = autoplay,
        item = item {
     _subscription = engine.snapshots.listen(_onSnapshot);
+    sleep = SleepTimer(onExpire: _sleepExpired, now: clock)
+      ..addListener(_update);
   }
+
+  /// Seconds the next-episode card counts down before it plays.
+  static const nextCountdown = 10;
 
   final EmbyApi api;
   final EmbyStore store;
@@ -83,6 +91,23 @@ class PlaybackController extends ChangeNotifier {
   String? _preferredAudioLanguage;
   String? _preferredSubtitleLanguage;
 
+  /// Pauses playback after a while or at the end of the current title.
+  late final SleepTimer sleep;
+
+  /// Whether the sleep timer paused playback, until it plays again.
+  bool sleepPaused = false;
+  VideoFit fit = VideoFit.contain;
+
+  /// Whether a long press temporarily plays at [boostRate].
+  bool boosted = false;
+  static const boostRate = 2.0;
+  double volume = 1;
+  final _chapterLookups = <String>{};
+  bool _nextShown = false;
+  bool _nextDismissed = false;
+  int _nextLeft = 0;
+  Timer? _nextTicker;
+
   static List<EmbyItem> _orderedQueue(EmbyItem item, List<EmbyItem> queue) {
     final existing = queue.any((entry) => entry.id == item.id);
     return existing
@@ -110,6 +135,79 @@ class PlaybackController extends ChangeNotifier {
       }
     }
     return null;
+  }
+
+  /// Where the closing credits start: a chapter named like 片尾 or Credits
+  /// in the second half, else 30 seconds before the end.
+  Duration? get creditsStart {
+    final total = duration;
+    final chapters = item.mediaSegments;
+    for (var i = chapters.length - 1; i > 0; i--) {
+      if (!RegExp(
+        r'^(credits?|end\s*credits|ending|outro|ed|片尾曲?|结尾)(?:$|\s)',
+        caseSensitive: false,
+      ).hasMatch(chapters[i].name.trim())) {
+        continue;
+      }
+      final start = fromTicks(chapters[i].startTicks);
+      if (total > Duration.zero && start > total * 0.5 && start < total) {
+        return start;
+      }
+    }
+    if (total < const Duration(minutes: 3)) return null;
+    return total - const Duration(seconds: 30);
+  }
+
+  EmbyItem? get nextItem => hasNext ? queue[index + 1] : null;
+
+  /// The next episode while the closing credits run, with the seconds left
+  /// before it starts when it will start by itself.
+  ({EmbyItem item, int? secondsLeft})? get nextPrompt {
+    final next = nextItem;
+    if (next == null || !_nextShown || _nextDismissed) return null;
+    return (item: next, secondsLeft: _nextTicker == null ? null : _nextLeft);
+  }
+
+  /// The chapter that contains the playback position, or -1.
+  int get chapterIndex {
+    final chapters = item.mediaSegments;
+    final now = position;
+    var found = -1;
+    for (var i = 0; i < chapters.length; i++) {
+      if (fromTicks(chapters[i].startTicks) <= now) found = i;
+    }
+    return found;
+  }
+
+  /// Subtitle streams of the playing version that Emby can serve as text.
+  List<EmbyMediaStream> get textSubtitles => [
+    for (final stream in plan?.source.streams ?? const <EmbyMediaStream>[])
+      if (stream.type == 'Subtitle' && isTextSubtitleCodec(stream.codec))
+        stream,
+  ];
+
+  /// Whether the playing version has any subtitle stream, text or image.
+  bool get hasSubtitleStreams =>
+      plan?.source.streams.any((stream) => stream.type == 'Subtitle') ?? false;
+
+  /// The Emby index of the subtitle on screen, matching embedded tracks by
+  /// order when the engine does not report the index.
+  int? get subtitleStreamIndex {
+    if (!_showSubtitle) return null;
+    final tracks = snapshot.subtitleTracks;
+    final direct = _streamIndex(tracks, 'subtitle');
+    if (direct != null) return direct;
+    final selected = tracks.where((track) => track.selected).firstOrNull;
+    if (selected == null) return null;
+    final embedded = tracks.where((track) => track.streamIndex == null);
+    final ordinal = embedded.toList().indexOf(selected);
+    final streams = plan?.source.streams
+        .where((stream) => stream.type == 'Subtitle' && !stream.isExternal)
+        .toList();
+    if (ordinal < 0 || streams == null || ordinal >= streams.length) {
+      return null;
+    }
+    return streams[ordinal].index;
   }
 
   Duration get position =>
@@ -185,6 +283,24 @@ class PlaybackController extends ChangeNotifier {
     await _load(entry, fromTicks(entry.userData.positionTicks));
   }
 
+  /// Plays another title of the queue, e.g. one chosen in the episode list.
+  Future<void> jumpTo(EmbyItem entry) async {
+    if (entry.id == item.id && error == null) return;
+    final known = queue.where((candidate) => candidate.id == entry.id);
+    final target = known.firstOrNull ?? entry;
+    await _load(target, fromTicks(target.userData.positionTicks));
+  }
+
+  /// Plays the next episode now, from the next-episode card.
+  Future<void> playNext() => moveEpisode(1);
+
+  /// Hides the next-episode card and stops its countdown for this title.
+  void dismissNext() {
+    _nextDismissed = true;
+    _stopNextCountdown();
+    _update();
+  }
+
   Future<void> _load(
     EmbyItem entry,
     Duration start, {
@@ -220,6 +336,10 @@ class PlaybackController extends ChangeNotifier {
 
       _pendingLoad = null;
       item = entry;
+      boosted = false;
+      _nextShown = false;
+      _nextDismissed = false;
+      _stopNextCountdown();
       snapshot = PlayerSnapshot(
         generation: generation,
         state: EngineState.buffering,
@@ -323,6 +443,8 @@ class PlaybackController extends ChangeNotifier {
         if (!_current(generation)) return;
         stage = 'configure_engine';
         if (rate != 1) await engine.speed(rate);
+        if (fit != VideoFit.contain) await _applyFit(fit);
+        if (volume != 1) await engine.volume(volume);
         if (engine.supportsSubtitleDelay && subtitleOffset != Duration.zero) {
           await engine.subtitleDelay(subtitleOffset);
         }
@@ -374,6 +496,7 @@ class PlaybackController extends ChangeNotifier {
       if (!_hasMotion && next.firstFrame) {
         _startupWatch.stop();
         firstFrameMilliseconds = _startupWatch.elapsedMilliseconds;
+        _lookUpChapters();
       }
       _hasMotion = true;
       loading = false;
@@ -391,6 +514,7 @@ class PlaybackController extends ChangeNotifier {
     }
     if (next.state == EngineState.playing) {
       _playWhenReady = true;
+      sleepPaused = false;
     } else if (next.state == EngineState.paused) {
       if (_hasMotion) _playWhenReady = false;
       if (!_playWhenReady && next.duration > Duration.zero) {
@@ -431,12 +555,94 @@ class PlaybackController extends ChangeNotifier {
     if (next.state == EngineState.ended) {
       _finished = true;
       _heartbeat?.cancel();
-      if (autoNext && hasNext) {
+      _stopNextCountdown();
+      if (sleep.consumeEndOfItem()) {
+        sleepPaused = true;
+        unawaited(_releaseAttempt(keepDisplay: true));
+      } else if (autoNext && hasNext) {
         unawaited(moveEpisode(1));
       } else {
         unawaited(_releaseAttempt(keepDisplay: true));
       }
+    } else {
+      _updateNextPrompt();
     }
+    _update();
+  }
+
+  void _updateNextPrompt() {
+    final start = creditsStart;
+    final now = position;
+    final inCredits =
+        nextItem != null &&
+        start != null &&
+        _hasMotion &&
+        error == null &&
+        now >= start &&
+        now < duration;
+    if (!inCredits) {
+      // Seeking back before the credits arms the card again.
+      if (start == null || now < start - const Duration(seconds: 5)) {
+        _nextDismissed = false;
+      }
+      _nextShown = false;
+      _stopNextCountdown();
+      return;
+    }
+    _nextShown = true;
+    final counting =
+        autoNext && sleep.mode != SleepMode.endOfItem && !_nextDismissed;
+    if (!counting) {
+      _stopNextCountdown();
+    } else if (_nextTicker == null && snapshot.state == EngineState.playing) {
+      final left = (duration - now).inSeconds;
+      _nextLeft = left.clamp(1, nextCountdown);
+      _nextTicker = Timer.periodic(const Duration(seconds: 1), (_) {
+        if (_closed || snapshot.state != EngineState.playing) return;
+        _nextLeft--;
+        if (_nextLeft <= 0) {
+          _stopNextCountdown();
+          unawaited(moveEpisode(1));
+        }
+        _update();
+      });
+    }
+  }
+
+  void _stopNextCountdown() {
+    _nextTicker?.cancel();
+    _nextTicker = null;
+  }
+
+  /// Fetches the full item once when the queue entry came from a list
+  /// without chapters, so chapters, intro skipping and credits work.
+  void _lookUpChapters() {
+    final entry = item;
+    if (entry.mediaSegments.isNotEmpty || !_chapterLookups.add(entry.id)) {
+      return;
+    }
+    final generation = _generation;
+    unawaited(
+      api
+          .detail(account, entry.id)
+          .then((detail) {
+            if (!_current(generation) ||
+                item.id != detail.id ||
+                detail.mediaSegments.isEmpty) {
+              return;
+            }
+            item = detail;
+            _update();
+          })
+          .catchError((Object _) {}),
+    );
+  }
+
+  void _sleepExpired() {
+    if (_closed || plan == null || _finished) return;
+    sleepPaused = true;
+    _playWhenReady = false;
+    unawaited(_control('定时暂停', engine.pause));
     _update();
   }
 
@@ -726,6 +932,7 @@ class PlaybackController extends ChangeNotifier {
 
   Future<void> setSpeed(double value) async {
     rate = value;
+    boosted = false;
     await _control('调整播放速度', () => engine.speed(value));
     _reportProgress('PlaybackRateChange');
     _update();
@@ -755,7 +962,40 @@ class PlaybackController extends ChangeNotifier {
 
   void toggleAutoNext() {
     autoNext = !autoNext;
+    if (!autoNext) _stopNextCountdown();
     _update();
+  }
+
+  Future<void> setFit(VideoFit value) async {
+    fit = value;
+    _update();
+    await _applyFit(value);
+  }
+
+  /// Video fit is cosmetic, so a refusal is logged without stopping playback.
+  Future<void> _applyFit(VideoFit value) async {
+    try {
+      await engine.fit(value);
+    } catch (failure, stack) {
+      recordFailure(failure, stack, operation: '调整画面比例', id: _diagnosticId);
+    }
+  }
+
+  /// Plays at [boostRate] while a long press lasts, then restores [rate].
+  Future<void> setBoost(bool value) async {
+    if (boosted == value || plan == null) return;
+    boosted = value;
+    _update();
+    await _control(
+      value ? '临时倍速' : '恢复播放速度',
+      () => engine.speed(value ? boostRate : rate),
+    );
+  }
+
+  Future<void> setVolume(double value) async {
+    volume = value.clamp(0.0, 1.0);
+    _update();
+    await _control('调整音量', () => engine.volume(volume));
   }
 
   Future<bool> pictureInPicture() => engine.pictureInPicture();
@@ -767,6 +1007,8 @@ class PlaybackController extends ChangeNotifier {
   Future<void> close() {
     if (_closing != null) return _closing!;
     _closed = true;
+    _stopNextCountdown();
+    sleep.cancel();
     _negotiation?.cancel();
     _startup?.cancel();
     _heartbeat?.cancel();
@@ -789,6 +1031,7 @@ class PlaybackController extends ChangeNotifier {
   @override
   void dispose() {
     unawaited(close());
+    sleep.dispose();
     super.dispose();
   }
 }

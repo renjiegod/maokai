@@ -1165,6 +1165,32 @@ class EmbyApi {
     return EmbyException(kind, message, statusCode: status);
   }
 
+  /// The text of one subtitle stream, converted by Emby to [format] (srt or
+  /// vtt), for the subtitle timeline. Embedded text streams are extracted by
+  /// the server.
+  Future<String> subtitleText(
+    EmbyAccount account, {
+    required String itemId,
+    required String mediaSourceId,
+    required int streamIndex,
+    required String format,
+    CancelToken? cancelToken,
+  }) => _call(
+    account,
+    'Videos/${_id(itemId)}/${_id(mediaSourceId)}/Subtitles/$streamIndex/'
+        'Stream.${_id(format)}',
+    (response) => _subtitleText(response.body),
+    endpoint: 'Videos/{itemId}/{mediaSourceId}/Subtitles/{index}/Stream.{format}',
+    accept: 'text/*, application/x-subrip, */*',
+    cancelToken: cancelToken,
+  );
+
+  static String _subtitleText(Uint8List body) {
+    // Converted subtitles are UTF-8; tolerate stray bytes from source files.
+    final text = utf8.decode(body, allowMalformed: true);
+    return text.startsWith('\uFEFF') ? text.substring(1) : text;
+  }
+
   void close() {
     _images.clear();
     _imageBytes = 0;

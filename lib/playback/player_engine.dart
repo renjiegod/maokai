@@ -30,10 +30,39 @@ class PlayerTrack {
     label: (map['label'] ?? map['language'] ?? map['id']).toString(),
     language: map['language'] as String?,
     format: map['format'] as String?,
-    streamIndex: map['streamIndex'] as int?,
+    streamIndex:
+        map['streamIndex'] as int? ?? externalStreamIndex(map['formatId']),
     selected: map['selected'] == true,
     supported: map['supported'] != false,
   );
+
+  /// The Emby stream index of a side-loaded subtitle, whose native format ID
+  /// keeps the `external:<index>` ID given to the player, possibly prefixed.
+  static int? externalStreamIndex(Object? formatId) => formatId is String
+      ? int.tryParse(
+          RegExp(r'external:(\d+)$').firstMatch(formatId)?.group(1) ?? '',
+        )
+      : null;
+}
+
+/// How the video fills the player surface.
+enum VideoFit {
+  contain('适应画面'),
+  cover('填充裁切'),
+  fill('拉伸铺满'),
+  ratio16x9('强制 16:9'),
+  ratio4x3('强制 4:3');
+
+  const VideoFit(this.label);
+
+  final String label;
+
+  /// The display aspect ratio forced on the video, if any.
+  double? get aspectRatio => switch (this) {
+    ratio16x9 => 16 / 9,
+    ratio4x3 => 4 / 3,
+    _ => null,
+  };
 }
 
 class PlayerSnapshot {
@@ -148,6 +177,10 @@ abstract class PlayerEngine {
 
   /// Player volume from 0 to 1, used when a DLNA controller sets it.
   Future<void> volume(double value) async {}
+
+  /// The fits [fit] can apply. Engines without a choice return an empty set.
+  Set<VideoFit> get supportedFits => const {};
+  Future<void> fit(VideoFit value) async {}
   bool get supportsSubtitleDelay => false;
   Future<void> subtitleDelay(Duration offset) async {}
   Future<bool> pictureInPicture() async => false;
