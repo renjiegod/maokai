@@ -226,7 +226,8 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
       }
       return KeyEventResult.ignored;
     }
-    if (back && _player.nextPrompt != null) {
+    if (_tv && back && _player.nextPrompt != null) {
+      // On TV the card cannot be clicked, so Back dismisses it first.
       _player.dismissNext();
       return KeyEventResult.handled;
     }
@@ -780,17 +781,21 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
               final next = failure == null && !_player.loading
                   ? _player.nextPrompt
                   : null;
+              // Keeps cards above the controls, which wrap on narrow phones.
+              final overControls = MediaQuery.sizeOf(context).width < 600
+                  ? 270.0
+                  : 200.0;
               return PopScope<void>(
                 canPop:
                     !hideOnBack &&
                     !_expandedWindow &&
                     _panel == null &&
-                    next == null,
+                    !(_tv && next != null),
                 onPopInvokedWithResult: (popped, _) {
                   if (popped) return;
                   if (_panel != null) {
                     _closePanel();
-                  } else if (next != null) {
+                  } else if (_tv && next != null) {
                     _player.dismissNext();
                   } else if (_expandedWindow) {
                     unawaited(_toggleWindow());
@@ -925,7 +930,7 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
                       if (_player.introEnd case final Duration introEnd)
                         Positioned(
                           right: 24,
-                          bottom: _controls ? 190 : 32,
+                          bottom: _controls ? overControls : 32,
                           child: SafeArea(
                             child: FilledButton.tonalIcon(
                               onPressed: () => _player.seek(introEnd),
@@ -938,7 +943,7 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
                       Positioned(
                         right: 20,
                         left: 20,
-                        bottom: _controls ? 190 : 28,
+                        bottom: _controls ? overControls : 28,
                         child: SafeArea(
                           child: Align(
                             alignment: Alignment.bottomRight,
