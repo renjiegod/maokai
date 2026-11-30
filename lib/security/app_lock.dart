@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:convert';
+import 'dart:io';
 import 'dart:math' as math;
 
 import 'package:flutter/services.dart';
@@ -24,6 +25,13 @@ final appLockProvider = Provider<AppLockController>((ref) {
 /// Pauses a title playing on this device when the app locks. A DLNA cast
 /// keeps going: it plays on another screen.
 Future<void> pauseLocalPlayback() async {
+  // Android pauses the player itself when the app leaves the screen
+  // (MainActivity.onStop). Pausing again before Flutter hears of it would
+  // toggle playback back on, so only a player on screen is paused here.
+  if (Platform.isAndroid &&
+      WidgetsBinding.instance.lifecycleState != AppLifecycleState.resumed) {
+    return;
+  }
   final active = RemotePlayback.instance.active;
   if (active is PlaybackRemote) await active.pause();
 }

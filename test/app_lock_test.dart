@@ -576,8 +576,9 @@ void main() {
   group('privacy settings', () {
     Future<AppLockController> pumpSettings(
       WidgetTester tester,
-      _Clock clock,
-    ) async {
+      _Clock clock, {
+      bool allowPattern = false,
+    }) async {
       final lock = _controller(clock);
       addTearDown(lock.dispose);
       await lock.load();
@@ -585,12 +586,14 @@ void main() {
         ProviderScope(
           overrides: [appLockProvider.overrideWithValue(lock)],
           child: MaterialApp(
+            builder: (context, child) =>
+                AppLockGate(controller: lock, television: false, child: child!),
             home: Scaffold(
               body: ListView(
-                children: const [
+                children: [
                   AppLockSettingsSection(
                     television: false,
-                    allowPattern: false,
+                    allowPattern: allowPattern,
                   ),
                 ],
               ),
@@ -641,9 +644,9 @@ void main() {
       await lock.enable(LockMethod.pin, '2468');
       await tester.pumpAndSettle();
 
-      await tester.tap(find.text('更改PIN 码'));
+      await tester.tap(find.text('更改 PIN 码'));
       await tester.pumpAndSettle();
-      expect(find.text('验证当前PIN 码'), findsOneWidget);
+      expect(find.text('验证当前 PIN 码'), findsOneWidget);
       await _tapPin(tester, '1111');
       expect(_message(tester), 'PIN 码不正确，还可以尝试 4 次');
       await _tapPin(tester, '2468');
@@ -674,6 +677,51 @@ void main() {
       await _tapPin(tester, '97531');
       expect(lock.enabled, isFalse);
       expect(find.text('锁定延时'), findsNothing);
+    });
+
+    testWidgets('a pattern is drawn twice and then unlocks the app', (
+      tester,
+    ) async {
+      final lock = await pumpSettings(tester, _Clock(), allowPattern: true);
+      Future<void> draw(List<int> dots) async {
+        final pad = tester.getTopLeft(
+          find.byKey(const ValueKey('lock-pattern')),
+        );
+        const cell = 264 / 3;
+        Offset center(int dot) =>
+            pad + Offset((dot % 3 + 0.5) * cell, (dot ~/ 3 + 0.5) * cell);
+        final gesture = await tester.startGesture(center(dots.first));
+        for (final dot in dots.skip(1)) {
+          await gesture.moveTo(center(dot));
+          await tester.pump();
+        }
+        await gesture.up();
+        await tester.pumpAndSettle();
+      }
+
+      await tester.tap(find.text('应用锁'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('图案'));
+      await tester.pumpAndSettle();
+      expect(find.text('连接至少 4 个点'), findsOneWidget);
+      await draw([0, 1, 2]);
+      expect(_message(tester), '至少连接 4 个点');
+      await draw([0, 1, 2, 5]);
+      expect(find.text('再绘制一次图案'), findsOneWidget);
+      // Passing over dot 1 joins it, so 0 → 2 → 5 is the same pattern.
+      await draw([0, 2, 5]);
+      expect(lock.enabled, isTrue);
+      expect(lock.method, LockMethod.pattern);
+      expect(find.text('打开 Maokai 时需要绘制图案'), findsOneWidget);
+      expect(find.text('输完 PIN 码自动解锁'), findsNothing);
+
+      lock.lockNow();
+      await tester.pumpAndSettle();
+      expect(_message(tester), '绘制解锁图案');
+      await draw([3, 4, 5, 8]);
+      expect(_message(tester), '图案不正确，还可以尝试 4 次');
+      await draw([0, 1, 2, 5]);
+      expect(find.text('Maokai 已锁定'), findsNothing);
     });
   });
 }

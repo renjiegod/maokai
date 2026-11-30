@@ -3,6 +3,7 @@ import 'dart:io';
 import 'dart:math' as math;
 
 import 'package:flutter/foundation.dart';
+import 'package:flutter/gestures.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
@@ -19,6 +20,11 @@ bool lockPatternSupported({required bool television}) =>
 
 String _methodNoun(LockMethod method) =>
     method == LockMethod.pin ? 'PIN 码' : '图案';
+
+/// Joins a verb and the lock method with the spacing Chinese text puts
+/// around Latin letters: 更改 PIN 码, 更改图案.
+String _withMethod(String verb, LockMethod method) =>
+    method == LockMethod.pin ? '$verb PIN 码' : '$verb图案';
 
 String _delayLabel(Duration delay) => switch (delay.inSeconds) {
   0 => '立即',
@@ -696,6 +702,8 @@ class _PatternPadState extends State<_PatternPad> {
   Widget build(BuildContext context) => GestureDetector(
     key: const ValueKey('lock-pattern'),
     behavior: HitTestBehavior.opaque,
+    // The first dot is where the finger lands, not where the drag is noticed.
+    dragStartBehavior: DragStartBehavior.down,
     onPanStart: widget.enabled
         ? (details) => _track(details.localPosition)
         : null,
@@ -806,7 +814,7 @@ class AppLockSettingsSection extends ConsumerWidget {
   }
 
   Future<void> _change(BuildContext context, AppLockController lock) async {
-    if (!await _verify(context, lock, '验证当前${_methodNoun(lock.method)}')) {
+    if (!await _verify(context, lock, _withMethod('验证当前', lock.method))) {
       return;
     }
     if (context.mounted) await _setUp(context, lock, changing: true);
@@ -848,7 +856,9 @@ class AppLockSettingsSection extends ConsumerWidget {
               title: const Text('应用锁'),
               subtitle: Text(
                 enabled
-                    ? '打开 Maokai 时需要输入${_methodNoun(lock.method)}'
+                    ? (lock.method == LockMethod.pin
+                          ? '打开 Maokai 时需要输入 PIN 码'
+                          : '打开 Maokai 时需要绘制图案')
                     : '用 PIN 码${allowPattern ?? lockPatternSupported(television: television) ? '或图案' : ''}锁住 Maokai',
               ),
               value: enabled,
@@ -861,7 +871,7 @@ class AppLockSettingsSection extends ConsumerWidget {
             if (enabled) ...[
               ListTile(
                 contentPadding: EdgeInsets.zero,
-                title: Text('更改${_methodNoun(lock.method)}'),
+                title: Text(_withMethod('更改', lock.method)),
                 trailing: const Icon(Icons.chevron_right_rounded),
                 onTap: () => _change(context, lock),
               ),
