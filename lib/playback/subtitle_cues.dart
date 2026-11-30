@@ -187,6 +187,8 @@ List<SubtitleCue> _parseAss(String text) {
     final start = _clock(values[startField].trim());
     final end = _clock(values[endField].trim());
     if (start == null || end == null) continue;
+    // Vector drawings (\p1 and up) are shapes, not dialogue.
+    if (RegExp(r'\{[^}]*\\p[1-9]').hasMatch(values[textField])) continue;
     final body = values[textField]
         .replaceAll(RegExp(r'\{[^}]*\}'), '')
         .replaceAll(RegExp(r'\\[Nn]'), '\n')

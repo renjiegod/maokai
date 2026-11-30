@@ -51,41 +51,9 @@ class PlayerPanelFrame extends StatelessWidget {
     builder: (context, bounds) {
       final size = bounds.biggest;
       final side = sideways(size);
-      final panel = Material(
-        color: _panelColor,
-        clipBehavior: Clip.antiAlias,
-        borderRadius: side
-            ? BorderRadius.circular(16)
-            : const BorderRadius.vertical(top: Radius.circular(18)),
-        child: FocusTraversalGroup(
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            children: [
-              Padding(
-                padding: const EdgeInsets.fromLTRB(18, 10, 6, 4),
-                child: Row(
-                  children: [
-                    Expanded(
-                      child: Text(
-                        title,
-                        style: Theme.of(context).textTheme.titleMedium
-                            ?.copyWith(fontWeight: FontWeight.w600),
-                      ),
-                    ),
-                    ?trailing,
-                    IconButton(
-                      tooltip: '关闭',
-                      onPressed: onClose,
-                      icon: const Icon(Icons.close_rounded),
-                    ),
-                  ],
-                ),
-              ),
-              Expanded(child: child),
-            ],
-          ),
-        ),
-      );
+      // Its own scope lets a row's autofocus take focus from the player's
+      // shortcut handler on TV.
+      final panel = FocusScope(child: _panelBody(context, side));
       // A 16:9 picture leaves this much black below it on a portrait phone.
       final letterbox = (size.height - size.width * 9 / 16) / 2;
       return Stack(
@@ -118,6 +86,42 @@ class PlayerPanelFrame extends StatelessWidget {
         ],
       );
     },
+  );
+
+  Widget _panelBody(BuildContext context, bool side) => Material(
+    color: _panelColor,
+    clipBehavior: Clip.antiAlias,
+    borderRadius: side
+        ? BorderRadius.circular(16)
+        : const BorderRadius.vertical(top: Radius.circular(18)),
+    child: FocusTraversalGroup(
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Padding(
+            padding: const EdgeInsets.fromLTRB(18, 10, 6, 4),
+            child: Row(
+              children: [
+                Expanded(
+                  child: Text(
+                    title,
+                    style: Theme.of(context).textTheme.titleMedium
+                        ?.copyWith(fontWeight: FontWeight.w600),
+                  ),
+                ),
+                ?trailing,
+                IconButton(
+                  tooltip: '关闭',
+                  onPressed: onClose,
+                  icon: const Icon(Icons.close_rounded),
+                ),
+              ],
+            ),
+          ),
+          Expanded(child: child),
+        ],
+      ),
+    ),
   );
 }
 
