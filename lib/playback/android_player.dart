@@ -136,6 +136,9 @@ class AndroidPlayer extends PlayerEngine {
   @override
   Future<void> speed(double value) => _command('speed', {'speed': value});
   @override
+  Future<void> volume(double value) =>
+      _command('volume', {'volume': value.clamp(0.0, 1.0)});
+  @override
   Future<void> selectAudio(String id) => _command('audioTrack', {'id': id});
   @override
   Future<void> selectSubtitle(String? id) =>

@@ -115,6 +115,7 @@ class PlayerOpen {
     required this.subtitles,
     this.hls = false,
     this.playWhenReady = true,
+    this.relay = true,
   });
 
   final int generation;
@@ -126,6 +127,11 @@ class PlayerOpen {
   final List<PlayerSubtitle> subtitles;
   final bool hls;
   final bool playWhenReady;
+
+  /// Whether desktop playback reads the URL through the credential relay.
+  /// DLNA streams from other apps carry no Emby credentials and may redirect
+  /// to other hosts, so they open directly.
+  final bool relay;
 }
 
 abstract class PlayerEngine {
@@ -139,6 +145,9 @@ abstract class PlayerEngine {
   Future<void> pause();
   Future<bool> seek(Duration position);
   Future<void> speed(double value);
+
+  /// Player volume from 0 to 1, used when a DLNA controller sets it.
+  Future<void> volume(double value) async {}
   bool get supportsSubtitleDelay => false;
   Future<void> subtitleDelay(Duration offset) async {}
   Future<bool> pictureInPicture() async => false;

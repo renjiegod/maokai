@@ -192,6 +192,7 @@ void main() {
 
       final refresh = find.text('检测延时');
       await tester.ensureVisible(refresh);
+      await tester.pumpAndSettle();
       await tester.tap(refresh);
       await tester.pumpAndSettle();
       expect(api.routeProbes, hasLength(6));

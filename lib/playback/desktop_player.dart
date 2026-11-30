@@ -160,14 +160,17 @@ class DesktopPlayer extends PlayerEngine {
       // Let the local relay finish its upstream connection and response waits.
       await platform.setProperty('network-timeout', '35');
     }
-    final source = DesktopMediaSource(
-      route: request.route,
-      headers: request.headers,
-      diagnosticId: request.diagnosticId,
-    );
-    _source = source;
-    await source.start();
-    final localUrl = source.expose(request.url, hls: request.hls);
+    Uri localUrl = request.url;
+    if (request.relay) {
+      final source = DesktopMediaSource(
+        route: request.route,
+        headers: request.headers,
+        diagnosticId: request.diagnosticId,
+      );
+      _source = source;
+      await source.start();
+      localUrl = source.expose(request.url, hls: request.hls);
+    }
     _subtitles = request.subtitles;
     _generation = request.generation;
     _active = true;
@@ -191,6 +194,10 @@ class DesktopPlayer extends PlayerEngine {
 
   @override
   Future<void> speed(double value) => _player.setRate(value);
+
+  @override
+  Future<void> volume(double value) =>
+      _player.setVolume(value.clamp(0.0, 1.0) * 100);
 
   @override
   bool get supportsSubtitleDelay => true;

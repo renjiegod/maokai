@@ -1,0 +1,422 @@
+import 'dart:convert';
+import 'dart:io';
+import 'dart:typed_data';
+
+import 'package:dio/dio.dart';
+import 'package:drift/native.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:maokai/dlna/cast_session.dart';
+import 'package:maokai/dlna/renderer_client.dart';
+import 'package:maokai/dlna/renderer_service.dart';
+import 'package:maokai/dlna/scpd.dart';
+import 'package:maokai/dlna/upnp.dart';
+import 'package:maokai/emby/emby.dart';
+import 'package:xml/xml.dart';
+
+class _Target implements DlnaPlaybackTarget {
+  final calls = <String>[];
+
+  @override
+  Future<void> load(DlnaMedia media) async => calls.add('load ${media.uri}');
+  @override
+  Future<void> play() async => calls.add('play');
+  @override
+  Future<void> pause() async => calls.add('pause');
+  @override
+  Future<void> seek(Duration position) async =>
+      calls.add('seek ${position.inSeconds}');
+  @override
+  Future<void> setVolume(double value) async => calls.add('volume $value');
+  @override
+  Future<void> stop() async => calls.add('stop');
+}
+
+void main() {
+  group('UPnP values', () {
+    test('formats and parses time', () {
+      expect(
+        formatUpnpTime(const Duration(hours: 1, minutes: 2, seconds: 3)),
+        '1:02:03',
+      );
+      expect(formatUpnpTime(-const Duration(seconds: 3)), '0:00:00');
+      expect(
+        parseUpnpTime('01:02:03'),
+        const Duration(hours: 1, minutes: 2, seconds: 3),
+      );
+      expect(
+        parseUpnpTime('0:00:05.500'),
+        const Duration(seconds: 5, milliseconds: 500),
+      );
+      expect(
+        parseUpnpTime('0:00:05.1/4'),
+        const Duration(seconds: 5, milliseconds: 250),
+      );
+      expect(parseUpnpTime('NOT_IMPLEMENTED'), isNull);
+      expect(parseUpnpTime(''), isNull);
+    });
+
+    test('parses SSDP messages', () {
+      final message = SsdpMessage.parse(
+        'HTTP/1.1 200 OK\r\nLocation: http://10.0.0.2:49152/desc.xml\r\n'
+        'ST: urn:schemas-upnp-org:device:MediaRenderer:1\r\n\r\n',
+      )!;
+      expect(message.isResponse, isTrue);
+      expect(message['LOCATION'], 'http://10.0.0.2:49152/desc.xml');
+      final search = SsdpMessage.parse(ssdpSearch(mediaRendererType))!;
+      expect(search.isSearch, isTrue);
+      expect(search['ST'], mediaRendererType);
+      expect(search['MAN'], '"ssdp:discover"');
+    });
+
+    test('reads an embedded renderer from a device description', () {
+      const xml = '''<?xml version="1.0"?>
+<root xmlns="urn:schemas-upnp-org:device-1-0">
+  <device>
+    <deviceType>urn:schemas-upnp-org:device:Basic:1</deviceType>
+    <friendlyName>Living room</friendlyName>
+    <UDN>uuid:root</UDN>
+    <deviceList><device>
+      <deviceType>urn:schemas-upnp-org:device:MediaRenderer:1</deviceType>
+      <friendlyName>客厅电视</friendlyName>
+      <manufacturer>Acme</manufacturer>
+      <UDN>uuid:tv</UDN>
+      <serviceList><service>
+        <serviceType>urn:schemas-upnp-org:service:AVTransport:1</serviceType>
+        <controlURL>/upnp/control/AVTransport1</controlURL>
+        <eventSubURL>upnp/event/AVTransport1</eventSubURL>
+      </service><service>
+        <serviceType>urn:schemas-upnp-org:service:RenderingControl:2</serviceType>
+        <controlURL>http://10.0.0.9:1234/rc</controlURL>
+      </service></serviceList>
+    </device></deviceList>
+  </device>
+</root>''';
+      final device = parseDeviceDescription(
+        xml,
+        Uri.parse('http://10.0.0.9:1234/dmr/desc.xml'),
+      );
+      expect(device.friendlyName, '客厅电视');
+      expect(device.udn, 'uuid:tv');
+      expect(
+        device.service(avTransportType)!.controlUrl.toString(),
+        'http://10.0.0.9:1234/upnp/control/AVTransport1',
+      );
+      expect(
+        device.service(avTransportType)!.eventUrl.toString(),
+        'http://10.0.0.9:1234/dmr/upnp/event/AVTransport1',
+      );
+      // A newer service version still matches.
+      expect(device.service(renderingControlType), isNotNull);
+    });
+
+    test('round-trips SOAP calls and faults', () {
+      final call = SoapCall.parse(
+        soapEnvelope(avTransportType, 'Seek', {
+          'InstanceID': '0',
+          'Unit': 'REL_TIME',
+          'Target': '0:01:00',
+        }),
+      );
+      expect(call.action, 'Seek');
+      expect(call['Target'], '0:01:00');
+      expect(
+        () => SoapCall.parse(soapFault(714, 'Illegal MIME-type')),
+        throwsA(isA<UpnpFault>().having((f) => f.code, 'code', 714)),
+      );
+    });
+
+    test('builds and parses DIDL-Lite metadata', () {
+      final xml = didlVideo(
+        id: 'abc',
+        title: 'Tom & Jerry <1>',
+        uri: Uri.parse('http://10.0.0.2:8096/Videos/abc/stream.mkv?a=1&b=2'),
+        mimeType: 'video/x-matroska',
+        duration: const Duration(minutes: 90),
+      );
+      final item = DidlItem.parse(xml)!;
+      expect(item.title, 'Tom & Jerry <1>');
+      expect(item.mimeType, 'video/x-matroska');
+      expect(item.isVideo, isTrue);
+      expect(item.duration, const Duration(minutes: 90));
+      expect(item.uri!.queryParameters['b'], '2');
+      expect(DidlItem.parse(''), isNull);
+      expect(DidlItem.parse('not xml <'), isNull);
+    });
+
+    test('guesses renderer MIME types', () {
+      expect(videoMimeType(container: 'mkv,webm'), 'video/x-matroska');
+      expect(
+        videoMimeType(uri: Uri.parse('http://x/Videos/1/stream.ts')),
+        'video/mp2t',
+      );
+    });
+
+    test('service descriptions are well-formed XML', () {
+      XmlDocument.parse(deviceDescription(name: 'A & B', udn: 'uuid:x'));
+      for (final name in [
+        'AVTransport',
+        'RenderingControl',
+        'ConnectionManager',
+      ]) {
+        final document = XmlDocument.parse(serviceDescription(name)!);
+        final variables = document
+            .findAllElements('stateVariable')
+            .map((e) => e.getElement('name')!.innerText)
+            .toSet();
+        for (final related in document.findAllElements(
+          'relatedStateVariable',
+        )) {
+          expect(variables, contains(related.innerText), reason: name);
+        }
+      }
+      expect(serviceDescription('Nope'), isNull);
+    });
+
+    test('LastChange events escape the inner XML', () {
+      final body = lastChangeEvent(avTransportEventNamespace, {
+        'TransportState': 'PLAYING',
+      });
+      final outer = XmlDocument.parse(body);
+      final inner = XmlDocument.parse(
+        outer.findAllElements('LastChange').single.innerText,
+      );
+      expect(
+        inner.findAllElements('TransportState').single.getAttribute('val'),
+        'PLAYING',
+      );
+    });
+
+    test('DLNA device profile falls back to MPEG-TS, not HLS', () {
+      final profile = dlnaDeviceProfile();
+      final transcoding =
+          (profile['TranscodingProfiles'] as List).single as Map;
+      expect(transcoding['Protocol'], 'http');
+      expect(transcoding['Container'], 'ts');
+    });
+  });
+
+  group('renderer service', () {
+    final service = DlnaRendererService.instance;
+    late _Target target;
+    late DlnaRendererClient client;
+    final launched = <DlnaMedia>[];
+
+    setUp(() async {
+      launched.clear();
+      target = _Target();
+      service.launcher = (media) async => launched.add(media);
+      await service.start(
+        name: 'Maokai 测试',
+        udn: 'uuid:test-renderer',
+        advertise: false,
+      );
+      final location = Uri.parse(
+        'http://127.0.0.1:${service.port}/dlna/description.xml',
+      );
+      final http = HttpClient();
+      final request = await http.getUrl(location);
+      final response = await request.close();
+      final body = await response.transform(utf8.decoder).join();
+      http.close();
+      client = DlnaRendererClient(parseDeviceDescription(body, location));
+    });
+
+    tearDown(() async {
+      client.close();
+      service.detach(target);
+      await service.stop();
+    });
+
+    test('describes itself as a media renderer', () {
+      expect(client.device.friendlyName, 'Maokai 测试');
+      expect(client.device.isRenderer, isTrue);
+      expect(client.device.service(renderingControlType), isNotNull);
+    });
+
+    test('launches the player for a new URI and follows its state', () async {
+      expect(await client.transportState(), RendererTransport.noMedia);
+      final uri = Uri.parse('http://192.168.1.20:8080/video.mp4?sig=a&b=c');
+      await client.setUri(
+        uri,
+        didlVideo(
+          id: '1',
+          title: '测试视频',
+          uri: uri,
+          mimeType: 'video/mp4',
+          duration: const Duration(minutes: 3),
+        ),
+      );
+      expect(launched.single.uri, uri);
+      expect(launched.single.title, '测试视频');
+
+      service.attach(target);
+      service.report(
+        DlnaTransport.playing,
+        const Duration(seconds: 42),
+        const Duration(minutes: 3),
+      );
+      expect(await client.transportState(), RendererTransport.playing);
+      final position = await client.positionInfo();
+      expect(position.position, const Duration(seconds: 42));
+      expect(position.duration, const Duration(minutes: 3));
+      expect(position.uri, uri.toString());
+
+      await client.pause();
+      await client.seek(const Duration(minutes: 1, seconds: 5));
+      await client.setVolume(40);
+      expect(await client.volume(), 40);
+      await client.stop();
+      expect(target.calls, [
+        'volume 1.0',
+        'pause',
+        'seek 65',
+        'volume 0.4',
+        'stop',
+      ]);
+    });
+
+    test('rejects images and unknown actions', () async {
+      final image = Uri.parse('http://192.168.1.20/a.jpg');
+      final metadata =
+          '<DIDL-Lite xmlns="urn:schemas-upnp-org:metadata-1-0/DIDL-Lite/" '
+          'xmlns:dc="http://purl.org/dc/elements/1.1/" '
+          'xmlns:upnp="urn:schemas-upnp-org:metadata-1-0/upnp/">'
+          '<item id="1" parentID="0" restricted="1"><dc:title>a</dc:title>'
+          '<upnp:class>object.item.imageItem.photo</upnp:class>'
+          '<res protocolInfo="http-get:*:image/jpeg:*">$image</res>'
+          '</item></DIDL-Lite>';
+      await expectLater(
+        client.setUri(image, metadata),
+        throwsA(isA<UpnpFault>().having((f) => f.code, 'code', 714)),
+      );
+      expect(launched, isEmpty);
+    });
+
+    test('accepts event subscriptions', () async {
+      final http = HttpClient();
+      final request = await http.openUrl(
+        'SUBSCRIBE',
+        Uri.parse('http://127.0.0.1:${service.port}/dlna/AVTransport/event'),
+      );
+      request.headers
+        ..set('CALLBACK', '<http://127.0.0.1:9/notify>')
+        ..set('NT', 'upnp:event')
+        ..set('TIMEOUT', 'Second-300');
+      final response = await request.close();
+      await response.drain<void>();
+      http.close(force: true);
+      expect(response.statusCode, 200);
+      expect(response.headers.value('SID'), startsWith('uuid:'));
+      expect(response.headers.value('TIMEOUT'), 'Second-300');
+    });
+  });
+
+  group('cast session', castSessionTests);
+}
+
+class _EmbyTransport implements EmbyTransport {
+  final requests = <String>[];
+
+  @override
+  Future<EmbyTransportResponse> send(
+    EmbyRoute route,
+    Uri uri, {
+    required String method,
+    Map<String, String> headers = const {},
+    Uint8List? body,
+    CancelToken? cancelToken,
+  }) async {
+    requests.add('$method ${uri.path}');
+    final payload = uri.path.endsWith('/PlaybackInfo')
+        ? {
+            'PlaySessionId': 'cast-session',
+            'MediaSources': [
+              {
+                'Id': 'source',
+                'Container': 'mkv',
+                'SupportsDirectPlay': true,
+                'RunTimeTicks': const Duration(minutes: 20).inMicroseconds * 10,
+              },
+            ],
+          }
+        : const <String, Object?>{};
+    return EmbyTransportResponse(
+      statusCode: uri.path.contains('/Sessions/') ? 204 : 200,
+      headers: const {},
+      body: Uint8List.fromList(utf8.encode(jsonEncode(payload))),
+    );
+  }
+
+  @override
+  void close() {}
+}
+
+void castSessionTests() {
+  test('casts an Emby title to a renderer and reports progress', () async {
+    final service = DlnaRendererService.instance;
+    final target = _Target();
+    final transport = _EmbyTransport();
+    final store = EmbyStore(executor: NativeDatabase.memory());
+    final account = EmbyAccount(
+      serverId: 'server',
+      userId: 'user',
+      serverName: 'Emby',
+      userName: 'viewer',
+      token: 'secret-token',
+      route: EmbyRoute(baseUri: Uri.parse('http://emby.local:8096/emby')),
+      deviceId: 'device',
+    );
+    DlnaMedia? cast;
+    service.launcher = (media) async {
+      cast = media;
+      service.attach(target);
+      service.report(
+        DlnaTransport.playing,
+        const Duration(seconds: 1),
+        const Duration(minutes: 20),
+      );
+    };
+    await service.start(name: 'TV', udn: 'uuid:tv', advertise: false);
+    final location = Uri.parse(
+      'http://127.0.0.1:${service.port}/dlna/description.xml',
+    );
+    final http = HttpClient();
+    final body = await (await (await http.getUrl(
+      location,
+    )).close()).transform(utf8.decoder).join();
+    http.close();
+    final session = DlnaCastSession(
+      api: EmbyApi(transport: transport),
+      store: store,
+      account: account,
+      device: parseDeviceDescription(body, location),
+      item: const EmbyItem(id: 'movie', name: '电影', type: 'Movie'),
+    );
+    addTearDown(() async {
+      session.dispose();
+      service.detach(target);
+      await service.stop();
+      await store.close();
+    });
+
+    await session.begin(start: const Duration(seconds: 30));
+    expect(session.viaRelay, isFalse);
+    final uri = cast!.uri;
+    expect(uri.path, '/emby/Videos/movie/stream.mkv');
+    expect(uri.queryParameters['api_key'], 'secret-token');
+    expect(uri.queryParameters['MediaSourceId'], 'source');
+    expect(cast!.item?.title, '电影');
+
+    // The poll sees PLAYING, reports the start to Emby and seeks to resume.
+    await Future<void>.delayed(const Duration(milliseconds: 2500));
+    expect(session.phase, CastPhase.playing);
+    expect(target.calls, contains('seek 30'));
+    expect(transport.requests, contains('POST /emby/Sessions/Playing'));
+
+    await session.pause();
+    await session.stop();
+    expect(target.calls, containsAllInOrder(['pause', 'stop']));
+    await Future<void>.delayed(const Duration(milliseconds: 200));
+    expect(transport.requests, contains('POST /emby/Sessions/Playing/Stopped'));
+  });
+}

@@ -9,6 +9,7 @@ import '../cloud/remote.dart';
 import '../emby/emby.dart';
 import '../ui/app_controller.dart';
 import '../ui/connection_routes.dart';
+import '../ui/dlna_view.dart';
 import '../ui/widgets.dart';
 import 'android_player.dart';
 import 'desktop_player.dart';
@@ -693,6 +694,12 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
                                     onPressed: _info,
                                     child: Text(plan.mode.label),
                                   ),
+                                if (!_tv)
+                                  IconButton(
+                                    tooltip: '投屏到 DLNA 设备',
+                                    onPressed: _castToDlna,
+                                    icon: const Icon(Icons.cast_rounded),
+                                  ),
                                 TextButton.icon(
                                   onPressed: _switchingRoute
                                       ? null
@@ -774,6 +781,32 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
       ),
     ),
   );
+
+  /// Hands the current title over to a DLNA renderer at the same position.
+  Future<void> _castToDlna() async {
+    _dialogOpen = true;
+    _reveal();
+    final device = await pickDlnaRenderer(context).whenComplete(() {
+      _dialogOpen = false;
+      if (mounted) _armHide();
+    });
+    if (device == null || !mounted) return;
+    final navigator = Navigator.of(context);
+    final item = _player.item;
+    final queue = _player.queue;
+    final account = _player.account;
+    final position = _player.position;
+    navigator.pop();
+    await castToDlna(
+      navigator.context,
+      controller: widget.controller,
+      account: account,
+      item: item,
+      queue: queue,
+      device: device,
+      start: position,
+    );
+  }
 
   Future<void> _closeFromRemote() async {
     if (!mounted) return;

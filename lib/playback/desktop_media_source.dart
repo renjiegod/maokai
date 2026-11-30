@@ -9,18 +9,29 @@ import '../emby/emby.dart';
 
 /// A private HTTP endpoint keeps Emby credentials inside the app when libmpv
 /// opens media, including ranges, HLS children and external subtitles.
+///
+/// DLNA casting binds it to the local network instead of loopback so a TV can
+/// read the stream through this device; paths stay unguessable per session.
 class DesktopMediaSource {
   DesktopMediaSource({
     required this.route,
     required this.headers,
     String? diagnosticId,
+    InternetAddress? bindAddress,
+    String? advertisedHost,
+    this.operation = '桌面媒体转发',
   }) : _diagnosticId = diagnosticId ?? DiagnosticLog.newId(),
+       _bindAddress = bindAddress ?? InternetAddress.loopbackIPv4,
+       _host = advertisedHost ?? '127.0.0.1',
        _client = createDesktopHttpClient(route)
          ..autoUncompress = false
          ..connectionTimeout = const Duration(seconds: 12);
 
   final EmbyRoute route;
   final Map<String, String> headers;
+  final String operation;
+  final InternetAddress _bindAddress;
+  final String _host;
   final String _diagnosticId;
   final HttpClient _client;
   final _targets = <String, _MediaResource>{};
@@ -40,7 +51,7 @@ class DesktopMediaSource {
   }
 
   Future<void> start() async {
-    _server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+    _server = await HttpServer.bind(_bindAddress, 0);
     _server!.listen((request) => unawaited(_serve(request)));
   }
 
@@ -60,7 +71,7 @@ class DesktopMediaSource {
       _targets[key] = _MediaResource(upstream, hls);
       return Uri(
         scheme: 'http',
-        host: '127.0.0.1',
+        host: _host,
         port: server.port,
         pathSegments: [_session, key, filename],
       );
@@ -159,9 +170,24 @@ class DesktopMediaSource {
           HttpHeaders.contentLengthHeader,
           HttpHeaders.contentRangeHeader,
           HttpHeaders.acceptRangesHeader,
+          'contentFeatures.dlna.org',
+          'transferMode.dlna.org',
         ]) {
           final values = upstream.headers[header];
           if (values != null) response.headers.set(header, values);
+        }
+        // Some DLNA TVs refuse a stream without these answers.
+        if (request.headers.value('getcontentFeatures.dlna.org') == '1' &&
+            upstream.headers.value('contentFeatures.dlna.org') == null) {
+          response.headers.set(
+            'contentFeatures.dlna.org',
+            'DLNA.ORG_OP=01;DLNA.ORG_CI=0;'
+                'DLNA.ORG_FLAGS=01700000000000000000000000000000',
+          );
+        }
+        if (request.headers.value('transferMode.dlna.org') != null &&
+            upstream.headers.value('transferMode.dlna.org') == null) {
+          response.headers.set('transferMode.dlna.org', 'Streaming');
         }
         if (request.method == 'GET') {
           await response.addStream(upstream);
@@ -233,7 +259,7 @@ class DesktopMediaSource {
     }
     _lastFailure = DiagnosticLog.shared.record(
       id: _diagnosticId,
-      operation: '桌面媒体转发',
+      operation: operation,
       code: code,
       message: message,
       statusCode: statusCode,

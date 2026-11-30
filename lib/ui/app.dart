@@ -6,10 +6,15 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../cloud/cloud_controller.dart';
 import '../cloud/remote.dart';
+import '../dlna/dlna_player_page.dart';
+import '../dlna/receiver_settings.dart';
+import '../dlna/renderer_service.dart';
+import '../playback/playback_remote.dart';
 import '../emby/emby.dart';
 import '../updates/update_controller.dart';
 import 'app_controller.dart';
 import 'cloud_view.dart';
+import 'dlna_view.dart';
 import 'library_views.dart';
 import 'media_detail.dart';
 import 'server_form.dart';
@@ -30,12 +35,17 @@ class MaokaiApp extends ConsumerStatefulWidget {
 class _MaokaiAppState extends ConsumerState<MaokaiApp> {
   AppLifecycleListener? _lifecycle;
   Timer? _updateTimer;
+  final _navigator = GlobalKey<NavigatorState>();
 
   @override
   void initState() {
     super.initState();
     // Signs in to maokai-server and keeps the remote-control link open.
     ref.read(cloudControllerProvider);
+    DlnaRendererService.instance.launcher = _playDlna;
+    unawaited(
+      DlnaReceiverSettings.instance.load(television: widget.television),
+    );
     final updates = ref.read(updateControllerProvider);
     if (!updates.configured) return;
     void check() => unawaited(updates.check(automatic: true));
@@ -50,9 +60,30 @@ class _MaokaiAppState extends ConsumerState<MaokaiApp> {
 
   @override
   void dispose() {
+    if (DlnaRendererService.instance.launcher == _playDlna) {
+      DlnaRendererService.instance.launcher = null;
+    }
     _updateTimer?.cancel();
     _lifecycle?.dispose();
     super.dispose();
+  }
+
+  /// Opens what a DLNA controller cast to this device.
+  Future<void> _playDlna(DlnaMedia media) async {
+    final navigator = _navigator.currentState;
+    if (navigator == null) return;
+    // Only one player at a time: close an Emby title that is playing here.
+    final playing = RemotePlayback.instance.active;
+    if (playing is PlaybackRemote) await playing.stop();
+    navigator.popUntil((route) => route.isFirst);
+    unawaited(
+      navigator.push<void>(
+        MaterialPageRoute(
+          builder: (_) =>
+              DlnaPlayerPage(media: media, television: widget.television),
+        ),
+      ),
+    );
   }
 
   @override
@@ -60,6 +91,7 @@ class _MaokaiAppState extends ConsumerState<MaokaiApp> {
     final controller = ref.watch(appControllerProvider);
     final television = widget.television;
     return MaterialApp(
+      navigatorKey: _navigator,
       title: 'Maokai',
       debugShowCheckedModeBanner: false,
       theme: maokaiTheme(television: television),
@@ -429,7 +461,13 @@ class _LibraryShellState extends State<_LibraryShell> {
       ),
       floatingActionButton: wide || _television
           ? null
-          : const RemoteShortcut(floating: true),
+          : const Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                DlnaCastShortcut(floating: true),
+                RemoteShortcut(floating: true),
+              ],
+            ),
       bottomNavigationBar: wide
           ? null
           : NavigationBar(
@@ -517,6 +555,7 @@ class _LibraryShellState extends State<_LibraryShell> {
                   },
                 ),
               ),
+              if (!_television) const DlnaCastShortcut(),
               if (!_television) const RemoteShortcut(),
               const UpdateEntry(noticeOnly: true),
               const Divider(),

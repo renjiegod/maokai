@@ -7,7 +7,10 @@ import '../cloud/cloud_api.dart';
 import '../cloud/cloud_controller.dart';
 import '../cloud/cloud_sync.dart';
 import '../cloud/remote.dart';
+import '../dlna/upnp.dart';
 import '../emby/emby.dart';
+import 'app_controller.dart';
+import 'dlna_view.dart';
 import 'theme.dart';
 import 'widgets.dart';
 
@@ -830,7 +833,8 @@ class _RemoteControlPageState extends ConsumerState<RemoteControlPage> {
   }
 }
 
-/// "投放" on the detail page: plays the title on another device of the account.
+/// "投放" on the detail page: plays the title on another Maokai device of the
+/// account or on a DLNA renderer of the local network.
 class CastButton extends ConsumerWidget {
   const CastButton({super.key, required this.account, required this.item});
 
@@ -839,46 +843,66 @@ class CastButton extends ConsumerWidget {
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
+    if (!item.isPlayable) return const SizedBox.shrink();
     final cloud = ref.watch(cloudControllerProvider);
-    return ListenableBuilder(
-      listenable: cloud,
-      builder: (context, _) {
-        if (!item.isPlayable || cloud.otherDevices.isEmpty) {
-          return const SizedBox.shrink();
-        }
-        return OutlinedButton.icon(
-          onPressed: () => _choose(context, cloud),
-          icon: const Icon(Icons.cast_rounded),
-          label: const Text('投放'),
-        );
-      },
+    return OutlinedButton.icon(
+      onPressed: () => _choose(context, ref, cloud),
+      icon: const Icon(Icons.cast_rounded),
+      label: const Text('投放'),
     );
   }
 
-  Future<void> _choose(BuildContext context, CloudController cloud) async {
-    final device = await showModalBottomSheet<CloudDevice>(
+  Future<void> _choose(
+    BuildContext context,
+    WidgetRef ref,
+    CloudController cloud,
+  ) async {
+    final target = await showModalBottomSheet<Object>(
       context: context,
       showDragHandle: true,
+      isScrollControlled: true,
       builder: (context) => SafeArea(
-        child: ListenableBuilder(
-          listenable: cloud,
-          builder: (context, _) => ListView(
-            shrinkWrap: true,
-            children: [
-              const ListTile(title: Text('在哪台设备上播放？')),
-              for (final device in cloud.otherDevices)
-                ListTile(
-                  leading: Icon(deviceIcon(device.kind)),
-                  title: Text(device.name),
-                  subtitle: Text(_deviceSummary(device)),
-                  onTap: () => Navigator.of(context).pop(device),
+        child: SingleChildScrollView(
+          child: ListenableBuilder(
+            listenable: cloud,
+            builder: (context, _) => Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                const ListTile(title: Text('在哪台设备上播放？')),
+                if (cloud.signedIn && cloud.otherDevices.isNotEmpty) ...[
+                  const ListTile(dense: true, title: Text('Maokai 设备')),
+                  for (final device in cloud.otherDevices)
+                    ListTile(
+                      leading: Icon(deviceIcon(device.kind)),
+                      title: Text(device.name),
+                      subtitle: Text(_deviceSummary(device)),
+                      onTap: () => Navigator.of(context).pop(device),
+                    ),
+                  const Divider(),
+                ],
+                DlnaDeviceList(
+                  onPick: (device) => Navigator.of(context).pop(device),
                 ),
-            ],
+              ],
+            ),
           ),
         ),
       ),
     );
-    if (device == null || !context.mounted) return;
+    if (!context.mounted) return;
+    if (target is UpnpDevice) {
+      await castToDlna(
+        context,
+        controller: ref.read(appControllerProvider),
+        account: account,
+        item: item,
+        device: target,
+      );
+      return;
+    }
+    if (target is! CloudDevice) return;
+    final device = target;
     showMessage(context, '正在让 ${device.name} 播放…');
     await _guard(context, '投放到其他设备', () async {
       await cloud.sendCommand(device.id, 'playItem', {

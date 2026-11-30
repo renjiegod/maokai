@@ -154,6 +154,11 @@ internal class PlayerBridge(
                     require(speed.isFinite() && speed in 0.25f..4f)
                     player.setPlaybackSpeed(speed)
                 }
+                "volume" -> {
+                    val volume = call.argument<Number>("volume")?.toFloat() ?: throw IllegalArgumentException()
+                    require(volume.isFinite())
+                    player.volume = volume.coerceIn(0f, 1f)
+                }
                 "audioTrack" -> session.selectTrack(C.TRACK_TYPE_AUDIO, call.argument<String>("id"))
                 "subtitleTrack" -> session.selectTrack(C.TRACK_TYPE_TEXT, call.argument<String>("id"))
                 "pictureInPicture" -> enterPictureInPicture(session, player)
