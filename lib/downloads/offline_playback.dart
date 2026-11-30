@@ -31,32 +31,33 @@ class OfflinePlayback extends DirectPlayback {
   /// Opens [task] with the downloaded episodes of its series as the queue,
   /// so the previous, next and auto-next episodes play offline too. Each
   /// title starts from the newer of its offline and server progress.
-  static OfflineSession session(DownloadManager downloads, DownloadTask task) {
-    final episodes = task.isEpisode
-        ? (downloads
-              .completed(task.accountKey)
-              .where(
-                (entry) =>
-                    entry.isEpisode &&
-                    (entry.item.seriesId ?? entry.item.seriesName) ==
-                        (task.item.seriesId ?? task.item.seriesName),
-              )
-              .toList()
-            ..sort(compareEpisodes))
-        : [task];
-    EmbyItem playable(DownloadTask entry) {
-      final state = downloads.resumeState(entry);
-      return entry.withProgress(
-        positionTicks: state.positionTicks,
-        played: state.played,
-      );
+  static Future<OfflineSession> session(
+    DownloadManager downloads,
+    DownloadTask task,
+  ) async {
+    final series = task.item.seriesId ?? task.item.seriesName;
+    final episodes = <DownloadTask>[task];
+    if (task.isEpisode) {
+      for (final entry in downloads.completed(task.accountKey)) {
+        if (entry == task ||
+            !entry.isEpisode ||
+            (entry.item.seriesId ?? entry.item.seriesName) != series) {
+          continue;
+        }
+        // Episodes whose file was deleted would need the server.
+        final path = entry.filePath;
+        if (path != null && await File(path).exists()) episodes.add(entry);
+      }
+      episodes.sort(compareEpisodes);
     }
-
-    final queue = [for (final entry in episodes) playable(entry)];
-    final item = queue.firstWhere(
-      (entry) => entry.id == task.itemId,
-      orElse: () => playable(task),
-    );
+    final queue = [
+      for (final entry in episodes)
+        entry.withProgress(
+          positionTicks: downloads.resumeState(entry).positionTicks,
+          played: downloads.resumeState(entry).played,
+        ),
+    ];
+    final item = queue.firstWhere((entry) => entry.id == task.itemId);
     return OfflineSession(
       item: item,
       queue: queue,
