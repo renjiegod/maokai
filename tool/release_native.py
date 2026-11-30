@@ -3,7 +3,7 @@
 import hashlib
 import json
 import os
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 import platform
 import re
 import shutil
@@ -11,6 +11,15 @@ import tempfile
 from urllib.parse import urljoin, urlsplit
 from urllib.request import url2pathname
 from zipfile import is_zipfile
+
+# media_kit_libs_android_video downloads these libmpv archives while Gradle
+# configures it and checks only their MD5, so the release pins SHA-256 too.
+ANDROID_LIBMPV_SHA256 = {
+    "libmpv-android-video-v1.1.7-default-arm64-v8a.jar": "4363dfa5d3d415b91c1f16f6fb90c3fe59a77dfd3f9b824d2b24b492d6b09df9",
+    "libmpv-android-video-v1.1.7-default-armeabi-v7a.jar": "8ead114fc5a43348d89dc0eb8f41823e549b15115c29f73ee26973f973620995",
+    "libmpv-android-video-v1.1.7-default-x86_64.jar": "90268cd15f0766e07fb8e427388c621161177c9eb343c544f327bd63232bb236",
+    "libmpv-android-video-v1.1.7-default-x86.jar": "94c13cb6188b774710e5e487afff6e500c4af504df74b2494d7b12cf9be8a66a",
+}
 
 
 def file_hash(path, algorithm="sha256"):
@@ -100,8 +109,30 @@ def _prepare_gradle(root, cache):
     _cache_file(directory / name, cache, name, is_zipfile)
 
 
+def _prepare_android_libmpv(root, cache):
+    script = (_package_path(root, "media_kit_libs_android_video") / "android/build.gradle").read_text(encoding="utf-8")
+    downloads = re.findall(
+        r'"url":\s*"([^"]+)",\s*"md5":\s*"([0-9a-f]{32})",\s*"destination":\s*file\("\$buildDir/([^"]+)"\)', script
+    )
+    if not downloads:
+        raise ValueError("无法从 media_kit_libs_android_video 读取 libmpv 下载列表。")
+    # android/build.gradle.kts moves each plugin's build directory to build/<plugin>.
+    build = root / "build/media_kit_libs_android_video"
+    for url, md5, destination in downloads:
+        version, archive = PurePosixPath(urlsplit(url).path).parts[-2:]
+        name = f"libmpv-android-video-{version}-{archive}"
+        expected = ANDROID_LIBMPV_SHA256.get(name)
+        if expected is None:
+            raise ValueError(f"发布工具未锁定 {name} 的 SHA-256。")
+        _cache_file(
+            build / destination, cache, name, lambda file: file_hash(file, "md5") == md5 and file_hash(file) == expected
+        )
+
+
 def _prepare_media_kit(root, cache, target):
-    if target == "macos":
+    if target == "android":
+        _prepare_android_libmpv(root, cache)
+    elif target == "macos":
         package = _package_path(root, "media_kit_libs_macos_video") / "macos"
         makefile = (package / "Makefile").read_text(encoding="utf-8")
         version = re.search(r"^MPV_XCFRAMEWORKS_VERSION=(\S+)", makefile, re.MULTILINE)[1]
@@ -121,5 +152,4 @@ def prepare_native_assets(root, cache, target, *, android_x64=False):
     _prepare_sqlite(root, cache, target, android_x64)
     if target == "android":
         _prepare_gradle(root, cache)
-    else:
-        _prepare_media_kit(root, cache, target)
+    _prepare_media_kit(root, cache, target)

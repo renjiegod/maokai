@@ -7,9 +7,49 @@ import 'package:media_kit_video/media_kit_video.dart';
 import 'desktop_media_source.dart';
 import 'player_engine.dart';
 
-class DesktopPlayer extends PlayerEngine {
-  DesktopPlayer() {
-    _controller = VideoController(_player);
+/// Platform settings for [MediaKitPlayer].
+class MediaKitSetup {
+  const MediaKitSetup({
+    this.player = const PlayerConfiguration(),
+    this.video = const VideoControllerConfiguration(),
+    this.properties = _noProperties,
+    this.capabilities = _desktopCapabilities,
+    this.recoverableErrors,
+  });
+
+  final PlayerConfiguration player;
+  final VideoControllerConfiguration video;
+
+  /// mpv properties set once before the first title opens.
+  final Future<Map<String, String>> Function() properties;
+
+  /// Reported to the Emby device profile; read again for every title.
+  final FutureOr<Map<String, Object?>> Function() capabilities;
+
+  /// mpv errors that playback recovers from by itself, such as a hardware
+  /// decoder failing to start before mpv decodes in software.
+  final RegExp? recoverableErrors;
+
+  static Future<Map<String, String>> _noProperties() async => const {};
+
+  static Map<String, Object?> _desktopCapabilities() => const {
+    'hasHevc': true,
+    'hasAv1': true,
+    'hasAc3': true,
+    'hasEac3': true,
+    'hasDts': true,
+    'ass': true,
+    'pgs': true,
+  };
+}
+
+/// libmpv through media_kit: the desktop engine, and the mpv kernel on
+/// Android with the settings from `mpv_player.dart`.
+class MediaKitPlayer extends PlayerEngine {
+  MediaKitPlayer({MediaKitSetup setup = const MediaKitSetup()})
+    : _setup = setup,
+      _player = Player(configuration: setup.player) {
+    _controller = VideoController(_player, configuration: setup.video);
     for (final stream in [
       _player.stream.playing,
       _player.stream.buffering,
@@ -26,7 +66,8 @@ class DesktopPlayer extends PlayerEngine {
     _subscriptions.add(_player.stream.error.listen(_onError));
   }
 
-  final _player = Player();
+  final MediaKitSetup _setup;
+  final Player _player;
   late final VideoController _controller;
   final _snapshots = StreamController<PlayerSnapshot>.broadcast();
   final _subscriptions = <StreamSubscription<dynamic>>[];
@@ -36,6 +77,7 @@ class DesktopPlayer extends PlayerEngine {
   List<PlayerSubtitle> _subtitles = const [];
   String? _external;
   int _generation = -1;
+  bool _configured = false;
   bool _active = false;
   bool _firstFrame = false;
 
@@ -71,15 +113,8 @@ class DesktopPlayer extends PlayerEngine {
   Future<void> fit(VideoFit value) async => _fit.value = value;
 
   @override
-  Future<Map<String, Object?>> capabilities() async => const {
-    'hasHevc': true,
-    'hasAv1': true,
-    'hasAc3': true,
-    'hasEac3': true,
-    'hasDts': true,
-    'ass': true,
-    'pgs': true,
-  };
+  Future<Map<String, Object?>> capabilities() async =>
+      await _setup.capabilities();
 
   bool _displayTrack(String id) => id != 'auto' && id != 'no';
 
@@ -155,6 +190,7 @@ class DesktopPlayer extends PlayerEngine {
   }
 
   void _onError(String error) {
+    if (_setup.recoverableErrors?.hasMatch(error) ?? false) return;
     final relay = _source?.recentFailure;
     final value = error.toLowerCase();
     final code =
@@ -181,6 +217,12 @@ class DesktopPlayer extends PlayerEngine {
     if (platform is NativePlayer) {
       // Let the local relay finish its upstream connection and response waits.
       await platform.setProperty('network-timeout', '35');
+      if (!_configured) {
+        for (final property in (await _setup.properties()).entries) {
+          await platform.setProperty(property.key, property.value);
+        }
+        _configured = true;
+      }
     }
     Uri localUrl = request.url;
     if (request.relay) {
@@ -313,4 +355,9 @@ class DesktopPlayer extends PlayerEngine {
       _fit.dispose();
     }
   }
+}
+
+/// libmpv on macOS and Windows.
+class DesktopPlayer extends MediaKitPlayer {
+  DesktopPlayer();
 }

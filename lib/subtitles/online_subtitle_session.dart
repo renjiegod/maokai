@@ -57,6 +57,7 @@ class OnlineSubtitleSession extends ChangeNotifier {
   bool _started = false;
   bool _disposed = false;
   Timer? _reattach;
+  Timer? _autoTimer;
 
   OnlineSubtitleSettings get settings => extras.subtitleSettings.settings;
   String get _serverKey => player.account.serverId;
@@ -115,9 +116,8 @@ class OnlineSubtitleSession extends ChangeNotifier {
         player.error == null) {
       _autoDone = true;
       final generation = _generation;
-      unawaited(
-        Future<void>.delayed(extras.autoDelay, () => _auto(generation)),
-      );
+      _autoTimer?.cancel();
+      _autoTimer = Timer(extras.autoDelay, () => unawaited(_auto(generation)));
     }
   }
 
@@ -360,6 +360,7 @@ class OnlineSubtitleSession extends ChangeNotifier {
   void dispose() {
     _disposed = true;
     _reattach?.cancel();
+    _autoTimer?.cancel();
     if (_started) player.removeListener(_onPlayer);
     super.dispose();
   }

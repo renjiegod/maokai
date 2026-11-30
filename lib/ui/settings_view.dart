@@ -2,6 +2,7 @@ import 'package:material_ui/material_ui.dart';
 
 import '../danmaku/danmaku_settings_page.dart';
 import '../emby/emby.dart';
+import '../playback/engine_factory.dart';
 import 'app_controller.dart';
 import 'app_lock_view.dart';
 import 'cloud_view.dart';
@@ -278,6 +279,32 @@ class _SettingsViewState extends State<SettingsView> {
                 ],
               ),
             ),
+            if (PlayerEngines.platform.android)
+              ListTile(
+                contentPadding: EdgeInsets.zero,
+                title: const Text('播放内核'),
+                subtitle: const Text('mpv 能直接播放更多音视频格式和 ASS 特效字幕'),
+                trailing: DropdownButton<PlayerKernel>(
+                  value: _controller.playerKernel,
+                  onChanged: _working
+                      ? null
+                      : (kernel) => _action(
+                          '更新播放内核',
+                          () => _controller.updatePlayerKernel(kernel!),
+                        ),
+                  items: [
+                    for (final kernel in PlayerKernel.values)
+                      DropdownMenuItem(
+                        value: kernel,
+                        child: Text(
+                          kernel == PlayerKernel.exoplayer
+                              ? '${kernel.label}（默认）'
+                              : kernel.label,
+                        ),
+                      ),
+                  ],
+                ),
+              ),
           ],
         ),
         if (!widget.television) ...[

@@ -8,6 +8,7 @@ import '../diagnostics.dart';
 import '../downloads/download_manager.dart';
 import '../downloads/download_repository.dart';
 import '../emby/emby.dart';
+import '../playback/engine_factory.dart';
 import 'client_preferences.dart';
 
 final appControllerProvider = Provider<AppController>((ref) {
@@ -57,6 +58,10 @@ class AppController extends ChangeNotifier {
   List<EmbyAccount> accounts = const [];
   EmbyAccount? account;
   PlaybackPreferences playback = const PlaybackPreferences();
+
+  /// The Android kernel new players use. It stays on this device; switching
+  /// kernels inside the player leaves it unchanged.
+  PlayerKernel playerKernel = PlayerKernel.exoplayer;
   bool loading = true;
   AppDiagnostic? startupError;
   int connectionVersion = 0;
@@ -77,6 +82,9 @@ class AppController extends ChangeNotifier {
         originalOnly: await _prefs.getBool('original_only') ?? false,
         autoplay: await _prefs.getBool('autoplay_next') ?? true,
         bitrate: await _prefs.getInt('playback_bitrate'),
+      );
+      playerKernel = PlayerKernel.parse(
+        await _prefs.getString('player_kernel'),
       );
     } catch (error, stack) {
       startupError = recordFailure(error, stack, operation: '读取本地账号和播放设置');
@@ -140,6 +148,12 @@ class AppController extends ChangeNotifier {
       await _prefs.setInt('playback_bitrate', bitrate);
     }
     playback = preferences;
+    _changed();
+  }
+
+  Future<void> updatePlayerKernel(PlayerKernel kernel) async {
+    await _prefs.setString('player_kernel', kernel.name);
+    playerKernel = kernel;
     _changed();
   }
 
