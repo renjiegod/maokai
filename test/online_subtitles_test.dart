@@ -446,7 +446,7 @@ void main() {
       );
     });
 
-    test('SubtitleCat opens result pages for Chinese downloads', () async {
+    test('SubtitleCat falls back to available languages', () async {
       const search = '''
 <html><body><table class="table sub-table"><thead><tr><th>Title</th></tr></thead>
 <tbody>
@@ -470,6 +470,7 @@ void main() {
       expect(results.map((r) => r.title), [
         'Movie.2020.1080p',
         'Movie & 2020 WEB',
+        'No Chinese',
       ]);
       expect(
         results.first.url.toString(),
@@ -477,9 +478,11 @@ void main() {
       );
       expect(results.first.language, 'zh-CN');
       expect(
-        results.last.url.toString(),
+        results[1].url.toString(),
         'https://subtitlecat.com/subs/2/Movie-zh.srt',
       );
+      expect(results.last.language, 'en');
+      expect(results.last.url.toString(), 'https://subtitlecat.com/x.srt');
       expect(
         web.requests.map((u) => u.host),
         isNot(contains('insecure.example')),

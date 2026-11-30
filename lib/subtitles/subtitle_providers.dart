@@ -216,7 +216,7 @@ List<OnlineSubtitleResult> parseXunleiResults(String body) {
 }
 
 /// SubtitleCat: machine-translated subtitles found by searching its site
-/// and opening the result pages for a Chinese download link.
+/// and opening each result page for an available download.
 class SubtitleCatProvider extends OnlineSubtitleProvider {
   SubtitleCatProvider(this.web);
 
@@ -341,18 +341,26 @@ List<({String title, Uri url})> parseSubtitleCatSearch(String html, Uri page) {
   return rows;
 }
 
-/// The Chinese download link of a SubtitleCat subtitle page: simplified,
-/// then generic, then traditional Chinese.
+/// Prefers Chinese, then English, then the first available translation.
 ({Uri url, String language})? subtitleCatDownloadLink(String html, Uri page) {
-  for (final language in const ['zh-CN', 'zh', 'zh-TW']) {
-    final tag = RegExp(
-      '<a\\b[^>]*\\bid\\s*=\\s*["\']download_${RegExp.escape(language)}["\'][^>]*>',
-      caseSensitive: false,
-    ).firstMatch(html);
-    final href = tag == null ? null : _attribute(tag[0]!, 'href');
+  final links = <String, ({Uri url, String language})>{};
+  final tags = RegExp(
+    r'''<a\b[^>]*\bid\s*=\s*["']download_([a-z]{2,3}(?:-[a-z0-9]+)*)["'][^>]*>''',
+    caseSensitive: false,
+  );
+  for (final tag in tags.allMatches(html)) {
+    final href = _attribute(tag[0]!, 'href');
     if (href == null || href.isEmpty || href == '#') continue;
     final url = page.resolve(href);
-    if (isPublicHttpsUrl(url)) return (url: url, language: language);
+    if (!isPublicHttpsUrl(url)) continue;
+    final language = tag[1]!;
+    links.putIfAbsent(
+      language.toLowerCase(),
+      () => (url: url, language: language),
+    );
   }
-  return null;
+  for (final preferred in const ['zh-cn', 'zh', 'zh-tw', 'en']) {
+    if (links[preferred] case final link?) return link;
+  }
+  return links.values.firstOrNull;
 }
