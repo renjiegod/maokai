@@ -5,6 +5,10 @@ import '../emby/emby.dart';
 import '../playback/player_page.dart';
 import 'app_controller.dart';
 import 'cloud_view.dart';
+import 'detail_widgets.dart';
+import 'media_info.dart';
+import 'media_widgets.dart';
+import 'navigation.dart';
 import 'theme.dart';
 import 'widgets.dart';
 
@@ -37,6 +41,12 @@ Future<void> openPlayer(
   );
 }
 
+typedef _SeriesData = ({List<EmbyItem> seasons, List<EmbyItem> episodes});
+
+/// The episode a series page offers to play and how to describe it.
+typedef SeriesTarget = ({EmbyItem episode, bool resume, String label});
+
+/// Movie, episode, series, season and collection details.
 class MediaDetailPage extends StatefulWidget {
   const MediaDetailPage({
     super.key,
@@ -49,6 +59,8 @@ class MediaDetailPage extends StatefulWidget {
 
   final AppController controller;
   final EmbyAccount account;
+
+  /// A season opens as its series with that season selected.
   final EmbyItem item;
   final bool television;
   final VoidCallback onChanged;
@@ -59,7 +71,10 @@ class MediaDetailPage extends StatefulWidget {
 
 class _MediaDetailPageState extends State<MediaDetailPage> {
   late Future<EmbyItem> _details;
-  Future<({List<EmbyItem> seasons, List<EmbyItem> episodes})>? _series;
+  Future<_SeriesData>? _series;
+  Future<({EmbyItem? episode})>? _nextUp;
+  Future<List<EmbyItem>>? _similar;
+  Future<List<EmbyItem>>? _children;
   bool? _favorite;
   bool? _played;
   bool _updating = false;
@@ -68,6 +83,7 @@ class _MediaDetailPageState extends State<MediaDetailPage> {
   String? _seasonId;
   int _localResumeTicks = 0;
   CancelToken? _request;
+  CancelToken? _extras;
 
   EmbyApi get _api => widget.controller.api;
   EmbyAccount get _account {
@@ -77,27 +93,81 @@ class _MediaDetailPageState extends State<MediaDetailPage> {
         : widget.account;
   }
 
+  BrowseScope get _scope => BrowseScope(
+    controller: widget.controller,
+    account: _account,
+    television: widget.television,
+    onChanged: widget.onChanged,
+  );
+
+  /// The series this page shows: the item itself, or a season's series.
+  String? get _seriesId => switch (widget.item.type) {
+    'Series' => widget.item.id,
+    'Season' => widget.item.seriesId ?? widget.item.parentId,
+    _ => null,
+  };
+
   @override
   void initState() {
     super.initState();
+    if (widget.item.type == 'Season') _seasonId = widget.item.id;
     _load();
+    _loadExtras();
   }
 
+  /// Loads what playback or marking can change: the item, its episodes and
+  /// the next episode to watch.
   void _load() {
-    final item = widget.item;
     _request?.cancel();
     final request = CancelToken();
     _request = request;
-    _details = _loadDetails(item.id, request);
-    if (item.type == 'Series') {
-      _series = _loadSeries(item.id, request);
-      _series?.ignore();
+    final seriesId = _seriesId;
+    _details = _loadDetails(seriesId ?? widget.item.id, request);
+    if (seriesId != null) {
+      _series = _loadSeries(seriesId, request)..ignore();
+      _nextUp = _loadNextUp(seriesId, request);
+    }
+  }
+
+  /// Loads the shelves that do not change while the page is open.
+  void _loadExtras() {
+    _extras?.cancel();
+    final request = CancelToken();
+    _extras = request;
+    final item = widget.item;
+    final similarId = switch (item.type) {
+      'Movie' || 'Series' || 'Video' || 'BoxSet' => item.id,
+      'Season' => _seriesId,
+      _ => null,
+    };
+    if (similarId != null) {
+      _similar = _api
+          .similar(_account, similarId, cancelToken: request)
+          .catchError((Object _) => const <EmbyItem>[]);
+    }
+    if (item.type == 'BoxSet') {
+      _children =
+          _api
+              .browse(
+                _account,
+                EmbyQuery(
+                  parentId: item.id,
+                  includeTypes: const [],
+                  recursive: false,
+                  sortBy: const ['ProductionYear', 'PremiereDate', 'SortName'],
+                ),
+                limit: 200,
+                cancelToken: request,
+              )
+              .then((page) => page.items)
+            ..ignore();
     }
   }
 
   @override
   void dispose() {
     _request?.cancel();
+    _extras?.cancel();
     super.dispose();
   }
 
@@ -114,15 +184,33 @@ class _MediaDetailPageState extends State<MediaDetailPage> {
     return item;
   }
 
-  Future<({List<EmbyItem> seasons, List<EmbyItem> episodes})> _loadSeries(
-    String seriesId,
-    CancelToken request,
-  ) async {
+  Future<_SeriesData> _loadSeries(String seriesId, CancelToken request) async {
     final rows = await Future.wait([
       _api.seasons(_account, seriesId, cancelToken: request),
       _api.episodes(_account, seriesId, cancelToken: request),
     ]);
-    return (seasons: rows[0], episodes: rows[1]);
+    return (
+      seasons: rows[0].where((season) => !season.isVirtual).toList(),
+      episodes: rows[1].where((episode) => !episode.isVirtual).toList(),
+    );
+  }
+
+  Future<({EmbyItem? episode})> _loadNextUp(
+    String seriesId,
+    CancelToken request,
+  ) async {
+    try {
+      final items = await _api.nextUp(
+        _account,
+        seriesId: seriesId,
+        limit: 1,
+        cancelToken: request,
+      );
+      return (episode: items.firstOrNull);
+    } catch (_) {
+      // The first unwatched episode stands in for the next one.
+      return (episode: null);
+    }
   }
 
   Future<void> _play(
@@ -136,7 +224,10 @@ class _MediaDetailPageState extends State<MediaDetailPage> {
       final seriesId = item.seriesId;
       if (queue.isEmpty && seriesId != null) {
         try {
-          queue = await _api.episodes(_account, seriesId);
+          queue = (await _api.episodes(
+            _account,
+            seriesId,
+          )).where((episode) => !episode.isVirtual).toList();
         } on EmbyException {
           // A title can still play if the server cannot supply its queue.
         }
@@ -162,6 +253,35 @@ class _MediaDetailPageState extends State<MediaDetailPage> {
     }
   }
 
+  /// Plays the next episode of the series, resolving it first when the
+  /// episode list is still loading.
+  Future<void> _playSeries() async {
+    if (_launching) return;
+    final series = _series;
+    if (series == null) return;
+    setState(() => _launching = true);
+    _SeriesData data;
+    try {
+      data = await series;
+    } catch (error, stack) {
+      final failure = recordFailure(error, stack, operation: '读取剧集列表');
+      if (mounted) {
+        setState(() => _launching = false);
+        showFailure(context, failure);
+      }
+      return;
+    }
+    final next = await _nextUp;
+    if (!mounted) return;
+    setState(() => _launching = false);
+    final target = seriesTarget(data.episodes, next?.episode);
+    if (target == null) {
+      showMessage(context, '这部剧还没有可播放的剧集');
+      return;
+    }
+    await _play(target.episode, queue: data.episodes, resume: target.resume);
+  }
+
   Future<void> _setFavorite(EmbyItem item) async {
     if (_updating) return;
     final value = !(_favorite ?? item.userData.isFavorite);
@@ -180,19 +300,23 @@ class _MediaDetailPageState extends State<MediaDetailPage> {
     }
   }
 
-  Future<void> _setPlayed(EmbyItem item) async {
+  Future<void> _setPlayed(EmbyItem item, {bool? value}) async {
     if (_updating) return;
-    final value = !(_played ?? item.userData.played);
+    final played =
+        value ??
+        !(item.id == _detailsId
+            ? _played ?? item.userData.played
+            : item.userData.played);
     setState(() => _updating = true);
     try {
-      await _api.setPlayed(_account, item.id, value);
+      await _api.setPlayed(_account, item.id, played);
       if (!mounted) return;
       setState(() {
-        _played = value;
+        if (item.id == _detailsId) _played = played;
         _load();
       });
       widget.onChanged();
-      if (value) {
+      if (played && item.isPlayable) {
         await widget.controller.store.saveResumePoint(_account, item.id, 0);
       }
     } catch (error, stack) {
@@ -201,6 +325,27 @@ class _MediaDetailPageState extends State<MediaDetailPage> {
     } finally {
       if (mounted) setState(() => _updating = false);
     }
+  }
+
+  String get _detailsId => _seriesId ?? widget.item.id;
+
+  Future<void> _open(EmbyItem item, {bool reload = false}) async {
+    await openItem(context, _scope, item);
+    if (reload && mounted) setState(_load);
+  }
+
+  Future<void> _openSeries(EmbyItem episode) {
+    final seriesId = episode.seriesId;
+    if (seriesId == null) return Future.value();
+    return _open(
+      EmbyItem(
+        id: seriesId,
+        name: episode.seriesName ?? '剧集',
+        type: 'Series',
+        primaryImageTag: episode.seriesPrimaryImageTag,
+      ),
+      reload: true,
+    );
   }
 
   Future<void> _chooseVersion(List<EmbyMediaSource> sources) async {
@@ -240,22 +385,74 @@ class _MediaDetailPageState extends State<MediaDetailPage> {
   }
 
   String _sourceName(EmbyMediaSource source) {
-    final video = source.streams
-        .where((stream) => stream.type == 'Video')
-        .firstOrNull;
+    final video = source.video;
     return [
       source.name ?? source.container?.toUpperCase() ?? '媒体版本',
-      if (video?.height != null) '${video!.height}p',
+      ?resolutionLabel(video),
+      ?dynamicRangeLabel(video),
+      ?sizeLabel(source.size),
     ].join(' · ');
+  }
+
+  Future<void> _episodeActions(EmbyItem episode, _SeriesData data) async {
+    final played = episode.userData.played;
+    final resumable = !played && episode.userData.positionTicks > 0;
+    final choice = await showDialog<String>(
+      context: context,
+      builder: (context) => SimpleDialog(
+        title: Text(episodeLabel(episode, withName: true)),
+        children: [
+          for (final (index, option) in [
+            (
+              id: 'play',
+              icon: Icons.play_arrow_rounded,
+              label: resumable ? '继续播放' : '播放',
+            ),
+            if (resumable)
+              (id: 'restart', icon: Icons.restart_alt_rounded, label: '从头播放'),
+            (
+              id: 'played',
+              icon: played
+                  ? Icons.remove_done_rounded
+                  : Icons.check_circle_outline_rounded,
+              label: played ? '标为未看' : '标为已看',
+            ),
+            (id: 'details', icon: Icons.info_outline_rounded, label: '查看详情'),
+          ].indexed)
+            ListTile(
+              autofocus: widget.television && index == 0,
+              leading: Icon(option.icon),
+              title: Text(option.label),
+              onTap: () => Navigator.pop(context, option.id),
+            ),
+        ],
+      ),
+    );
+    if (!mounted) return;
+    switch (choice) {
+      case 'play':
+        await _play(episode, queue: data.episodes, resume: !played);
+      case 'restart':
+        await _play(episode, queue: data.episodes, resume: false);
+      case 'played':
+        await _setPlayed(episode, value: !played);
+      case 'details':
+        await _open(episode, reload: true);
+    }
   }
 
   @override
   Widget build(BuildContext context) {
-    final gutter = pageGutter(context, widget.television);
+    final type = widget.item.type;
     return Scaffold(
       appBar: AppBar(
         leading: const BackButton(),
-        title: Text(widget.item.type == 'Series' ? '剧集详情' : '影片详情'),
+        title: Text(switch (type) {
+          'Series' || 'Season' => '剧集详情',
+          'Episode' => '单集详情',
+          'BoxSet' => '合集详情',
+          _ => '影片详情',
+        }),
       ),
       body: SafeArea(
         top: false,
@@ -271,15 +468,8 @@ class _MediaDetailPageState extends State<MediaDetailPage> {
                     )
                   : const Center(child: CircularProgressIndicator());
             }
-            return ListView(
-              padding: EdgeInsets.fromLTRB(gutter, 10, gutter, 38),
-              children: [
-                _feature(context, item),
-                if (item.type == 'Series') ...[
-                  const SizedBox(height: 28),
-                  _episodes(context),
-                ],
-              ],
+            return LayoutBuilder(
+              builder: (context, bounds) => _content(context, item, bounds),
             );
           },
         ),
@@ -287,88 +477,305 @@ class _MediaDetailPageState extends State<MediaDetailPage> {
     );
   }
 
-  Widget _feature(BuildContext context, EmbyItem item) {
-    final caption = mediaCaption(item);
-    final runtime = item.runtimeTicks;
-    final rating = item.communityRating;
-    final meta = [
-      if (caption.isNotEmpty) caption,
-      if (runtime != null && runtime >= 600000000) '${runtime ~/ 600000000} 分钟',
-      if (rating != null && rating > 0) '评分 ${rating.toStringAsFixed(1)}',
-    ].join('  ·  ');
+  Widget _content(BuildContext context, EmbyItem item, BoxConstraints bounds) {
+    final gutter = pageGutter(context, widget.television);
     final sources = item.mediaSources
         .where((source) => source.id.isNotEmpty)
         .toList();
     final source =
         sources.where((source) => source.id == _version).firstOrNull ??
         sources.firstOrNull;
+    final credits = mergeCredits(item.people).take(40).toList();
+    final sections = <Widget>[
+      if (_seriesId != null) _episodes(context),
+      if (item.type == 'BoxSet') _collection(context),
+      if (credits.isNotEmpty)
+        PersonShelf(
+          title: '演职员',
+          people: credits,
+          api: _api,
+          account: _account,
+          television: widget.television,
+          onOpen: _open,
+        ),
+      if (item.isPlayable && source != null)
+        MediaInfoCard(
+          source: source,
+          television: widget.television,
+          showPath: !widget.television,
+        ),
+    ];
+    return ListView(
+      padding: const EdgeInsets.only(bottom: 38),
+      children: [
+        _header(context, item, bounds.maxWidth, sources, source),
+        Padding(
+          padding: EdgeInsets.symmetric(horizontal: gutter),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              for (final section in sections) ...[
+                const SizedBox(height: 28),
+                section,
+              ],
+              _similarShelf(item),
+            ],
+          ),
+        ),
+      ],
+    );
+  }
+
+  Widget _header(
+    BuildContext context,
+    EmbyItem item,
+    double width,
+    List<EmbyMediaSource> sources,
+    EmbyMediaSource? source,
+  ) {
+    final wide = widget.television || width >= 760;
+    final gutter = pageGutter(context, widget.television);
+    final backdropType = EmbyApi.hasImage(item, 'Backdrop')
+        ? 'Backdrop'
+        : EmbyApi.hasImage(item, 'Thumb')
+        ? 'Thumb'
+        : null;
+    final episode = item.type == 'Episode';
+    final info = _info(context, item, wide, sources, source);
+    final poster = ClipRRect(
+      borderRadius: BorderRadius.circular(15),
+      child: AspectRatio(
+        aspectRatio: episode ? 16 / 9 : 2 / 3,
+        child: EmbyArtwork(
+          api: _api,
+          account: _account,
+          item: item,
+          width: episode ? 640 : 480,
+        ),
+      ),
+    );
+    if (wide) {
+      final posterWidth = episode
+          ? (width * 0.3).clamp(240.0, 360.0)
+          : (width * 0.2).clamp(170.0, 240.0);
+      return Stack(
+        children: [
+          if (backdropType != null)
+            Positioned.fill(
+              left: width * 0.28,
+              child: EmbyArtwork(
+                api: _api,
+                account: _account,
+                item: item,
+                type: backdropType,
+                width: 1280,
+                alignment: Alignment.topCenter,
+                placeholder: const SizedBox.shrink(),
+              ),
+            ),
+          const Positioned.fill(
+            child: DecoratedBox(
+              decoration: BoxDecoration(
+                gradient: LinearGradient(
+                  colors: [
+                    MaokaiColors.canvas,
+                    MaokaiColors.canvas,
+                    Color(0xD90C1318),
+                    Color(0x260C1318),
+                  ],
+                  stops: [0, 0.3, 0.55, 1],
+                ),
+              ),
+            ),
+          ),
+          const Positioned.fill(
+            child: DecoratedBox(
+              decoration: BoxDecoration(
+                gradient: LinearGradient(
+                  begin: Alignment.topCenter,
+                  end: Alignment.bottomCenter,
+                  colors: [Color(0x000C1318), MaokaiColors.canvas],
+                  stops: [0.62, 1],
+                ),
+              ),
+            ),
+          ),
+          Padding(
+            padding: EdgeInsets.fromLTRB(gutter, 14, gutter, 8),
+            child: Row(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                SizedBox(width: posterWidth, child: poster),
+                const SizedBox(width: 28),
+                Expanded(
+                  child: Padding(
+                    padding: const EdgeInsets.only(top: 6),
+                    child: info,
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ],
+      );
+    }
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        if (backdropType != null || episode)
+          AspectRatio(
+            aspectRatio: 16 / 9,
+            child: Stack(
+              fit: StackFit.expand,
+              children: [
+                EmbyArtwork(
+                  api: _api,
+                  account: _account,
+                  item: item,
+                  type: backdropType ?? 'Primary',
+                  width: 1000,
+                  alignment: Alignment.topCenter,
+                ),
+                const DecoratedBox(
+                  decoration: BoxDecoration(
+                    gradient: LinearGradient(
+                      begin: Alignment.topCenter,
+                      end: Alignment.bottomCenter,
+                      colors: [Color(0x000C1318), MaokaiColors.canvas],
+                      stops: [0.55, 1],
+                    ),
+                  ),
+                ),
+              ],
+            ),
+          )
+        else
+          Padding(
+            padding: const EdgeInsets.only(top: 10, bottom: 14),
+            child: Center(child: SizedBox(width: 150, child: poster)),
+          ),
+        Padding(
+          padding: EdgeInsets.fromLTRB(gutter, 4, gutter, 4),
+          child: info,
+        ),
+      ],
+    );
+  }
+
+  Widget _info(
+    BuildContext context,
+    EmbyItem item,
+    bool wide,
+    List<EmbyMediaSource> sources,
+    EmbyMediaSource? source,
+  ) {
     final favorite = _favorite ?? item.userData.isFavorite;
     final played = _played ?? item.userData.played;
     final canResume =
         !played && (item.userData.positionTicks > 0 || _localResumeTicks > 0);
-    return LayoutBuilder(
-      builder: (context, bounds) {
-        final wide = bounds.maxWidth >= 670;
-        final feature = Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            if (!wide) ...[
-              AspectRatio(
-                aspectRatio: 21 / 9,
-                child: ClipRRect(
-                  borderRadius: BorderRadius.circular(15),
-                  child: EmbyArtwork(
-                    api: _api,
-                    account: _account,
-                    item: item,
-                    type:
-                        item.backdropImageTag != null ||
-                            item.parentBackdropImageTag != null
-                        ? 'Backdrop'
-                        : 'Primary',
-                    width: 1000,
-                    alignment: Alignment.topCenter,
-                  ),
+    final episode = item.type == 'Episode';
+    final eyebrow = episode
+        ? [
+            if (item.seriesName?.isNotEmpty == true) item.seriesName!,
+            episodeLabel(item),
+          ].where((part) => part.isNotEmpty).join(' · ')
+        : '';
+    final links = [
+      for (final genre in item.genreItems.take(6))
+        LinkChip(
+          label: genre.name,
+          television: widget.television,
+          onTap: () => openQuery(
+            context,
+            _scope,
+            title: genre.name,
+            query: EmbyQuery(genreIds: [genre.id]),
+          ),
+        ),
+      if (item.genreItems.isEmpty)
+        for (final genre in item.genres.take(6))
+          LinkChip(label: genre, television: widget.television),
+      for (final studio in item.studios.take(3))
+        LinkChip(
+          label: studio.name,
+          television: widget.television,
+          onTap: studio.id.isEmpty
+              ? null
+              : () => openQuery(
+                  context,
+                  _scope,
+                  title: studio.name,
+                  query: EmbyQuery(studioIds: [studio.id]),
                 ),
-              ),
-              const SizedBox(height: 15),
-            ],
-            if (meta.isNotEmpty) ...[
-              Text(meta, style: const TextStyle(color: MaokaiColors.accent)),
-              const SizedBox(height: 8),
-            ],
-            Text(
-              item.name,
-              style: Theme.of(context).textTheme.displaySmall
-                  ?.copyWith(fontSize: wide ? 46 : 34),
+        ),
+    ];
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        if (eyebrow.isNotEmpty) ...[
+          Text(
+            eyebrow,
+            style: const TextStyle(
+              color: MaokaiColors.accent,
+              fontWeight: FontWeight.w500,
             ),
-            if (item.overview?.isNotEmpty == true) ...[
-              const SizedBox(height: 13),
-              Text(
-                item.overview!,
-                style: TextStyle(
-                  fontSize: wide ? 16 : 14,
-                  height: 1.6,
-                  color: MaokaiColors.muted,
+          ),
+          const SizedBox(height: 6),
+        ],
+        _title(context, item, wide),
+        const SizedBox(height: 10),
+        Wrap(
+          spacing: 14,
+          runSpacing: 6,
+          crossAxisAlignment: WrapCrossAlignment.center,
+          children: _meta(item, canResume),
+        ),
+        if (item.tagline?.isNotEmpty == true) ...[
+          const SizedBox(height: 12),
+          Text(
+            item.tagline!,
+            style: const TextStyle(
+              fontStyle: FontStyle.italic,
+              color: MaokaiColors.foreground,
+              fontSize: 15,
+            ),
+          ),
+        ],
+        if (item.overview?.isNotEmpty == true) ...[
+          const SizedBox(height: 10),
+          ExpandableText(
+            item.overview!,
+            maxLines: wide ? 4 : 5,
+            style: TextStyle(
+              fontSize: wide ? 15.5 : 14,
+              height: 1.6,
+              color: MaokaiColors.muted,
+            ),
+          ),
+        ],
+        if (links.isNotEmpty) ...[
+          const SizedBox(height: 12),
+          FocusTraversalGroup(
+            child: Wrap(spacing: 7, runSpacing: 7, children: links),
+          ),
+        ],
+        const SizedBox(height: 18),
+        FocusTraversalGroup(
+          child: Wrap(
+            spacing: 8,
+            runSpacing: 8,
+            children: [
+              if (item.isPlayable) ...[
+                FilledButton.icon(
+                  autofocus: widget.television,
+                  onPressed: _launching
+                      ? null
+                      : () => _play(item, resume: !played),
+                  icon: const Icon(Icons.play_arrow_rounded),
+                  label: Text(canResume ? '继续播放' : '播放'),
                 ),
-              ),
-            ],
-            const SizedBox(height: 18),
-            Wrap(
-              spacing: 8,
-              runSpacing: 8,
-              children: [
-                if (item.isPlayable)
-                  FilledButton.icon(
-                    autofocus: widget.television,
-                    onPressed: _launching
-                        ? null
-                        : () => _play(item, resume: !played),
-                    icon: const Icon(Icons.play_arrow_rounded),
-                    label: Text(canResume ? '继续播放' : '播放'),
-                  ),
-                if (item.isPlayable && canResume)
+                if (canResume)
                   OutlinedButton.icon(
                     onPressed: _launching
                         ? null
@@ -376,150 +783,422 @@ class _MediaDetailPageState extends State<MediaDetailPage> {
                     icon: const Icon(Icons.restart_alt_rounded),
                     label: const Text('从头播放'),
                   ),
-                if (item.isPlayable && !widget.television)
+                if (!widget.television)
                   CastButton(account: _account, item: item),
+              ] else if (_seriesId != null)
+                _seriesPlayButton(),
+              if (episode && item.seriesId != null)
                 OutlinedButton.icon(
-                  onPressed: _updating ? null : () => _setFavorite(item),
+                  onPressed: () => _openSeries(item),
+                  icon: const Icon(Icons.tv_rounded),
+                  label: const Text('前往剧集'),
+                ),
+              OutlinedButton.icon(
+                onPressed: _updating ? null : () => _setFavorite(item),
+                icon: Icon(
+                  favorite
+                      ? Icons.bookmark_rounded
+                      : Icons.bookmark_outline_rounded,
+                ),
+                label: Text(favorite ? '已收藏' : '收藏'),
+              ),
+              if (item.isPlayable || item.type == 'Series')
+                OutlinedButton.icon(
+                  onPressed: _updating ? null : () => _setPlayed(item),
                   icon: Icon(
-                    favorite
-                        ? Icons.bookmark_rounded
-                        : Icons.bookmark_outline_rounded,
+                    played
+                        ? Icons.check_circle_rounded
+                        : Icons.check_circle_outline_rounded,
                   ),
-                  label: Text(favorite ? '已收藏' : '收藏'),
+                  label: Text(played ? '已观看' : '标为已看'),
                 ),
-                if (item.isPlayable)
-                  OutlinedButton.icon(
-                    onPressed: _updating ? null : () => _setPlayed(item),
-                    icon: Icon(
-                      played
-                          ? Icons.check_circle_rounded
-                          : Icons.check_circle_outline_rounded,
-                    ),
-                    label: Text(played ? '已观看' : '标为已看'),
-                  ),
-                if (sources.length > 1)
-                  OutlinedButton.icon(
-                    onPressed: () => _chooseVersion(sources),
-                    icon: const Icon(Icons.layers_outlined),
-                    label: const Text('选择版本'),
-                  ),
-              ],
-            ),
-            if (sources.length > 1 && source != null) ...[
-              const SizedBox(height: 10),
-              Text(
-                _sourceName(source),
-                style: const TextStyle(color: MaokaiColors.muted),
-                maxLines: 2,
-                overflow: TextOverflow.ellipsis,
-              ),
+              if (sources.length > 1)
+                OutlinedButton.icon(
+                  onPressed: () => _chooseVersion(sources),
+                  icon: const Icon(Icons.layers_outlined),
+                  label: const Text('选择版本'),
+                ),
             ],
-          ],
-        );
-        if (!wide) return feature;
-        return Row(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            SizedBox(
-              width: bounds.maxWidth.clamp(160, 230).toDouble(),
-              child: AspectRatio(
-                aspectRatio: 2 / 3,
-                child: ClipRRect(
-                  borderRadius: BorderRadius.circular(15),
-                  child: EmbyArtwork(
-                    api: _api,
-                    account: _account,
-                    item: item,
-                    width: 470,
-                  ),
-                ),
-              ),
-            ),
-            const SizedBox(width: 27),
-            Expanded(
-              child: Padding(
-                padding: const EdgeInsets.symmetric(vertical: 12),
-                child: feature,
-              ),
-            ),
-          ],
-        );
-      },
+          ),
+        ),
+        if (sources.length > 1 && source != null) ...[
+          const SizedBox(height: 10),
+          Text(
+            _sourceName(source),
+            style: const TextStyle(color: MaokaiColors.muted),
+            maxLines: 2,
+            overflow: TextOverflow.ellipsis,
+          ),
+        ],
+      ],
     );
   }
 
-  Widget _episodes(BuildContext context) => FutureBuilder(
+  Widget _title(BuildContext context, EmbyItem item, bool wide) {
+    final text = Text(
+      item.name,
+      maxLines: 3,
+      overflow: TextOverflow.ellipsis,
+      style: Theme.of(context).textTheme.displaySmall
+          ?.copyWith(fontSize: wide ? 44 : 32, height: 1.12),
+    );
+    if (item.type == 'Episode' || !EmbyApi.hasImage(item, 'Logo')) return text;
+    return Semantics(
+      header: true,
+      label: item.name,
+      child: ConstrainedBox(
+        constraints: BoxConstraints(
+          maxHeight: wide ? 104 : 76,
+          maxWidth: wide ? 440 : 300,
+        ),
+        child: EmbyArtwork(
+          api: _api,
+          account: _account,
+          item: item,
+          type: 'Logo',
+          width: 800,
+          fit: BoxFit.contain,
+          alignment: Alignment.centerLeft,
+          placeholder: Align(alignment: Alignment.centerLeft, child: text),
+        ),
+      ),
+    );
+  }
+
+  List<Widget> _meta(EmbyItem item, bool canResume) {
+    final runtime = item.runtimeTicks ?? 0;
+    final rating = item.communityRating;
+    final critic = item.criticRating;
+    final remaining = canResume
+        ? runtime -
+              (item.userData.positionTicks > 0
+                  ? item.userData.positionTicks
+                  : _localResumeTicks)
+        : runtime;
+    final year = item.productionYear ?? item.premiereDate?.toUtc().year;
+    final endYear = item.endDate?.toUtc().year;
+    return [
+      if (item.type == 'Episode' && item.premiereDate != null)
+        MetaPill(label: dateLabel(item.premiereDate!))
+      else if (year != null)
+        MetaPill(
+          label:
+              item.type == 'Series' &&
+                  item.status == 'Ended' &&
+                  endYear != null &&
+                  endYear != year
+              ? '$year–$endYear'
+              : '$year',
+        ),
+      if (item.officialRating?.isNotEmpty == true)
+        MetaPill(label: item.officialRating!, outlined: true),
+      if (rating != null && rating > 0)
+        MetaPill(
+          icon: Icons.star_rounded,
+          label: rating.toStringAsFixed(1),
+          semanticLabel: '评分 ${rating.toStringAsFixed(1)}',
+        ),
+      if (critic != null && critic > 0)
+        MetaPill(
+          icon: Icons.thumb_up_alt_outlined,
+          label: '${critic.round()}%',
+          semanticLabel: '影评人好评率 ${critic.round()}%',
+        ),
+      if (item.isPlayable && runtime >= 600000000) ...[
+        MetaPill(label: runtimeLabel(runtime)),
+        if (remaining > 0)
+          MetaPill(
+            label: endTimeLabel(Duration(microseconds: remaining ~/ 10)),
+          ),
+      ],
+      if (item.type == 'Series') ...[
+        if (item.status == 'Continuing')
+          const MetaPill(label: '连载中')
+        else if (item.status == 'Ended')
+          const MetaPill(label: '已完结'),
+        if (item.childCount case final int seasons when seasons > 0)
+          MetaPill(label: '$seasons 季'),
+        if (item.recursiveItemCount case final int count when count > 0)
+          MetaPill(label: '$count 集'),
+      ],
+      if (item.type == 'BoxSet')
+        if (item.childCount case final int count when count > 0)
+          MetaPill(label: '$count 部'),
+      if (item.hasChineseSubtitles)
+        const MediaBadge(label: '中字', semanticLabel: '有中文字幕'),
+    ];
+  }
+
+  Widget _seriesPlayButton() => FutureBuilder<_SeriesData>(
+    future: _series,
+    builder: (context, series) => FutureBuilder<({EmbyItem? episode})>(
+      future: _nextUp,
+      builder: (context, next) {
+        final data = series.data;
+        final target = data == null || next.data == null
+            ? null
+            : seriesTarget(data.episodes, next.data!.episode);
+        return FilledButton.icon(
+          autofocus: widget.television,
+          onPressed: _launching ? null : _playSeries,
+          icon: const Icon(Icons.play_arrow_rounded),
+          label: Text(target?.label ?? '播放'),
+        );
+      },
+    ),
+  );
+
+  Widget _episodes(BuildContext context) => FutureBuilder<_SeriesData>(
     future: _series,
     builder: (context, snapshot) {
       final data = snapshot.data;
       if (data == null) {
         return snapshot.hasError
-            ? RetryMessage(error: snapshot.error, retry: () => setState(_load))
-            : const Center(child: CircularProgressIndicator());
+            ? RetryMessage(
+                error: snapshot.error,
+                retry: () => setState(_load),
+                autofocus: false,
+              )
+            : const Padding(
+                padding: EdgeInsets.all(20),
+                child: Center(child: CircularProgressIndicator()),
+              );
       }
-      final seasons = data.seasons;
-      final selected = _seasonId ?? seasons.firstOrNull?.id;
-      final selectedSeason = seasons
-          .where((season) => season.id == selected)
-          .firstOrNull;
-      final episodes = selectedSeason == null
-          ? data.episodes
-          : data.episodes
-                .where(
-                  (item) =>
-                      item.seasonId == selectedSeason.id ||
-                      (item.seasonId == null &&
-                          item.seasonNumber == selectedSeason.seasonNumber),
-                )
-                .toList();
+      return FutureBuilder<({EmbyItem? episode})>(
+        future: _nextUp,
+        builder: (context, next) =>
+            _episodeList(context, data, next.data?.episode),
+      );
+    },
+  );
+
+  Widget _episodeList(
+    BuildContext context,
+    _SeriesData data,
+    EmbyItem? nextUp,
+  ) {
+    final seasons = data.seasons;
+    final selected =
+        _seasonId ??
+        seasons
+            .where((season) => season.id == nextUp?.seasonId)
+            .firstOrNull
+            ?.id ??
+        seasons
+            .where((season) => (season.seasonNumber ?? 1) > 0)
+            .firstOrNull
+            ?.id ??
+        seasons.firstOrNull?.id;
+    final selectedSeason = seasons
+        .where((season) => season.id == selected)
+        .firstOrNull;
+    final episodes = selectedSeason == null
+        ? data.episodes
+        : data.episodes
+              .where(
+                (item) =>
+                    item.seasonId == selectedSeason.id ||
+                    (item.seasonId == null &&
+                        item.seasonNumber == selectedSeason.seasonNumber),
+              )
+              .toList();
+    final wide = MediaQuery.sizeOf(context).width >= 760 || widget.television;
+    return FocusTraversalGroup(
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          ShelfHeader(
+            title: '剧集',
+            subtitle: [
+              if (seasons.length > 1) '${seasons.length} 季',
+              '共 ${data.episodes.length} 集',
+            ].join(' · '),
+          ),
+          const SizedBox(height: 12),
+          if (seasons.length > 1) ...[
+            Wrap(
+              spacing: 9,
+              runSpacing: 7,
+              children: [
+                for (final season in seasons)
+                  ChoiceChip(
+                    label: Text(season.name),
+                    selected: season.id == selected,
+                    onSelected: (_) => setState(() => _seasonId = season.id),
+                  ),
+              ],
+            ),
+            const SizedBox(height: 12),
+          ],
+          if (episodes.isEmpty)
+            const PageMessage(icon: Icons.movie_outlined, title: '这一季没有可播放的剧集'),
+          for (final item in episodes)
+            Padding(
+              key: ValueKey(item.id),
+              padding: const EdgeInsets.only(bottom: 8),
+              child: Row(
+                children: [
+                  Expanded(
+                    child: GestureDetector(
+                      onLongPress: () => _episodeActions(item, data),
+                      child: FocusCard(
+                        television: widget.television,
+                        label: episodeLabel(item, withName: true),
+                        onTap: _launching
+                            ? null
+                            : () => _play(
+                                item,
+                                queue: data.episodes,
+                                resume: !item.userData.played,
+                              ),
+                        child: _EpisodeRow(
+                          api: _api,
+                          account: _account,
+                          item: item,
+                          wide: wide,
+                          next: item.id == nextUp?.id,
+                        ),
+                      ),
+                    ),
+                  ),
+                  const SizedBox(width: 4),
+                  IconButton(
+                    tooltip: '更多操作',
+                    onPressed: () => _episodeActions(item, data),
+                    icon: const Icon(Icons.more_vert_rounded),
+                  ),
+                ],
+              ),
+            ),
+        ],
+      ),
+    );
+  }
+
+  Widget _collection(BuildContext context) => FutureBuilder<List<EmbyItem>>(
+    future: _children,
+    builder: (context, snapshot) {
+      final items = snapshot.data;
+      if (items == null) {
+        return snapshot.hasError
+            ? RetryMessage(
+                error: snapshot.error,
+                retry: () => setState(_loadExtras),
+                autofocus: false,
+              )
+            : const Padding(
+                padding: EdgeInsets.all(20),
+                child: Center(child: CircularProgressIndicator()),
+              );
+      }
+      if (items.isEmpty) {
+        return const PageMessage(
+          icon: Icons.collections_bookmark_outlined,
+          title: '这个合集还是空的',
+        );
+      }
       return FocusTraversalGroup(
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            Text('剧集', style: Theme.of(context).textTheme.titleLarge),
-            const SizedBox(height: 12),
-            if (seasons.length > 1) ...[
-              Wrap(
-                spacing: 9,
-                runSpacing: 7,
-                children: [
-                  for (final season in seasons)
-                    ChoiceChip(
-                      label: Text(season.name),
-                      selected: season.id == selected,
-                      onSelected: (_) => setState(() => _seasonId = season.id),
-                    ),
-                ],
-              ),
-              const SizedBox(height: 12),
-            ],
-            if (episodes.isEmpty)
-              const PageMessage(
-                icon: Icons.movie_outlined,
-                title: '这一季没有可播放的剧集',
-              ),
-            for (final (index, item) in episodes.indexed)
-              Padding(
-                key: ValueKey(item.id),
-                padding: const EdgeInsets.only(bottom: 8),
-                child: FocusCard(
-                  television: widget.television,
-                  autofocus: index == 0 && widget.television,
-                  onTap: _launching
-                      ? null
-                      : () => _play(
-                          item,
-                          queue: data.episodes,
-                          resume: !item.userData.played,
+            ShelfHeader(title: '合集内容', subtitle: '${items.length} 部'),
+            const SizedBox(height: 10),
+            LayoutBuilder(
+              builder: (context, bounds) {
+                final target = widget.television ? 158 : 151;
+                final columns = (bounds.maxWidth / target).floor().clamp(2, 8);
+                final width = (bounds.maxWidth - (columns - 1) * 12) / columns;
+                return Wrap(
+                  spacing: 12,
+                  runSpacing: 12,
+                  children: [
+                    for (final child in items)
+                      SizedBox(
+                        key: ValueKey(child.id),
+                        width: width,
+                        child: MediaCard(
+                          api: _api,
+                          account: _account,
+                          item: child,
+                          television: widget.television,
+                          onTap: () => _open(child, reload: true),
                         ),
-                  child: _EpisodeRow(api: _api, account: _account, item: item),
-                ),
-              ),
+                      ),
+                  ],
+                );
+              },
+            ),
           ],
         ),
       );
     },
   );
+
+  Widget _similarShelf(EmbyItem item) => FutureBuilder<List<EmbyItem>>(
+    future: _similar,
+    builder: (context, snapshot) {
+      final items = (snapshot.data ?? const <EmbyItem>[])
+          .where((entry) => entry.id != item.id)
+          .toList();
+      if (items.isEmpty) return const SizedBox.shrink();
+      return Padding(
+        padding: const EdgeInsets.only(top: 28),
+        child: PosterShelf(
+          title: '相似推荐',
+          items: items,
+          api: _api,
+          account: _account,
+          television: widget.television,
+          onOpen: _open,
+        ),
+      );
+    },
+  );
+}
+
+/// What a series page offers to play: Emby's next episode, else an episode
+/// in progress, else the first unwatched one, else the first episode.
+SeriesTarget? seriesTarget(List<EmbyItem> episodes, EmbyItem? nextUp) {
+  String describe(String verb, EmbyItem episode) =>
+      [verb, episodeLabel(episode)].where((part) => part.isNotEmpty).join(' ');
+  final started = episodes.any(
+    (episode) => episode.userData.played || episode.userData.positionTicks > 0,
+  );
+  if (nextUp != null) {
+    final resume = nextUp.userData.positionTicks > 0;
+    return (
+      episode: nextUp,
+      resume: resume,
+      label: describe(started || resume ? '继续观看' : '播放', nextUp),
+    );
+  }
+  if (episodes.isEmpty) return null;
+  final inProgress = episodes
+      .where(
+        (episode) =>
+            !episode.userData.played && episode.userData.positionTicks > 0,
+      )
+      .firstOrNull;
+  if (inProgress != null) {
+    return (
+      episode: inProgress,
+      resume: true,
+      label: describe('继续观看', inProgress),
+    );
+  }
+  final regular = episodes.where((episode) => (episode.seasonNumber ?? 1) > 0);
+  final unwatched = regular
+      .where((episode) => !episode.userData.played)
+      .firstOrNull;
+  if (unwatched != null) {
+    return (
+      episode: unwatched,
+      resume: false,
+      label: describe(started ? '继续观看' : '播放', unwatched),
+    );
+  }
+  final first = regular.firstOrNull ?? episodes.first;
+  return (episode: first, resume: false, label: describe('重新观看', first));
 }
 
 class _EpisodeRow extends StatelessWidget {
@@ -527,28 +1206,93 @@ class _EpisodeRow extends StatelessWidget {
     required this.api,
     required this.account,
     required this.item,
+    required this.wide,
+    this.next = false,
   });
 
   final EmbyApi api;
   final EmbyAccount account;
   final EmbyItem item;
+  final bool wide;
+
+  /// Marks the episode Emby suggests watching next.
+  final bool next;
 
   @override
   Widget build(BuildContext context) {
-    final number = item.episodeNumber;
-    final runtime = item.runtimeTicks;
+    final runtime = item.runtimeTicks ?? 0;
     final position = item.userData.positionTicks;
+    final played = item.userData.played;
+    final meta = [
+      if (item.premiereDate != null) dateLabel(item.premiereDate!),
+      if (runtime >= 600000000) runtimeLabel(runtime),
+      if (played)
+        '已观看'
+      else if (position > 0 && runtime > 0)
+        '已看 ${(position * 100 / runtime).clamp(1, 99).round()}%',
+    ].join(' · ');
     return Container(
-      color: MaokaiColors.panel,
+      color: next ? MaokaiColors.raised : MaokaiColors.panel,
       padding: const EdgeInsets.all(9),
       child: Row(
+        crossAxisAlignment: CrossAxisAlignment.start,
         children: [
           SizedBox(
-            width: 103,
-            height: 62,
-            child: ClipRRect(
-              borderRadius: BorderRadius.circular(7),
-              child: EmbyArtwork(api: api, account: account, item: item),
+            width: wide ? 172 : 128,
+            child: AspectRatio(
+              aspectRatio: 16 / 9,
+              child: ClipRRect(
+                borderRadius: BorderRadius.circular(7),
+                child: Stack(
+                  fit: StackFit.expand,
+                  children: [
+                    EmbyArtwork(
+                      api: api,
+                      account: account,
+                      item: item,
+                      type: item.primaryImageTag != null
+                          ? 'Primary'
+                          : artworkType(item),
+                      width: 420,
+                    ),
+                    if (item.hasChineseSubtitles)
+                      const Positioned(
+                        top: 5,
+                        left: 5,
+                        child: MediaBadge(label: '中字'),
+                      ),
+                    if (played)
+                      const Positioned(
+                        top: 5,
+                        right: 5,
+                        child: CircleAvatar(
+                          backgroundColor: MaokaiColors.ink,
+                          foregroundColor: MaokaiColors.accent,
+                          radius: 11,
+                          child: Icon(
+                            Icons.check,
+                            size: 15,
+                            semanticLabel: '已观看',
+                          ),
+                        ),
+                      ),
+                    if (!played && runtime > 0 && position > 0)
+                      Positioned(
+                        left: 0,
+                        right: 0,
+                        bottom: 0,
+                        child: LinearProgressIndicator(
+                          value: (position / runtime).clamp(0.0, 1.0),
+                          minHeight: 3,
+                          color: MaokaiColors.accent,
+                          backgroundColor: MaokaiColors.canvas.withValues(
+                            alpha: 0.7,
+                          ),
+                        ),
+                      ),
+                  ],
+                ),
+              ),
             ),
           ),
           const SizedBox(width: 12),
@@ -556,43 +1300,48 @@ class _EpisodeRow extends StatelessWidget {
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                Text(
-                  number == null ? item.name : '$number. ${item.name}',
-                  maxLines: 2,
-                  overflow: TextOverflow.ellipsis,
-                  style: const TextStyle(fontWeight: FontWeight.w600),
+                Row(
+                  children: [
+                    Expanded(
+                      child: Text(
+                        episodeLabel(item, withName: true),
+                        maxLines: 2,
+                        overflow: TextOverflow.ellipsis,
+                        style: const TextStyle(fontWeight: FontWeight.w600),
+                      ),
+                    ),
+                    if (next)
+                      const Padding(
+                        padding: EdgeInsets.only(left: 6),
+                        child: MediaBadge(label: '下一集', strong: true),
+                      ),
+                  ],
                 ),
-                if (runtime != null &&
-                    runtime > 0 &&
-                    position > 0 &&
-                    !item.userData.played) ...[
-                  const SizedBox(height: 9),
-                  LinearProgressIndicator(
-                    value: (position / runtime).clamp(0.0, 1.0).toDouble(),
-                    minHeight: 3,
-                    borderRadius: BorderRadius.circular(4),
+                if (meta.isNotEmpty) ...[
+                  const SizedBox(height: 3),
+                  Text(
+                    meta,
+                    style: const TextStyle(
+                      color: MaokaiColors.muted,
+                      fontSize: 12.5,
+                    ),
                   ),
-                ] else if (item.overview?.isNotEmpty == true) ...[
+                ],
+                if (item.overview?.isNotEmpty == true) ...[
                   const SizedBox(height: 4),
                   Text(
                     item.overview!,
-                    maxLines: 1,
+                    maxLines: 2,
                     overflow: TextOverflow.ellipsis,
-                    style: const TextStyle(color: MaokaiColors.muted),
+                    style: const TextStyle(
+                      color: MaokaiColors.muted,
+                      height: 1.4,
+                    ),
                   ),
                 ],
               ],
             ),
           ),
-          const SizedBox(width: 8),
-          Icon(
-            item.userData.played
-                ? Icons.check_rounded
-                : Icons.play_circle_outline_rounded,
-            color: MaokaiColors.accent,
-            semanticLabel: item.userData.played ? '已观看' : '播放',
-          ),
-          const SizedBox(width: 5),
         ],
       ),
     );
