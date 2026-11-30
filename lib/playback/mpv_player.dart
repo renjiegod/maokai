@@ -31,9 +31,7 @@ MediaKitSetup androidMpvSetup({SubtitleFont? subtitleFont}) => MediaKitSetup(
   player: PlayerConfiguration(libass: subtitleFont != null),
   video: const VideoControllerConfiguration(
     vo: 'gpu',
-    // Zero-copy MediaCodec first, then copy-back; mpv decodes in software
-    // when neither accepts the stream.
-    hwdec: 'mediacodec,mediacodec-copy',
+    // media_kit chooses auto-safe on devices and software on emulators.
     // The video output gets its Android surface once the video size is known.
     androidAttachSurfaceAfterVideoParameters: true,
   ),
@@ -54,6 +52,7 @@ MediaKitSetup androidMpvSetup({SubtitleFont? subtitleFont}) => MediaKitSetup(
         const {},
     libass: subtitleFont != null,
   ),
+  unresponsiveMessage: 'mpv 内核没有响应。可以改用 ExoPlayer 播放，重启 Maokai 后才能再用 mpv。',
 );
 
 /// What mpv plays on Android, given the device facts the ExoPlayer bridge

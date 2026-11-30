@@ -196,3 +196,15 @@ abstract class PlayerEngine {
   Future<void> stop();
   Future<void> dispose();
 }
+
+/// Thrown by an engine that stopped answering, such as libmpv stuck in a
+/// video decoder. Nothing in this app run can use that engine again.
+class EngineUnresponsive implements Exception {
+  const EngineUnresponsive(this.message);
+
+  /// Shown to the user: what happened and what still works.
+  final String message;
+
+  @override
+  String toString() => 'EngineUnresponsive: $message';
+}

@@ -2,6 +2,7 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'package:dio/dio.dart';
+import 'package:flutter/widgets.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:maokai/diagnostics.dart';
@@ -31,14 +32,14 @@ void main() {
   late DateTime now;
   final t0 = DateTime.utc(2026, 11, 1, 20);
 
-  DownloadManager manager() {
+  DownloadManager manager({bool observeLifecycle = false}) {
     final created = DownloadManager(
       api: api,
       repository: repository,
       accountFor: (key) => key == _account.key ? _account : null,
       directory: () async => root,
       clock: () => now,
-      observeLifecycle: false,
+      observeLifecycle: observeLifecycle,
     );
     addTearDown(created.dispose);
     return created;
@@ -302,6 +303,48 @@ void main() {
       'IsFavorite': false,
       'LastPlayedDate': now.toUtc().toIso8601String(),
     });
+    expect(repository.progress, isEmpty);
+  });
+
+  testWidgets(
+    'pending progress retries while the app stays in the foreground',
+    (tester) async {
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+      final downloads = manager(observeLifecycle: true);
+      transport.offline = true;
+      await downloads.start();
+      await downloads.recordProgress(
+        _account,
+        'episode-1',
+        const Duration(minutes: 12),
+        finished: false,
+      );
+      await tester.pump(const Duration(seconds: 30));
+      expect(repository.progress.values.single.positionTicks, 12 * _minute);
+
+      transport.offline = false;
+      await tester.pump(const Duration(seconds: 30));
+      expect(transport.posts['episode-1'], isNotNull);
+      expect(repository.progress, isEmpty);
+    },
+  );
+
+  test('sync does not report a completed item twice after a retry', () async {
+    final downloads = manager();
+    await downloads.recordProgress(
+      _account,
+      'episode-1',
+      const Duration(minutes: 24),
+      finished: true,
+    );
+    transport.userData['episode-1'] = {
+      'PlaybackPositionTicks': 0,
+      'Played': true,
+      'PlayCount': 2,
+      'LastPlayedDate': now.toUtc().toIso8601String(),
+    };
+    await downloads.syncProgress();
+    expect(transport.posts, isEmpty);
     expect(repository.progress, isEmpty);
   });
 }

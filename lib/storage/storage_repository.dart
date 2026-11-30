@@ -47,8 +47,10 @@ class MemorySecretStore implements SecretStore {
   Future<void> delete(String key) async => values.remove(key);
 }
 
-/// Saved network shares: names, addresses and order in the preferences,
-/// passwords in secure storage.
+typedef _StorageCredentials = ({String username, String? password});
+
+/// Saved network shares: names, addresses and order in the preferences, and
+/// usernames and passwords in secure storage.
 class StorageRepository {
   StorageRepository({PreferenceStore? preferences, SecretStore? secrets})
     : _preferences = preferences ?? SharedPreferenceStore(),
@@ -61,14 +63,46 @@ class StorageRepository {
   Future<void> _queue = Future.value();
 
   static String passwordKey(String id) => 'network_storage.password.$id';
+  static String _credentialsKey(String id) => 'network_storage.credentials.$id';
 
   static String newId() => const Uuid().v4();
 
   /// Pinned connections first, each group in the order the user chose.
-  Future<List<StorageConnection>> connections() async =>
-      _displayOrder(await _stored());
+  Future<List<StorageConnection>> connections() => _serial(() async {
+    final stored = _displayOrder(await _stored());
+    return Future.wait(
+      stored.map((entry) async {
+        final credentials = await _readCredentials(entry.id);
+        return entry.copyWith(username: credentials?.username ?? '');
+      }),
+    );
+  });
 
-  Future<String?> password(String id) => _secrets.read(passwordKey(id));
+  Future<String?> password(String id) async {
+    final credentials = await _readCredentials(id);
+    return credentials == null
+        ? _secrets.read(passwordKey(id))
+        : credentials.password;
+  }
+
+  Future<_StorageCredentials?> _readCredentials(String id) async {
+    final raw = await _secrets.read(_credentialsKey(id));
+    if (raw == null) return null;
+    final decoded = jsonDecode(raw) as Map<String, dynamic>;
+    return (
+      username: decoded['username'] as String,
+      password: decoded['password'] as String?,
+    );
+  }
+
+  Future<void> _writeCredentials(String id, _StorageCredentials credentials) =>
+      _secrets.write(
+        _credentialsKey(id),
+        jsonEncode({
+          'username': credentials.username,
+          'password': credentials.password,
+        }),
+      );
 
   /// Adds or updates [connection]. An empty [password] removes the stored
   /// one; null keeps it.
@@ -81,20 +115,33 @@ class StorageRepository {
         } else {
           stored[index] = connection;
         }
-        if (password != null) {
-          if (password.isEmpty) {
-            await _secrets.delete(passwordKey(connection.id));
+        final previous = await _readCredentials(connection.id);
+        final savedPassword =
+            password ??
+            (previous == null
+                ? await _secrets.read(passwordKey(connection.id))
+                : previous.password);
+        await _writeCredentials(connection.id, (
+          username: connection.username,
+          password: savedPassword?.isEmpty == true ? null : savedPassword,
+        ));
+        try {
+          await _write(stored);
+        } catch (_) {
+          if (previous == null) {
+            await _secrets.delete(_credentialsKey(connection.id));
           } else {
-            await _secrets.write(passwordKey(connection.id), password);
+            await _writeCredentials(connection.id, previous);
           }
+          rethrow;
         }
-        await _write(stored);
       });
 
   Future<void> delete(String id) => _serial(() async {
     final stored = await _stored();
     stored.removeWhere((entry) => entry.id == id);
     await _write(stored);
+    await _secrets.delete(_credentialsKey(id));
     await _secrets.delete(passwordKey(id));
   });
 
@@ -128,16 +175,35 @@ class StorageRepository {
   Future<List<StorageConnection>> _stored() async {
     final raw = await _preferences.read(preferenceKey);
     if (raw == null) return [];
+    final Object? decoded;
     try {
-      final decoded = jsonDecode(raw);
-      if (decoded is! List) return [];
-      return decoded
-          .map(StorageConnection.fromJson)
-          .whereType<StorageConnection>()
-          .toList();
+      decoded = jsonDecode(raw);
     } on FormatException {
       return [];
     }
+    if (decoded is! List) return [];
+    final connections = <StorageConnection>[];
+    final legacyIds = <String>[];
+    for (final entry in decoded.whereType<Map>()) {
+      final connection = StorageConnection.fromJson(entry);
+      if (connection == null) continue;
+      connections.add(connection);
+      if (!entry.containsKey('username')) continue;
+      if (await _readCredentials(connection.id) == null) {
+        await _writeCredentials(connection.id, (
+          username: connection.username,
+          password: await _secrets.read(passwordKey(connection.id)),
+        ));
+      }
+      legacyIds.add(connection.id);
+    }
+    if (legacyIds.isNotEmpty) {
+      await _write(connections);
+      for (final id in legacyIds) {
+        await _secrets.delete(passwordKey(id));
+      }
+    }
+    return connections;
   }
 
   Future<void> _write(List<StorageConnection> connections) =>

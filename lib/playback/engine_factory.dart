@@ -49,13 +49,15 @@ class PlayerEngines {
 
   /// The kernel a failed title can be retried with: mpv when ExoPlayer could
   /// not open, parse or decode the media.
-  PlayerKernel? retryKernel(PlayerKernel? kernel, AppDiagnostic? failure) =>
-      android &&
-          kernel == PlayerKernel.exoplayer &&
-          failure != null &&
-          isMediaFailure(failure)
-      ? PlayerKernel.mpv
-      : null;
+  PlayerKernel? retryKernel(PlayerKernel? kernel, AppDiagnostic? failure) {
+    if (!android || failure == null) return null;
+    if (kernel == PlayerKernel.mpv && failure.code == 'engine_unresponsive') {
+      return PlayerKernel.exoplayer;
+    }
+    return kernel == PlayerKernel.exoplayer && isMediaFailure(failure)
+        ? PlayerKernel.mpv
+        : null;
+  }
 
   /// Whether the engine failed on the media itself rather than on reaching
   /// it: an unsupported or broken format, or a decoder or audio output error.

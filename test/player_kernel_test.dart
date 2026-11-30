@@ -8,6 +8,7 @@ import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:maokai/diagnostics.dart';
 import 'package:maokai/emby/emby.dart';
+import 'package:maokai/playback/desktop_player.dart';
 import 'package:maokai/playback/engine_factory.dart';
 import 'package:maokai/playback/mpv_player.dart';
 import 'package:maokai/playback/playback_plan.dart';
@@ -138,6 +139,10 @@ void main() {
         expect(retry(other), isNull, reason: other.code);
       }
       expect(retry(failure('decode'), PlayerKernel.mpv), isNull);
+      expect(
+        retry(failure('engine_unresponsive'), PlayerKernel.mpv),
+        PlayerKernel.exoplayer,
+      );
       expect(retry(null), isNull);
       expect(
         const PlayerEngines(android: false)
@@ -203,7 +208,7 @@ void main() {
       expect(textOnly['pgs'], isFalse);
     });
 
-    test('decodes with MediaCodec first and asks the bridge about the '
+    test('leaves hardware selection to media_kit and asks the bridge about the '
         'device', () async {
       const channel = MethodChannel('maokai/player');
       final messenger =
@@ -229,7 +234,7 @@ void main() {
       );
       expect(setup.player.libass, isFalse);
       expect(setup.video.vo, 'gpu');
-      expect(setup.video.hwdec, 'mediacodec,mediacodec-copy');
+      expect(setup.video.hwdec, isNull);
       expect(await setup.properties(), {'ao': 'audiotrack,opensles'});
       final caps = await setup.capabilities();
       expect(caps['supportsPip'], isFalse);
@@ -242,6 +247,35 @@ void main() {
       expect(styled.player.libass, isTrue);
       expect((await styled.capabilities())['pgs'], isTrue);
     });
+
+    test(
+      'a stalled native command stops further commands from queuing',
+      () async {
+        final watchdog = MediaKitWatchdog();
+        final unresponsive = isA<EngineUnresponsive>().having(
+          (failure) => failure.message,
+          'message',
+          'mpv stalled',
+        );
+        await expectLater(
+          watchdog.run(
+            () => Completer<void>().future,
+            limit: Duration.zero,
+            message: 'mpv stalled',
+          ),
+          throwsA(unresponsive),
+        );
+        expect(watchdog.stuck, isTrue);
+        await expectLater(
+          watchdog.run(
+            () async => fail('the stalled backend ran another command'),
+            limit: Duration.zero,
+            message: 'mpv stalled',
+          ),
+          throwsA(unresponsive),
+        );
+      },
+    );
   });
 
   group('subtitle font', () {
@@ -418,6 +452,24 @@ void main() {
       expect(find.text('重试'), findsOneWidget);
       expect(find.text('用 mpv 重试'), findsNothing);
     });
+
+    testWidgets('a failed automatic transcode still offers mpv', (
+      tester,
+    ) async {
+      final harness = await _Harness.pump(tester, originalOnly: false);
+      final exo = harness.engines[PlayerKernel.exoplayer]!;
+      exo.events.add(
+        PlayerSnapshot(
+          generation: exo.opens.single.generation,
+          state: EngineState.error,
+          position: const Duration(minutes: 7),
+          errorCode: 'decode',
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(find.text('用 mpv 重试'), findsOneWidget);
+      expect(exo.opens, hasLength(1), reason: 'the fixture cannot transcode');
+    });
   });
 }
 
@@ -439,6 +491,7 @@ class _Harness {
   static Future<_Harness> pump(
     WidgetTester tester, {
     bool android = true,
+    bool originalOnly = true,
   }) async {
     tester.view.physicalSize = const Size(1280, 720);
     tester.view.devicePixelRatio = 1;
@@ -462,7 +515,7 @@ class _Harness {
           item: item,
           queue: [episode(1), item, episode(3)],
           autoplay: false,
-          originalOnly: true,
+          originalOnly: originalOnly,
           bitrate: 8000000,
           resume: false,
           engines: factory,

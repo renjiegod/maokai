@@ -62,6 +62,9 @@ class PlaybackController extends ChangeNotifier {
   bool supportsPictureInPicture = false;
   AppDiagnostic? error;
   int? firstFrameMilliseconds;
+  // Kept if the automatic transcode attempt also fails.
+  AppDiagnostic? get originalMediaFailure => _originalMediaFailure;
+  AppDiagnostic? _originalMediaFailure;
   final _startupWatch = Stopwatch();
   double rate = 1;
   Duration subtitleOffset = Duration.zero;
@@ -199,7 +202,7 @@ class PlaybackController extends ChangeNotifier {
   List<PlayerSubtitle> _attached = const [];
   String? _attachedItem;
   int? _attachedShown;
-  int? _pendingAttached;
+  int? _pendingSubtitle;
 
   /// Subtitle files attached to the title on screen; they are side-loaded
   /// again whenever it reopens.
@@ -420,7 +423,7 @@ class PlaybackController extends ChangeNotifier {
         _attachedItem = null;
         _attachedShown = null;
       }
-      _pendingAttached = _attachedShown;
+      _pendingSubtitle = _attachedShown;
       directMedia = null;
       boosted = false;
       _nextShown = false;
@@ -444,7 +447,10 @@ class PlaybackController extends ChangeNotifier {
       _finished = false;
       _forced = forceTranscode;
       _pendingSelections = true;
-      if (!retainRetry) _hasRetriedNetwork = false;
+      if (!retainRetry) {
+        _hasRetriedNetwork = false;
+        _originalMediaFailure = null;
+      }
       final token = CancelToken();
       _negotiation = token;
 
@@ -510,6 +516,17 @@ class PlaybackController extends ChangeNotifier {
         } else {
           // Direct files seek themselves; there is no server-side offset.
           _resumeOffset = Duration.zero;
+          if (media.defaultSubtitleIndex case final int defaultIndex
+              when _showSubtitle && _pendingSubtitle == null) {
+            final preferred = media.subtitles
+                .where(
+                  (track) =>
+                      track.language != null &&
+                      track.language == _preferredSubtitleLanguage,
+                )
+                .firstOrNull;
+            _pendingSubtitle = preferred?.index ?? defaultIndex;
+          }
           negotiated = PlaybackPlan(
             source:
                 media.source ??
@@ -579,7 +596,7 @@ class PlaybackController extends ChangeNotifier {
       } catch (failure, stack) {
         if (_current(generation)) {
           _showError(
-            recordFailure(
+            _recordEngineFailure(
               failure,
               stack,
               operation: '打开片源',
@@ -650,12 +667,12 @@ class PlaybackController extends ChangeNotifier {
       _pendingSelections = false;
       unawaited(_applyTrackPreferences());
     }
-    if (_pendingAttached case final int wanted when !_pendingSelections) {
+    if (_pendingSubtitle case final int wanted when !_pendingSelections) {
       final track = next.subtitleTracks
-          .where((track) => track.streamIndex == wanted)
+          .where((track) => track.supported && track.streamIndex == wanted)
           .firstOrNull;
       if (track != null) {
-        _pendingAttached = null;
+        _pendingSubtitle = null;
         if (!track.selected) {
           unawaited(_control('切换字幕', () => engine.selectSubtitle(track.id)));
         }
@@ -823,6 +840,7 @@ class PlaybackController extends ChangeNotifier {
         const {'network', 'network_timeout'}.contains(code);
     final retryTranscode =
         !originalOnly &&
+        _directAttempt == null &&
         !_forced &&
         active?.mode != DeliveryMode.transcode &&
         const {
@@ -876,6 +894,7 @@ class PlaybackController extends ChangeNotifier {
       return;
     }
     if (retryTranscode) {
+      if (code != 'startup_timeout') _originalMediaFailure = failure;
       unawaited(
         _load(
           item,
@@ -928,8 +947,8 @@ class PlaybackController extends ChangeNotifier {
   }
 
   Future<void> _applyTrackPreferences() async {
-    // An attached subtitle chosen for this title wins over the language.
-    final keepAttached = _attachedShown != null;
+    final generation = _generation;
+    final hasPendingSubtitle = _pendingSubtitle != null;
     final audio = snapshot.audioTracks
         .where(
           (t) =>
@@ -949,7 +968,9 @@ class PlaybackController extends ChangeNotifier {
     if (audio != null) {
       await _control('切换音轨', () => engine.selectAudio(audio.id));
     }
-    if (!keepAttached && (!_showSubtitle || subtitle != null)) {
+    if (_current(generation) &&
+        !hasPendingSubtitle &&
+        (!_showSubtitle || subtitle != null)) {
       await _control(
         '切换字幕',
         () => engine.selectSubtitle(_showSubtitle ? subtitle?.id : null),
@@ -1055,7 +1076,7 @@ class PlaybackController extends ChangeNotifier {
     try {
       await command();
     } catch (error, stack) {
-      final failure = recordFailure(
+      final failure = _recordEngineFailure(
         error,
         stack,
         operation: operation,
@@ -1065,6 +1086,34 @@ class PlaybackController extends ChangeNotifier {
       );
       if (_current(generation)) _showError(failure);
     }
+  }
+
+  AppDiagnostic _recordEngineFailure(
+    Object error,
+    StackTrace stack, {
+    required String operation,
+    required String message,
+    required String? id,
+    required Map<String, Object?> context,
+  }) {
+    if (error is EngineUnresponsive) {
+      return DiagnosticLog.shared.record(
+        id: id,
+        operation: operation,
+        code: 'engine_unresponsive',
+        message: error.message,
+        stackTrace: stack,
+        context: context,
+      );
+    }
+    return recordFailure(
+      error,
+      stack,
+      operation: operation,
+      message: message,
+      id: id,
+      context: context,
+    );
   }
 
   Future<void> toggle() async {
@@ -1140,7 +1189,7 @@ class PlaybackController extends ChangeNotifier {
         shown != null && attachedSubtitles.any((file) => file.index == shown)
         ? shown
         : null;
-    _pendingAttached = null;
+    _pendingSubtitle = null;
     _showSubtitle = track != null;
     _preferredSubtitleLanguage = track?.language;
     await _control('切换字幕', () => engine.selectSubtitle(track?.id));

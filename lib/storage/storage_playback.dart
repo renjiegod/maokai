@@ -165,19 +165,21 @@ class StorageDirectPlayback extends DirectPlayback {
       video,
       subtitles: [for (final subtitle in subtitles) subtitle.entry],
     );
+    final tracks = [
+      for (final (index, subtitle) in subtitles.indexed)
+        if (index < published.subtitles.length)
+          PlayerSubtitle(
+            published.subtitles[index],
+            index,
+            storageMimeType(subtitle.entry.name),
+            subtitle.label,
+            subtitle.language,
+          ),
+    ];
     return DirectMedia(
       url: published.url,
-      subtitles: [
-        for (final (index, subtitle) in subtitles.indexed)
-          if (index < published.subtitles.length)
-            PlayerSubtitle(
-              published.subtitles[index],
-              index,
-              storageMimeType(subtitle.entry.name),
-              subtitle.label,
-              subtitle.language,
-            ),
-      ],
+      subtitles: tracks,
+      defaultSubtitleIndex: tracks.firstOrNull?.index,
       label: connection.title,
     );
   }

@@ -872,6 +872,16 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
     );
   }
 
+  ButtonStyle? get _tvFocusStyle => _tv
+      ? ButtonStyle(
+          side: WidgetStateProperty.resolveWith(
+            (states) => states.contains(WidgetState.focused)
+                ? const BorderSide(color: Colors.white, width: 2)
+                : BorderSide.none,
+          ),
+        )
+      : null;
+
   @override
   Widget build(BuildContext context) => Theme(
     data: ThemeData.dark(useMaterial3: true).copyWith(
@@ -879,6 +889,8 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
         seedColor: const Color(0xff4fc7a9),
         brightness: Brightness.dark,
       ),
+      iconButtonTheme: IconButtonThemeData(style: _tvFocusStyle),
+      textButtonTheme: TextButtonThemeData(style: _tvFocusStyle),
     ),
     child: Scaffold(
       backgroundColor: Colors.black,
@@ -1040,14 +1052,22 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
                                     spacing: 8,
                                     alignment: WrapAlignment.center,
                                     children: [
-                                      FilledButton(
-                                        autofocus: true,
-                                        onPressed: _player.retry,
-                                        child: const Text('重试'),
-                                      ),
-                                      if (_engines.retryKernel(_kernel, failure)
+                                      if (failure.code != 'engine_unresponsive')
+                                        FilledButton(
+                                          autofocus: true,
+                                          onPressed: _player.retry,
+                                          child: const Text('重试'),
+                                        ),
+                                      if (_engines.retryKernel(
+                                            _kernel,
+                                            _player.originalMediaFailure ??
+                                                failure,
+                                          )
                                           case final PlayerKernel kernel)
                                         OutlinedButton(
+                                          autofocus:
+                                              failure.code ==
+                                              'engine_unresponsive',
                                           onPressed: () =>
                                               _switchKernel(kernel),
                                           child: Text('用 ${kernel.label} 重试'),

@@ -307,13 +307,11 @@ class _SettingsViewState extends State<SettingsView> {
               ),
           ],
         ),
-        if (!widget.television) ...[
-          const SizedBox(height: 17),
-          _SettingsGroup(
-            title: '下载',
-            children: [DownloadSettings(controller: _controller)],
-          ),
-        ],
+        const SizedBox(height: 17),
+        _SettingsGroup(
+          title: '下载',
+          children: [DownloadSettings(controller: _controller)],
+        ),
         const SizedBox(height: 17),
         const _SettingsGroup(
           title: '弹幕与字幕',

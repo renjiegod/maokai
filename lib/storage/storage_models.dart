@@ -25,7 +25,7 @@ enum StorageProtocol {
       values.where((protocol) => protocol.name == name).firstOrNull;
 }
 
-/// A saved network share. The password lives in secure storage, never here.
+/// A network share. The repository hydrates the username from secure storage.
 class StorageConnection {
   const StorageConnection({
     required this.id,
@@ -122,7 +122,6 @@ class StorageConnection {
     'path': path,
     'https': https,
     'anonymous': anonymous,
-    'username': username,
     'pinned': pinned,
   };
 

@@ -8,6 +8,7 @@ class DirectMedia {
     required this.url,
     this.headers = const {},
     this.subtitles = const [],
+    this.defaultSubtitleIndex,
     this.source,
     this.label = '本地文件',
   });
@@ -20,6 +21,9 @@ class DirectMedia {
 
   /// Side-loaded subtitles, e.g. files saved next to a download.
   final List<PlayerSubtitle> subtitles;
+
+  /// Index of a side-loaded track to select when subtitles are enabled.
+  final int? defaultSubtitleIndex;
 
   /// What is known about the file's streams, e.g. the Emby media source a
   /// download was made from. Null for files without metadata.

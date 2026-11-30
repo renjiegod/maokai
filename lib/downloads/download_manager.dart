@@ -92,6 +92,7 @@ class DownloadManager extends ChangeNotifier {
   Directory? _root;
   AppLifecycleListener? _lifecycle;
   Timer? _retryTimer;
+  Timer? _progressRetry;
   int _retryAttempt = 0;
   int _concurrency = defaultConcurrency;
   bool _loaded = false;
@@ -192,7 +193,7 @@ class DownloadManager extends ChangeNotifier {
   }
 
   /// Loads the downloads and sends progress watched offline to Emby, now and
-  /// whenever the app returns to the foreground.
+  /// whenever the app returns to the foreground or has pending progress.
   Future<void> start() async {
     if (_disposed) return;
     if (_observeLifecycle && _lifecycle == null) {
@@ -452,6 +453,7 @@ class DownloadManager extends ChangeNotifier {
     _pending[key] = progress;
     _changed(force: true);
     await _repository.savePendingProgress(progress);
+    _scheduleProgressSync();
   }
 
   /// Where offline playback of [task] starts: the newer of the progress
@@ -486,11 +488,28 @@ class DownloadManager extends ChangeNotifier {
   }
 
   /// Sends progress watched offline to Emby. Newer progress on the server
-  /// wins. Titles that cannot be sent now stay saved and are tried again on
-  /// the next start, return to the app, visit to the downloads or finished
-  /// download.
-  Future<void> syncProgress() =>
-      _syncing ??= _sync().whenComplete(() => _syncing = null);
+  /// wins. Pending progress is retried periodically in the foreground.
+  Future<void> syncProgress() => _syncing ??= _sync().whenComplete(() {
+    _syncing = null;
+    _scheduleProgressSync();
+  });
+
+  void _scheduleProgressSync() {
+    if (_disposed ||
+        _lifecycle == null ||
+        _pending.isEmpty ||
+        _progressRetry != null ||
+        WidgetsBinding.instance.lifecycleState != AppLifecycleState.resumed) {
+      return;
+    }
+    _progressRetry = Timer(const Duration(seconds: 30), () {
+      _progressRetry = null;
+      if (_pending.isNotEmpty &&
+          WidgetsBinding.instance.lifecycleState == AppLifecycleState.resumed) {
+        unawaited(syncProgress());
+      }
+    });
+  }
 
   Future<void> _sync() async {
     await load();
@@ -504,8 +523,8 @@ class DownloadManager extends ChangeNotifier {
         final current = await api.detail(account, progress.itemId);
         final server = current.userData;
         final serverTime = server.lastPlayedDate;
-        if (serverTime != null && serverTime.isAfter(progress.updatedAt)) {
-          // Watched elsewhere since: the server's progress is newer.
+        if (serverTime != null && !serverTime.isBefore(progress.updatedAt)) {
+          // Already sent, or watched elsewhere since.
           await rememberServerState(account, current);
         } else {
           final played = progress.played || server.played;
@@ -1130,6 +1149,7 @@ class DownloadManager extends ChangeNotifier {
   void dispose() {
     _disposed = true;
     _retryTimer?.cancel();
+    _progressRetry?.cancel();
     _lifecycle?.dispose();
     for (final run in _runs.values) {
       run.cancel.cancel();

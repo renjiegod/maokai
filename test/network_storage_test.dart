@@ -159,17 +159,23 @@ Widget _app(Widget home, {bool television = false}) => MaterialApp(
 
 void main() {
   group('repository', () {
-    test('keeps passwords out of the preferences', () async {
+    test('keeps usernames and passwords out of the preferences', () async {
       final preferences = MemoryPreferenceStore();
       final secrets = MemorySecretStore();
       final repository = StorageRepository(
         preferences: preferences,
         secrets: secrets,
       );
-      await repository.save(_nas, password: 'hunter2');
+      final connection = _nas.copyWith(username: 'private-viewer');
+      await repository.save(connection, password: 'hunter2');
       final stored = preferences.values[StorageRepository.preferenceKey]!;
       expect(stored, isNot(contains('hunter2')));
-      expect(jsonDecode(stored), [_nas.toJson()]);
+      expect(stored, isNot(contains('private-viewer')));
+      expect(jsonDecode(stored), [connection.toJson()]);
+      expect(
+        (await repository.connections()).single.username,
+        'private-viewer',
+      );
       expect(await repository.password('nas'), 'hunter2');
 
       await repository.save(_nas.copyWith(name: '书房 NAS'));
@@ -184,6 +190,40 @@ void main() {
       expect(await repository.connections(), isEmpty);
       expect(secrets.values, isEmpty);
     });
+
+    test(
+      'moves legacy usernames to secure storage without losing passwords',
+      () async {
+        final preferences = MemoryPreferenceStore()
+          ..values[StorageRepository.preferenceKey] = jsonEncode([
+            {..._nas.toJson(), 'username': 'legacy-viewer'},
+          ]);
+        final secrets = MemorySecretStore()
+          ..values[StorageRepository.passwordKey(_nas.id)] = 'legacy-password';
+        final repository = StorageRepository(
+          preferences: preferences,
+          secrets: secrets,
+        );
+
+        await repository.setPinned(_nas.id, true);
+        final connection = (await repository.connections()).single;
+        expect(
+          connection,
+          isA<StorageConnection>()
+              .having((value) => value.username, 'username', 'legacy-viewer')
+              .having((value) => value.pinned, 'pinned', true),
+        );
+        expect(await repository.password(_nas.id), 'legacy-password');
+        expect(
+          preferences.values[StorageRepository.preferenceKey],
+          isNot(contains('legacy-viewer')),
+        );
+        expect(
+          secrets.values.containsKey(StorageRepository.passwordKey(_nas.id)),
+          isFalse,
+        );
+      },
+    );
 
     test('pins and orders connections', () async {
       final repository = StorageRepository(

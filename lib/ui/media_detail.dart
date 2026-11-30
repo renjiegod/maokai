@@ -789,8 +789,7 @@ class _MediaDetailPageState extends State<MediaDetailPage> {
                   ),
                 if (!widget.television)
                   CastButton(account: _account, item: item),
-                if (!widget.television &&
-                    (item.type == 'Movie' || item.type == 'Episode'))
+                if (item.type == 'Movie' || item.type == 'Episode')
                   DownloadButton(
                     controller: widget.controller,
                     account: _account,
@@ -1025,13 +1024,11 @@ class _MediaDetailPageState extends State<MediaDetailPage> {
               if (seasons.length > 1) '${seasons.length} 季',
               '共 ${data.episodes.length} 集',
             ].join(' · '),
-            trailing: widget.television
-                ? null
-                : SeasonDownloadButton(
-                    controller: widget.controller,
-                    account: _account,
-                    episodes: episodes,
-                  ),
+            trailing: SeasonDownloadButton(
+              controller: widget.controller,
+              account: _account,
+              episodes: episodes,
+            ),
           ),
           const SizedBox(height: 12),
           if (seasons.length > 1) ...[

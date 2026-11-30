@@ -15,6 +15,7 @@ class MediaKitSetup {
     this.properties = _noProperties,
     this.capabilities = _desktopCapabilities,
     this.recoverableErrors,
+    this.unresponsiveMessage = '播放器没有响应。请重启 Maokai 后再试。',
   });
 
   final PlayerConfiguration player;
@@ -30,6 +31,9 @@ class MediaKitSetup {
   /// decoder failing to start before mpv decodes in software.
   final RegExp? recoverableErrors;
 
+  /// Shown when libmpv stops answering; see [MediaKitWatchdog].
+  final String unresponsiveMessage;
+
   static Future<Map<String, String>> _noProperties() async => const {};
 
   static Map<String, Object?> _desktopCapabilities() => const {
@@ -41,6 +45,38 @@ class MediaKitSetup {
     'ass': true,
     'pgs': true,
   };
+}
+
+/// Notices when libmpv stops answering, e.g. when a video decoder never
+/// returns a frame. media_kit runs the commands of every player under one
+/// shared lock, so a command that never finishes blocks all later players
+/// too. Once one times out, the others fail at once instead of waiting.
+class MediaKitWatchdog {
+  MediaKitWatchdog();
+
+  /// The watchdog of this app run, shared like media_kit's lock.
+  static final shared = MediaKitWatchdog();
+
+  /// Whether a command timed out; libmpv stays unusable until a restart.
+  bool get stuck => _stuck;
+  bool _stuck = false;
+
+  /// Runs [command], throwing [EngineUnresponsive] with [message] when it
+  /// takes longer than [limit] or libmpv is already stuck.
+  Future<T> run<T>(
+    Future<T> Function() command, {
+    required Duration limit,
+    required String message,
+  }) async {
+    if (_stuck) throw EngineUnresponsive(message);
+    return command().timeout(
+      limit,
+      onTimeout: () {
+        _stuck = true;
+        throw EngineUnresponsive(message);
+      },
+    );
+  }
 }
 
 /// libmpv through media_kit: the desktop engine, and the mpv kernel on
@@ -67,6 +103,7 @@ class MediaKitPlayer extends PlayerEngine {
   }
 
   final MediaKitSetup _setup;
+  final _watchdog = MediaKitWatchdog.shared;
   final Player _player;
   late final VideoController _controller;
   final _snapshots = StreamController<PlayerSnapshot>.broadcast();
@@ -117,6 +154,14 @@ class MediaKitPlayer extends PlayerEngine {
       await _setup.capabilities();
 
   bool _displayTrack(String id) => id != 'auto' && id != 'no';
+
+  /// Runs a libmpv command that normally finishes quickly; see
+  /// [MediaKitWatchdog].
+  Future<T> _guard<T>(
+    Future<T> Function() command, {
+    Duration limit = const Duration(seconds: 10),
+  }) =>
+      _watchdog.run(command, limit: limit, message: _setup.unresponsiveMessage);
 
   void _emit({String? failure, int? status}) {
     if (!_active || _snapshots.isClosed) return;
@@ -213,17 +258,20 @@ class MediaKitPlayer extends PlayerEngine {
   @override
   Future<void> open(PlayerOpen request) async {
     await stop();
-    final platform = _player.platform;
-    if (platform is NativePlayer) {
-      // Let the local relay finish its upstream connection and response waits.
-      await platform.setProperty('network-timeout', '35');
-      if (!_configured) {
-        for (final property in (await _setup.properties()).entries) {
-          await platform.setProperty(property.key, property.value);
+    await _guard(() async {
+      final platform = _player.platform;
+      if (platform is NativePlayer) {
+        // Let the local relay finish its upstream connection and response
+        // waits.
+        await platform.setProperty('network-timeout', '35');
+        if (!_configured) {
+          for (final property in (await _setup.properties()).entries) {
+            await platform.setProperty(property.key, property.value);
+          }
+          _configured = true;
         }
-        _configured = true;
       }
-    }
+    }, limit: const Duration(seconds: 20));
     Uri localUrl = request.url;
     if (request.relay) {
       final source = DesktopMediaSource(
@@ -238,30 +286,33 @@ class MediaKitPlayer extends PlayerEngine {
     _subtitles = request.subtitles;
     _generation = request.generation;
     _active = true;
-    await _player.open(
-      Media(localUrl.toString(), start: request.position),
-      play: request.playWhenReady,
+    await _guard(
+      () => _player.open(
+        Media(localUrl.toString(), start: request.position),
+        play: request.playWhenReady,
+      ),
+      limit: const Duration(seconds: 20),
     );
     _emit();
   }
 
   @override
-  Future<void> play() => _player.play();
+  Future<void> play() => _guard(_player.play);
   @override
-  Future<void> pause() => _player.pause();
+  Future<void> pause() => _guard(_player.pause);
   @override
   Future<bool> seek(Duration position) async {
     if (_player.state.duration <= Duration.zero) return false;
-    await _player.seek(position);
+    await _guard(() => _player.seek(position));
     return true;
   }
 
   @override
-  Future<void> speed(double value) => _player.setRate(value);
+  Future<void> speed(double value) => _guard(() => _player.setRate(value));
 
   @override
   Future<void> volume(double value) =>
-      _player.setVolume(value.clamp(0.0, 1.0) * 100);
+      _guard(() => _player.setVolume(value.clamp(0.0, 1.0) * 100));
 
   @override
   bool get supportsSubtitleDelay => true;
@@ -270,9 +321,11 @@ class MediaKitPlayer extends PlayerEngine {
   Future<void> subtitleDelay(Duration offset) async {
     final platform = _player.platform;
     if (platform is NativePlayer) {
-      await platform.setProperty(
-        'sub-delay',
-        (offset.inMilliseconds / 1000).toString(),
+      await _guard(
+        () => platform.setProperty(
+          'sub-delay',
+          (offset.inMilliseconds / 1000).toString(),
+        ),
       );
     }
   }
@@ -282,7 +335,7 @@ class MediaKitPlayer extends PlayerEngine {
     final track = _player.state.tracks.audio
         .where((t) => t.id == id)
         .firstOrNull;
-    if (track != null) await _player.setAudioTrack(track);
+    if (track != null) await _guard(() => _player.setAudioTrack(track));
   }
 
   @override
@@ -309,11 +362,13 @@ class MediaKitPlayer extends PlayerEngine {
         : _source?.expose(external.url).toString();
     if (external != null && address != null) {
       _external = id;
-      await _player.setSubtitleTrack(
-        SubtitleTrack.uri(
-          address,
-          title: external.label,
-          language: external.language,
+      await _guard(
+        () => _player.setSubtitleTrack(
+          SubtitleTrack.uri(
+            address,
+            title: external.label,
+            language: external.language,
+          ),
         ),
       );
     } else {
@@ -321,7 +376,7 @@ class MediaKitPlayer extends PlayerEngine {
       final track = _player.state.tracks.subtitle
           .where((t) => t.id == id)
           .firstOrNull;
-      await _player.setSubtitleTrack(track ?? SubtitleTrack.no());
+      await _guard(() => _player.setSubtitleTrack(track ?? SubtitleTrack.no()));
     }
     _emit();
   }
@@ -336,7 +391,7 @@ class MediaKitPlayer extends PlayerEngine {
     final source = _source;
     _source = null;
     try {
-      if (wasActive) await _player.stop();
+      if (wasActive) await _guard(_player.stop);
     } finally {
       await source?.close();
     }
@@ -350,9 +405,13 @@ class MediaKitPlayer extends PlayerEngine {
       for (final subscription in _subscriptions) {
         await subscription.cancel();
       }
-      await _player.dispose();
-      await _snapshots.close();
-      _fit.dispose();
+      try {
+        // A stuck libmpv cannot be released: disposing would wait forever.
+        if (!_watchdog.stuck) await _guard(_player.dispose);
+      } finally {
+        await _snapshots.close();
+        _fit.dispose();
+      }
     }
   }
 }

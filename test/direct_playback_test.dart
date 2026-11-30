@@ -86,6 +86,50 @@ void main() {
     );
   });
 
+  test(
+    'a share selects its sidecar when it arrives and honors subtitles off',
+    () async {
+      final media = DirectMedia(
+        url: Uri.parse('http://127.0.0.1:8080/video.mp4'),
+        subtitles: [
+          PlayerSubtitle(
+            Uri.parse('http://127.0.0.1:8080/video.chs.srt'),
+            0,
+            'application/x-subrip',
+            '简体中文',
+            'zh',
+          ),
+        ],
+        defaultSubtitleIndex: 0,
+      );
+      final harness = _Harness(
+        item: episode(1),
+        queue: [episode(1), episode(2)],
+        direct: _Direct({'episode-1': media, 'episode-2': media}),
+      );
+      addTearDown(harness.close);
+      const subtitle = PlayerTrack(
+        id: 'sidecar',
+        label: '简体中文',
+        streamIndex: 0,
+      );
+
+      await harness.controller.begin(resume: false);
+      harness.emit(EngineState.playing);
+      await pumpEventQueue();
+      expect(harness.engine.selections, isEmpty);
+      harness.emit(EngineState.playing, subtitles: [subtitle]);
+      await pumpEventQueue();
+      expect(harness.engine.selections, ['sidecar']);
+
+      await harness.controller.subtitle(null);
+      await harness.controller.moveEpisode(1);
+      harness.emit(EngineState.playing, subtitles: [subtitle]);
+      await pumpEventQueue();
+      expect(harness.engine.selections, ['sidecar', null, null]);
+    },
+  );
+
   test('a direct title records the end and the next one streams', () async {
     final direct = _Direct({
       'episode-1': DirectMedia(
@@ -193,7 +237,11 @@ class _Harness {
   late final PlaybackController controller;
   bool _closed = false;
 
-  void emit(EngineState state, {Duration position = Duration.zero}) {
+  void emit(
+    EngineState state, {
+    Duration position = Duration.zero,
+    List<PlayerTrack> subtitles = const [],
+  }) {
     engine.events.add(
       PlayerSnapshot(
         generation: engine.opens.last.generation,
@@ -202,6 +250,7 @@ class _Harness {
         duration: const Duration(minutes: 24),
         seekable: true,
         firstFrame: true,
+        subtitleTracks: subtitles,
       ),
     );
   }
@@ -218,6 +267,7 @@ class _Harness {
 class _Engine extends PlayerEngine {
   final events = StreamController<PlayerSnapshot>.broadcast();
   final opens = <PlayerOpen>[];
+  final selections = <String?>[];
 
   @override
   Stream<PlayerSnapshot> get snapshots => events.stream;
@@ -238,7 +288,7 @@ class _Engine extends PlayerEngine {
   @override
   Future<void> selectAudio(String id) async {}
   @override
-  Future<void> selectSubtitle(String? id) async {}
+  Future<void> selectSubtitle(String? id) async => selections.add(id);
   @override
   Future<void> stop() async {}
   @override
