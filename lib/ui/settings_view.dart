@@ -5,6 +5,7 @@ import 'app_controller.dart';
 import 'cloud_view.dart';
 import 'connection_routes.dart';
 import 'dlna_view.dart';
+import 'downloads_view.dart';
 import 'server_form.dart';
 import 'theme.dart';
 import 'update_view.dart';
@@ -277,6 +278,13 @@ class _SettingsViewState extends State<SettingsView> {
             ),
           ],
         ),
+        if (!widget.television) ...[
+          const SizedBox(height: 17),
+          _SettingsGroup(
+            title: '下载',
+            children: [DownloadSettings(controller: _controller)],
+          ),
+        ],
         const SizedBox(height: 17),
         const _SettingsGroup(title: '投屏', children: [DlnaReceiverSection()]),
         const SizedBox(height: 17),

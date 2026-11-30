@@ -7,6 +7,7 @@ import 'package:material_ui/material_ui.dart';
 import '../emby/emby.dart';
 import 'browse_controls.dart';
 import 'client_preferences.dart';
+import 'downloads_view.dart';
 import 'media_widgets.dart';
 import 'navigation.dart';
 import 'theme.dart';
@@ -138,13 +139,7 @@ class _LibrariesViewState extends State<LibrariesView> {
   Widget build(BuildContext context) => FutureBuilder<List<EmbyItem>>(
     future: _libraries,
     builder: (context, snapshot) {
-      if (snapshot.hasError) {
-        return RetryMessage(error: snapshot.error, retry: _reload);
-      }
-      if (!snapshot.hasData) {
-        return const Center(child: CircularProgressIndicator());
-      }
-      final libraries = snapshot.data!;
+      final libraries = snapshot.data;
       final gutter = pageGutter(context, widget.television);
       return ListView(
         key: const PageStorageKey('libraries-scroll'),
@@ -159,7 +154,19 @@ class _LibrariesViewState extends State<LibrariesView> {
             ),
           ),
           const SizedBox(height: 22),
-          if (libraries.isEmpty)
+          // Downloads stay reachable while the server cannot be reached.
+          if (!widget.television) ...[
+            DownloadsEntry(account: widget.account),
+            const SizedBox(height: 18),
+          ],
+          if (snapshot.hasError)
+            RetryMessage(error: snapshot.error, retry: _reload)
+          else if (libraries == null)
+            const Padding(
+              padding: EdgeInsets.all(40),
+              child: Center(child: CircularProgressIndicator()),
+            )
+          else if (libraries.isEmpty)
             const PageMessage(
               icon: Icons.video_library_outlined,
               title: '没有可访问的媒体库',

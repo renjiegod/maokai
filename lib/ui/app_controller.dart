@@ -5,6 +5,8 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import '../diagnostics.dart';
+import '../downloads/download_manager.dart';
+import '../downloads/download_repository.dart';
 import '../emby/emby.dart';
 import 'client_preferences.dart';
 
@@ -28,8 +30,12 @@ class PlaybackPreferences {
 }
 
 class AppController extends ChangeNotifier {
-  AppController(this.api, this.store, {ClientPreferences? preferences})
-    : preferences = preferences ?? ClientPreferences();
+  AppController(
+    this.api,
+    this.store, {
+    ClientPreferences? preferences,
+    this._downloads,
+  }) : preferences = preferences ?? ClientPreferences();
 
   final EmbyApi api;
   final EmbyStore store;
@@ -37,6 +43,16 @@ class AppController extends ChangeNotifier {
   /// Search history and library sort choices kept on this device.
   final ClientPreferences preferences;
   late final _prefs = SharedPreferencesAsync();
+  DownloadManager? _downloads;
+
+  /// Titles downloaded for offline playback, set up on first use.
+  DownloadManager get downloads => _downloads ??= DownloadManager(
+    api: api,
+    repository: StoreDownloadRepository(store),
+    accountFor: (key) => account?.key == key
+        ? account
+        : accounts.where((entry) => entry.key == key).firstOrNull,
+  );
 
   List<EmbyAccount> accounts = const [];
   EmbyAccount? account;
@@ -130,6 +146,7 @@ class AppController extends ChangeNotifier {
   @override
   void dispose() {
     _disposed = true;
+    _downloads?.dispose();
     api.close();
     unawaited(
       store.close().catchError((Object error, StackTrace stack) {

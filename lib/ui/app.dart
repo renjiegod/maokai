@@ -198,6 +198,8 @@ class _LibraryShellState extends State<_LibraryShell> {
   void initState() {
     super.initState();
     RemotePlayback.instance.launcher = _playFromRemote;
+    // Continues unfinished downloads and sends progress watched offline.
+    if (!_television) unawaited(_controller.downloads.start());
   }
 
   @override
