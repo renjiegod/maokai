@@ -420,7 +420,7 @@ class _MediaDetailPageState extends State<MediaDetailPage> {
             (id: 'details', icon: Icons.info_outline_rounded, label: '查看详情'),
           ].indexed)
             ListTile(
-              autofocus: index == 0,
+              autofocus: widget.television && index == 0,
               leading: Icon(option.icon),
               title: Text(option.label),
               onTap: () => Navigator.pop(context, option.id),

@@ -378,6 +378,10 @@ void main() {
     expect(find.text('剧集详情'), findsOneWidget);
     expect(find.text('连载中'), findsOneWidget);
     expect(find.text('继续观看 S1E3'), findsOneWidget);
+    expect(
+      Focus.of(tester.element(find.text('继续观看 S1E3'))).hasPrimaryFocus,
+      isTrue,
+    );
     expect(find.text('2 季 · 共 4 集'), findsOneWidget);
     expect(find.text('S1E3 · 第 3 话'), findsOneWidget);
     expect(find.text('下一集'), findsOneWidget);
@@ -398,6 +402,94 @@ void main() {
     );
     await tester.pumpAndSettle();
     expect(api.played, [('e4', true)]);
+  });
+
+  testWidgets('a season opens its series on that season', (tester) async {
+    await _open(
+      tester,
+      const EmbyItem(
+        id: 'season-2',
+        name: '第 2 季',
+        type: 'Season',
+        seriesId: 'series',
+        seasonNumber: 2,
+      ),
+      setup: (api) {
+        api.details['series'] = const EmbyItem(
+          id: 'series',
+          name: '剧集甲',
+          type: 'Series',
+        );
+        api.seasonItems = const [
+          EmbyItem(
+            id: 'season-1',
+            name: '第 1 季',
+            type: 'Season',
+            seasonNumber: 1,
+          ),
+          EmbyItem(
+            id: 'season-2',
+            name: '第 2 季',
+            type: 'Season',
+            seasonNumber: 2,
+          ),
+        ];
+        api.episodeItems = [_episode('e1', 1, 1), _episode('e4', 2, 1)];
+      },
+    );
+
+    expect(find.text('剧集甲'), findsOneWidget);
+    expect(find.text('S2E1 · 第 1 话'), findsOneWidget);
+    expect(find.text('S1E1 · 第 1 话'), findsNothing);
+    expect(find.text('播放 S1E1'), findsOneWidget);
+  });
+
+  testWidgets('series details fit a phone screen', (tester) async {
+    tester.view.devicePixelRatio = 1;
+    tester.view.physicalSize = const Size(390, 2400);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    addTearDown(tester.view.resetPhysicalSize);
+    final api = _Api()
+      ..details['series'] = const EmbyItem(
+        id: 'series',
+        name: '一部名字相当长的剧集用来检查手机上的换行',
+        type: 'Series',
+        status: 'Ended',
+        productionYear: 2019,
+        officialRating: 'TV-MA',
+        communityRating: 8.1,
+        overview: '简介',
+        backdropImageTag: 'b',
+        genreItems: [
+          EmbyReference(id: 'g1', name: '剧情'),
+          EmbyReference(id: 'g2', name: '悬疑'),
+        ],
+        people: [EmbyPerson(id: 'p', name: '演员', type: 'Actor')],
+      )
+      ..episodeItems = [_episode('e1', 1, 1)];
+    final controller = AppController(api, _Store())
+      ..loading = false
+      ..account = _account
+      ..accounts = [_account];
+    addTearDown(controller.dispose);
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: maokaiTheme(television: false),
+        home: MediaDetailPage(
+          controller: controller,
+          account: _account,
+          item: const EmbyItem(id: 'series', name: '剧集', type: 'Series'),
+          television: false,
+          onChanged: () {},
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    expect(tester.takeException(), isNull);
+    expect(find.text('播放 S1E1'), findsOneWidget);
+    expect(find.text('已完结'), findsOneWidget);
+    expect(find.text('演职员'), findsOneWidget);
   });
 
   test('series target prefers next up, then progress, then unwatched', () {
