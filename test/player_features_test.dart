@@ -225,6 +225,39 @@ void main() {
     expect(harness.controller.sleep.mode, SleepMode.off);
   });
 
+  test('a sleep timer that runs out while the next episode opens keeps it '
+      'paused', () async {
+    var now = DateTime(2026, 11, 30, 23);
+    final transport = _Transport();
+    final harness = _Harness(
+      transport,
+      item: episode(1),
+      queue: [episode(1), episode(2)],
+      clock: () => now,
+    );
+    addTearDown(harness.close);
+    await harness.controller.begin(resume: false);
+    harness.emit(EngineState.playing, position: const Duration(minutes: 3));
+    await pumpEventQueue();
+    harness.controller.sleep.start(const Duration(minutes: 15));
+
+    final opening = transport.hold = Completer<void>();
+    harness.emit(EngineState.ended, position: const Duration(minutes: 24));
+    await pumpEventQueue();
+    expect(harness.controller.loading, isTrue);
+    expect(harness.engine.opens, hasLength(1));
+
+    now = now.add(const Duration(minutes: 16));
+    harness.controller.sleep.tick();
+    opening.complete();
+    await pumpEventQueue();
+
+    expect(harness.controller.item.id, 'episode-2');
+    expect(harness.engine.opens, hasLength(2));
+    expect(harness.engine.opens.last.playWhenReady, isFalse);
+    expect(harness.controller.sleepPaused, isTrue);
+  });
+
   test('fit, boost and volume reach the engine and survive a reload', () async {
     final harness = _Harness(_Transport(), item: episode(1), queue: const []);
     addTearDown(harness.close);
@@ -649,6 +682,9 @@ class _Transport implements EmbyTransport {
   final Uint8List? text;
   final paths = <String>[];
 
+  /// Holds PlaybackInfo requests while set, to act in the middle of a load.
+  Completer<void>? hold;
+
   EmbyTransportResponse _json(Object payload) => EmbyTransportResponse(
     statusCode: 200,
     headers: const {
@@ -669,6 +705,7 @@ class _Transport implements EmbyTransport {
     final path = uri.path;
     paths.add(path);
     if (path.endsWith('/PlaybackInfo')) {
+      await hold?.future;
       return _json({
         'PlaySessionId': 'session',
         'MediaSources': [source],

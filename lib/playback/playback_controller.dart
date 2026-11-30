@@ -104,6 +104,10 @@ class PlaybackController extends ChangeNotifier {
   double volume = 1;
   final _chapterLookups = <String>{};
   bool _nextShown = false;
+
+  /// The load that opens paused because the sleep timer ran out while it was
+  /// still starting, such as the next episode after the credits.
+  int? _sleepHold;
   bool _nextDismissed = false;
   int _nextLeft = 0;
   Timer? _nextTicker;
@@ -427,6 +431,8 @@ class PlaybackController extends ChangeNotifier {
           diagnosticId: id,
         );
         stage = 'open_engine';
+        final play = playWhenReady && _sleepHold != generation;
+        if (!play) _playWhenReady = false;
         await engine.open(
           PlayerOpen(
             generation: generation,
@@ -437,7 +443,7 @@ class PlaybackController extends ChangeNotifier {
             position: anchored ? Duration.zero : start,
             subtitles: negotiated.subtitles,
             hls: negotiated.hls,
-            playWhenReady: playWhenReady,
+            playWhenReady: play,
           ),
         );
         if (!_current(generation)) return;
@@ -639,10 +645,15 @@ class PlaybackController extends ChangeNotifier {
   }
 
   void _sleepExpired() {
-    if (_closed || plan == null || _finished) return;
+    final opening = loading;
+    if (_closed || (!opening && (plan == null || _finished))) return;
     sleepPaused = true;
     _playWhenReady = false;
-    unawaited(_control('定时暂停', engine.pause));
+    // A title that is still starting opens paused instead.
+    if (opening) _sleepHold = _generation;
+    if (plan != null && !_finished) {
+      unawaited(_control('定时暂停', engine.pause));
+    }
     _update();
   }
 
