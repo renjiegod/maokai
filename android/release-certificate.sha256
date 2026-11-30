@@ -1,0 +1,3 @@
+# SHA-256 of the certificate that signs released APKs (checked on v0.1.1 and v0.2.0).
+# Installed apps only accept updates signed with it; see tool/release.py.
+e551a4270616b5cd85ef498b0c2dd037b622b0b70eaa2b834bc41a20eec550a3

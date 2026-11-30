@@ -33,6 +33,7 @@ jobs:
         run: |
           flutter analyze --no-pub
           flutter test --no-pub
+          python3 -m unittest discover -s tool -p 'test_*.py'
           flutter build apk --no-pub --release --flavor mobile --split-per-abi
           flutter build apk --no-pub --release --flavor tv --split-per-abi
       - if: runner.os == 'Linux'

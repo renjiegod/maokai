@@ -1,0 +1,65 @@
+name: Windows packages
+run-name: Windows packages ${{ inputs.ref }}
+
+# Builds the Windows installer and portable ZIP for a release commit.
+# Started by `python3 tool/github_release.py windows --ref <commit>`, which
+# downloads the artifact, verifies it and adds it to the release packages.
+on:
+  workflow_dispatch:
+    inputs:
+      ref:
+        description: Full commit SHA to package
+        required: true
+
+permissions:
+  contents: read
+
+jobs:
+  windows:
+    runs-on: windows-2025
+    env:
+      RELEASE_REF: ${{ inputs.ref }}
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+          ref: ${{ inputs.ref }}
+      - name: Verify release source
+        shell: pwsh
+        run: |
+          if ((git rev-parse HEAD).Trim() -ne $env:RELEASE_REF) { throw "Pass a full commit SHA" }
+      - uses: subosito/flutter-action@v2
+        with:
+          flutter-version: '3.50.0'
+          cache: true
+      - run: flutter pub get --enforce-lockfile
+      - run: flutter build windows --no-pub --release
+      - name: Package Windows
+        shell: pwsh
+        run: |
+          $release = 'build/windows/x64/runner/Release'
+          $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
+          $vs = & $vswhere -latest -products '*' -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
+          $redist = Get-ChildItem -Path "$vs/VC/Redist/MSVC/*/x64/Microsoft.VC*.CRT" -Directory |
+            Sort-Object { [version]$_.Parent.Parent.Name } -Descending |
+            Select-Object -First 1
+          if (!$redist) { throw 'Visual C++ x64 runtime files are missing' }
+          Copy-Item "$($redist.FullName)/*.dll" -Destination $release
+          New-Item -ItemType Directory -Force -Path package | Out-Null
+          Compress-Archive -Path "$release/*" -DestinationPath package/Maokai-Windows-x64.zip
+          $inno = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
+          if (!(Test-Path $inno)) {
+            choco install innosetup --yes --no-progress
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          }
+          $version = ((Select-String '^version: ([^+]+)' pubspec.yaml).Matches.Groups[1].Value).Trim()
+          $output = (Resolve-Path package).Path
+          & $inno "/DAppVersion=$version" "/O$output" windows/packaging/Maokai.iss
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - uses: actions/upload-artifact@v6
+        with:
+          name: maokai-windows-x64
+          path: |
+            package/Maokai-Windows-x64.zip
+            package/Maokai-Windows-x64-Setup.exe
+          if-no-files-found: error

@@ -33,6 +33,15 @@ ASSETS = {
 }
 ANDROID_X64_ASSETS = tuple(f"app-x86_64-{flavor}-release.apk" for flavor in ("mobile", "tv"))
 MAX_PACKAGE_SIZE = 1024 * 1024 * 1024
+# Installed APKs only accept updates signed with the same certificate.
+ANDROID_CERTIFICATE = "android/release-certificate.sha256"
+# Every place that carries the app version, besides pubspec.yaml.
+VERSION_DEFAULTS = (
+    ("lib/diagnostics.dart", r"('APP_VERSION',\s*defaultValue:\s*')([^']+)(')"),
+    ("lib/emby/api.dart", r"('APP_VERSION',\s*defaultValue:\s*')([^']+)(')"),
+    ("windows/packaging/Maokai.iss", r'(#define AppVersion ")([^"]+)(")'),
+)
+PUBSPEC_VERSION = rf"^(version:\s*)({VERSION})\+([1-9]\d*)([ \t]*)$"
 
 
 def run(*command, cwd=ROOT, capture=False, env=None):
@@ -44,6 +53,52 @@ def version_parts(version):
     if not isinstance(version, str) or not re.fullmatch(VERSION, version):
         raise ValueError("正式版版本号需要采用 X.Y.Z。")
     return tuple(int(number) for number in version.split("."))
+
+
+def read_version(root=ROOT):
+    """Returns (version, build) from pubspec.yaml after checking the other copies agree."""
+    pubspec = (root / "pubspec.yaml").read_text(encoding="utf-8")
+    match = re.search(PUBSPEC_VERSION, pubspec, re.MULTILINE)
+    if match is None:
+        raise ValueError("请在 pubspec.yaml 配置 X.Y.Z+构建号。")
+    version = match[2]
+    stale = []
+    for name, pattern in VERSION_DEFAULTS:
+        found = re.findall(pattern, (root / name).read_text(encoding="utf-8"))
+        if not found or any(value != version for _, value, _ in found):
+            stale.append(name)
+    if stale:
+        raise ValueError(f"版本号与 pubspec.yaml 的 {version} 不一致：{', '.join(stale)}。请用 release.py bump 修改版本。")
+    return version, int(match[3])
+
+
+def bump_version(root, version):
+    """Sets the version everywhere and increments the build number."""
+    current, number = read_version(root)
+    if version_parts(version) <= version_parts(current):
+        raise ValueError(f"新版本号必须高于当前的 {current}。")
+    pubspec = root / "pubspec.yaml"
+    text = pubspec.read_text(encoding="utf-8")
+    text = re.sub(PUBSPEC_VERSION, lambda m: f"{m[1]}{version}+{number + 1}{m[4]}", text, count=1, flags=re.MULTILINE)
+    pubspec.write_text(text, encoding="utf-8")
+    for name, pattern in VERSION_DEFAULTS:
+        path = root / name
+        path.write_text(
+            re.sub(pattern, lambda m: f"{m[1]}{version}{m[3]}", path.read_text(encoding="utf-8")),
+            encoding="utf-8",
+        )
+    read_version(root)
+    return version, number + 1
+
+
+def source_state(root=ROOT):
+    """The commit being built and whether the work tree has changes."""
+    try:
+        commit = run("git", "rev-parse", "HEAD", cwd=root, capture=True)
+        dirty = bool(run("git", "status", "--porcelain", "--untracked-files=no", cwd=root, capture=True))
+    except (OSError, subprocess.CalledProcessError):
+        return {"commit": None, "dirty": True}
+    return {"commit": commit, "dirty": dirty}
 
 
 def check_update_url(value):
@@ -122,6 +177,16 @@ def build_android(flutter, update_flag, stage, receipt, reuse):
         shutil.copyfile(apk, stage / name)
     if len(certificates) != 1:
         raise ValueError("Android 手机和电视安装包须使用同一构建签名。")
+    pinned = {
+        line.strip().lower()
+        for line in (ROOT / ANDROID_CERTIFICATE).read_text(encoding="ascii").splitlines()
+        if line.strip() and not line.startswith("#")
+    }
+    if not certificates.pop() & pinned and os.environ.get("MAOKAI_ANDROID_NEW_CERTIFICATE") != "1":
+        raise ValueError(
+            f"APK 签名证书与 {ANDROID_CERTIFICATE} 不符，已安装的用户将无法覆盖更新。"
+            "请使用原签名密钥构建；确需换证书时设置 MAOKAI_ANDROID_NEW_CERTIFICATE=1。"
+        )
 
 
 def build_macos(flutter, update_flag, stage, receipt, reuse):
@@ -196,11 +261,8 @@ def build(args):
         if any(signing) and not all(signing):
             raise ValueError("请完整配置 Android 分发签名的四个环境变量。")
     check_update_url(args.update_url)
-    pubspec = (ROOT / "pubspec.yaml").read_text(encoding="utf-8")
-    match = re.search(rf"^version:\s*({VERSION})\+([1-9]\d*)[ \t]*$", pubspec, re.MULTILINE)
-    if match is None:
-        raise ValueError("请在 pubspec.yaml 配置 X.Y.Z+构建号。")
-    receipt = {"version": match[1], "build": int(match[2]), "update_url": args.update_url}
+    version, number = read_version()
+    receipt = {"version": version, "build": number, "update_url": args.update_url, **source_state()}
     if args.android_x64:
         receipt["android_x64"] = True
     output = args.output.resolve()
@@ -333,7 +395,12 @@ def main():
     build_command.add_argument("platform", choices=ASSETS)
     build_command.add_argument("--output", type=Path, required=True)
     build_command.add_argument("--update-url", default=os.environ.get("MAOKAI_UPDATE_URL", ""))
-    build_command.add_argument("--native-cache", type=Path, help="本地原生依赖文件目录")
+    build_command.add_argument(
+        "--native-cache",
+        type=Path,
+        default=os.environ.get("MAOKAI_NATIVE_CACHE") or None,
+        help="本地原生依赖文件目录，默认取 MAOKAI_NATIVE_CACHE",
+    )
     build_command.add_argument("--android-x64", action="store_true", help="额外构建 x64 APK")
     build_command.add_argument("--reuse-build", action="store_true", help="打包已使用该更新地址构建的应用")
     build_command.set_defaults(action=build)
@@ -342,6 +409,9 @@ def main():
     publish_command.add_argument("--root", type=Path, required=True)
     publish_command.add_argument("--notes", type=Path)
     publish_command.set_defaults(action=publish)
+    bump_command = commands.add_parser("bump", help="修改所有位置的版本号，并把构建号加一")
+    bump_command.add_argument("version")
+    bump_command.set_defaults(action=lambda args: print("%s+%d" % bump_version(ROOT, args.version)))
     args = parser.parse_args()
     try:
         args.action(args)

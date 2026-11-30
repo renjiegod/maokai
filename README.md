@@ -32,7 +32,7 @@ flutter run --flavor tv
 
 ## 构建和发布
 
-在 `pubspec.yaml` 更新 `版本+构建号`。每次正式发布都递增两项，并在各构建机使用同一份源码、锁文件和更新地址。构建脚本需要 Python 3.9 或更新版本。
+用 `python3 tool/release.py bump X.Y.Z` 升级版本：它同时修改 `pubspec.yaml`、`lib/diagnostics.dart`、`lib/emby/api.dart` 和 `windows/packaging/Maokai.iss` 中的版本号，并把构建号加一。构建前会检查这几处是否一致。各构建机使用同一个已提交的发布提交、锁文件和更新地址；`build.json` 会记录源码提交和工作区是否干净。构建脚本需要 Python 3.9 或更新版本。
 
 Android 需要 JDK 17 和 Android SDK。可以用 `ANDROID_HOME` 指定 SDK 路径。macOS 需要 Apple Silicon、Xcode 和 CocoaPods。Windows 需要 x64 Windows、Visual Studio 的 x64 C++ 工具链和 Inno Setup 6。
 
@@ -49,17 +49,26 @@ Android 生成手机和 TV 各自的 ARM64 和 ARMv7 APK。添加 `--android-x64
 
 ### 本地原生依赖
 
-构建机可以复用本地缓存。在新机器上，将对应文件从自有镜像复制到同一目录，再为 `build` 指定 `--native-cache <目录>`。工具会用已锁定依赖提供的校验值检查 SQLite 和播放器二进制。
+构建机可以复用本地缓存。在新机器上，将对应文件从自有镜像复制到同一目录，再为 `build` 指定 `--native-cache <目录>`，或设置环境变量 `MAOKAI_NATIVE_CACHE`。工具会用已锁定依赖提供的校验值检查 SQLite 和播放器二进制。
 
 - Android 需要 Gradle Wrapper 指定的发行 ZIP、`libsqlite3.arm.android.so`、`libsqlite3.arm64.android.so`，以及构建机运行 Flutter 测试所需的 SQLite 文件，例如 `libsqlite3.x64.linux.so`。构建 x64 APK 时还要准备对应的 Flutter 引擎依赖和 `libsqlite3.x64.android.so`。
 - macOS 需要 `libsqlite3.arm64.macos.dylib` 和 `libmpv-xcframeworks-v0.6.0-macos-universal.tar.gz`。
 - Windows 需要 `sqlite3.x64.windows.dll`、`mpv-dev-x86_64-20230924-git-652a1dd.7z` 和 `ANGLE.7z`。
 
-Android 更新沿用已安装版本的签名。使用分发密钥时，设置 `MAOKAI_ANDROID_KEYSTORE`、`MAOKAI_ANDROID_STORE_PASSWORD`、`MAOKAI_ANDROID_KEY_ALIAS` 和 `MAOKAI_ANDROID_KEY_PASSWORD`。macOS 可先签署 `.app`，再用 `build macos --reuse-build` 生成 DMG 和 PKG。设置 `MAOKAI_MACOS_INSTALLER_IDENTITY` 可签署 PKG，完成公证与装订后再发布。[Apple 打包与分发](https://developer.apple.com/documentation/xcode/packaging-mac-software-for-distribution)
+Android 更新沿用已安装版本的签名。`android/release-certificate.sha256` 记录正式版 APK 的签名证书，构建出的 APK 证书不符时 `build android` 会失败，避免发布无法覆盖安装的版本；确需更换证书时设置 `MAOKAI_ANDROID_NEW_CERTIFICATE=1`。使用分发密钥时，设置 `MAOKAI_ANDROID_KEYSTORE`、`MAOKAI_ANDROID_STORE_PASSWORD`、`MAOKAI_ANDROID_KEY_ALIAS` 和 `MAOKAI_ANDROID_KEY_PASSWORD`。macOS 可先签署 `.app`，再用 `build macos --reuse-build` 生成 DMG 和 PKG。设置 `MAOKAI_MACOS_INSTALLER_IDENTITY` 可签署 PKG，完成公证与装订后再发布。[Apple 打包与分发](https://developer.apple.com/documentation/xcode/packaging-mac-software-for-distribution)
 
 ### 分发安装包
 
-将各构建机生成的 `packages/android`、`packages/macos` 和 `packages/windows` 汇总到同一目录，包含各自的 `build.json`。在 `renjiegod/maokai` 创建 `vX.Y.Z` 草稿 Release，按原文件名上传安装包，再发布为正式版。[Maokai Releases](https://github.com/renjiegod/maokai/releases)
+正式版发布到 [GitHub Releases](https://github.com/renjiegod/maokai/releases)，由 `tool/github_release.py` 完成，需要已登录的 `gh`：
+
+```sh
+# 发布提交已推送到 main，Android 和 macOS 已在该提交上构建到 packages/
+python3 tool/github_release.py windows --ref <发布提交> --output packages  # GitHub Actions 构建并核对 Windows 包
+python3 tool/github_release.py draft --packages packages --notes notes.md  # 上传安装包和 SHA256SUMS 到草稿
+python3 tool/github_release.py publish vX.Y.Z --wait 30                     # CI 通过后发布，并推送到 maokai-server
+```
+
+`draft` 要求三端的版本号、构建号和源码提交一致，且构建时工作区干净、提交已合并到 `main`、版本高于当前正式版；上传后核对 GitHub 记录的 SHA-256。`publish` 等待该提交的 CI 全部通过后转为正式版，再把版本信息推送到 [maokai-server](https://github.com/renjiegod/maokai-server)（服务器访问不了 GitHub）。推送失败可重试 `server-push vX.Y.Z`，管理口令取 `MAOKAI_ADMIN_TOKEN` 或钥匙串 `maokai-server-admin`。
 
 使用自有静态文件服务器时，在构建时指定 `--update-url`，再运行下方的发布命令，将 `--root` 设为 `latest.json` 所在的目录。
 
@@ -71,7 +80,7 @@ python3 tool/release.py publish --packages packages --root /srv/www/maokai --not
 
 ## 应用更新
 
-默认先向 [maokai-server](https://github.com/renjiegod/maokai-server) 的 `/v1/updates/latest.json` 查询正式版（国内可访问），服务器不可用时改为检查 `MAOKAI_UPDATE_REPOSITORY=renjiegod/maokai` 的 GitHub Releases。安装包仍从 GitHub 下载。在 GitHub 发布正式版后，需要在 maokai-server 仓库运行 `go run ./cmd/maokai-server release push`，把版本信息推送到服务器。Flutter 构建可通过 `--dart-define=MAOKAI_UPDATE_REPOSITORY=owner/repo` 更换仓库。也可通过 `MAOKAI_UPDATE_URL` 或打包参数 `--update-url` 指定静态服务器的 `latest.json`。静态服务器使用 HTTPS，本机回环测试可用 HTTP。现有用户手动安装一次支持应用内更新的版本，后续即可在应用内更新。
+默认先向 [maokai-server](https://github.com/renjiegod/maokai-server) 的 `/v1/updates/latest.json` 查询正式版（国内可访问），服务器不可用时改为检查 `MAOKAI_UPDATE_REPOSITORY=renjiegod/maokai` 的 GitHub Releases。安装包仍从 GitHub 下载。`tool/github_release.py publish` 在发布正式版后会把版本信息推送到服务器。Flutter 构建可通过 `--dart-define=MAOKAI_UPDATE_REPOSITORY=owner/repo` 更换仓库。也可通过 `MAOKAI_UPDATE_URL` 或打包参数 `--update-url` 指定静态服务器的 `latest.json`。静态服务器使用 HTTPS，本机回环测试可用 HTTP。现有用户手动安装一次支持应用内更新的版本，后续即可在应用内更新。
 
 Maokai 会在启动时和运行期间检查正式版，也可在「设置 → 关于 Maokai」手动检查。安装包下载后校验大小和 SHA-256，再打开系统安装程序。Windows 便携版会更新到现有目录并保留便携模式。
 
