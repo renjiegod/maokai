@@ -187,10 +187,7 @@ class _NoteLineState extends State<_NoteLine> {
 
   @override
   Widget build(BuildContext context) {
-    // Touch never focuses the notes; only keys and remotes show the outline.
-    final shown =
-        _focused &&
-        FocusManager.instance.highlightMode == FocusHighlightMode.traditional;
+    // Taps never focus a line; only keys and remotes move onto the notes.
     return Focus(
       onFocusChange: _onFocus,
       child: AnimatedContainer(
@@ -199,7 +196,7 @@ class _NoteLineState extends State<_NoteLine> {
         padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 4),
         decoration: BoxDecoration(
           border: Border.all(
-            color: shown ? MaokaiColors.accent : Colors.transparent,
+            color: _focused ? MaokaiColors.accent : Colors.transparent,
             width: 2,
           ),
           borderRadius: BorderRadius.circular(8),
