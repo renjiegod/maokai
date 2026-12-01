@@ -2,12 +2,15 @@ import argparse
 import json
 import os
 from pathlib import Path
+import plistlib
+import shutil
+import signal
 import tempfile
 import unittest
 from unittest.mock import patch
 from zipfile import ZipFile
 
-from release import ANDROID_X64_ASSETS, ASSETS, build_windows, file_hash, publish
+from release import ANDROID_X64_ASSETS, ASSETS, LSREGISTER, build_windows, check_macos, file_hash, publish
 
 
 class PublishTest(unittest.TestCase):
@@ -123,3 +126,77 @@ class WindowsPackageTest(unittest.TestCase):
             with ZipFile(stage / ASSETS["windows"][0]) as portable:
                 self.assertEqual(set(portable.namelist()), {"maokai.exe", "data/app.so", "vcruntime140.dll"})
             self.assertTrue((stage / ASSETS["windows"][1]).is_file())
+
+
+class MacLaunchCheckTest(unittest.TestCase):
+    def setUp(self):
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        dmg = Path(temporary.name) / ASSETS["macos"][0]
+        dmg.write_bytes(b"disk image")
+        self.args = argparse.Namespace(dmg=dmg, expect="0.5.2+8", seconds=3)
+        self.bundle = {"CFBundleIdentifier": "io.github.renjiegod.maokai", "CFBundleShortVersionString": "0.5.2", "CFBundleVersion": "8"}
+        self.processes = {}
+        self.commands = []
+
+    def invoke(self, *command, **kwargs):
+        command = tuple(str(part) for part in command)
+        self.commands.append(command)
+        if command[0] == "ps":
+            return "\n".join(f"{pid} {path}" for pid, path in self.processes.items())
+        if command[:2] == ("hdiutil", "attach"):
+            contents = Path(command[command.index("-mountpoint") + 1]) / "maokai.app/Contents"
+            contents.mkdir(parents=True)
+            (contents / "Info.plist").write_bytes(plistlib.dumps(self.bundle))
+        elif command[:2] == ("hdiutil", "detach"):
+            shutil.rmtree(Path(command[2]) / "maokai.app")
+        elif command[0] == "ditto":
+            shutil.copytree(command[-2], command[-1])
+        elif command[0] == "open":
+            self.processes[4242] = f"{command[-1]}/Contents/MacOS/maokai"
+        return ""
+
+    def kill(self, pid, number):
+        if pid not in self.processes:
+            raise ProcessLookupError(pid)
+        if number in (signal.SIGTERM, signal.SIGKILL):
+            del self.processes[pid]
+
+    def check(self, sleep=None):
+        with patch("release.platform.system", return_value="Darwin"), patch("release.run", side_effect=self.invoke):
+            with patch("release.os.kill", side_effect=self.kill), patch("release.time.sleep", side_effect=sleep):
+                check_macos(self.args)
+
+    def test_runs_a_copy_spotlight_skips_and_removes_it(self):
+        self.check()
+        opened = Path(next(command[-1] for command in self.commands if command[0] == "open"))
+        self.assertTrue(opened.parent.name.endswith(".noindex"))
+        self.assertNotIn("Applications", opened.parts)
+        self.assertIn((LSREGISTER, "-u", str(opened)), self.commands)
+        self.assertFalse(opened.parent.exists())
+        self.assertEqual(self.processes, {})
+
+    def test_refuses_while_maokai_is_running(self):
+        self.processes[7] = "/Applications/maokai.app/Contents/MacOS/maokai"
+        with self.assertRaisesRegex(ValueError, "请先退出"):
+            self.check()
+        self.assertEqual([command[0] for command in self.commands], ["ps"])
+        self.assertIn(7, self.processes)
+
+    def test_other_version_is_removed_without_starting(self):
+        self.bundle["CFBundleVersion"] = "7"
+        with self.assertRaisesRegex(ValueError, "应为"):
+            self.check()
+        self.assertFalse(any(command[0] == "open" for command in self.commands))
+        copied = Path(next(command[-1] for command in self.commands if command[0] == "ditto"))
+        self.assertFalse(copied.parent.exists())
+
+    def test_copy_is_removed_when_the_app_quits_early(self):
+        def sleep(seconds):
+            if seconds == self.args.seconds:
+                self.processes.clear()
+
+        with self.assertRaisesRegex(ValueError, "就退出了"):
+            self.check(sleep)
+        opened = Path(next(command[-1] for command in self.commands if command[0] == "open"))
+        self.assertFalse(opened.parent.exists())

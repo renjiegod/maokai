@@ -3,7 +3,16 @@
 ## Git workflow
 
 - Use a separate Git worktree and a dedicated branch for every development task.
+- Put worktrees under `/private/tmp`, which Spotlight does not index (see below).
 - After completing each development task, merge its branch into `main`.
+
+## Mac 上只保留一份 Maokai
+
+用户的 Maokai 只有 `/Applications/maokai.app` 这一份，靠应用内更新升级，PKG 固定安装到这里。
+
+- 开发和验证时不要把 Maokai 安装、复制或升级到 `/Applications`、`~/Applications` 或主目录下的其他位置。`/Applications/maokai.app` 由 PKG 安装后属于 root，移动或替换失败时停下来告诉用户，不要换个位置安装。
+- macOS 启动检查用 `python3 tool/release.py check-macos --dmg <DMG>`。它在名称以 `.noindex` 结尾的临时目录里启动应用，结束后从 LaunchServices 注销并删除这份副本。它提示 Maokai 正在运行时，请用户先退出，不要结束用户的应用。
+- 不要在主目录下（包括本仓库的 `build/`）构建或运行 macOS 版：Spotlight 会把那里的每个 `maokai.app` 都列成一个应用。
 
 ## 发布 Maokai 正式版
 
@@ -35,6 +44,7 @@ export MAOKAI_NATIVE_CACHE="$HOME/.cache/maokai/native-cache"
    python3 tool/release.py build macos   --output "$W/packages"
    python3 tool/github_release.py windows --ref <发布提交> --output "$W/packages"
    ```
+   macOS 包构建好后做启动检查：`python3 tool/release.py check-macos --dmg "$W/packages/macos/Maokai-macOS-arm64.dmg"`。发布后检查公开下载的 DMG 也用这条命令。
 3. **草稿**：`python3 tool/github_release.py draft --packages "$W/packages" --notes "$W/notes.md"`。它检查三端版本、构建号和提交一致、构建时工作区干净、提交已在 `main`、版本高于当前正式版，上传后核对 GitHub 记录的 SHA-256。
 4. **正式发布**：`python3 tool/github_release.py publish vX.Y.Z --wait 40`。等该提交的 CI 全部通过后转为正式版，并把版本信息推送到 maokai-server，最后核对服务器的 `latest.json`。
 5. **收尾**：`git worktree remove "$W/source"`，向用户汇报 Release 链接、各平台安装包和 maokai-server 上的版本。

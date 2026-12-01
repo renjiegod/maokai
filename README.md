@@ -85,6 +85,8 @@ flutter run --flavor mobile
 flutter run --flavor tv
 ```
 
+在主目录下构建 macOS 版后，Spotlight 会把 `build/macos` 里的 `maokai.app` 当作一个应用，「应用程序」列表里会多出一个 Maokai。可以在 `/private/tmp` 下的 worktree 中构建，或在不需要时删除 `build/macos`。
+
 ## 构建和发布
 
 用 `python3 tool/release.py bump X.Y.Z` 升级版本：它同时修改 `pubspec.yaml`、`lib/diagnostics.dart`、`lib/emby/api.dart` 和 `windows/packaging/Maokai.iss` 中的版本号，并把构建号加一。构建前会检查这几处是否一致。各构建机使用同一个已提交的发布提交、锁文件和更新地址；`build.json` 会记录源码提交和工作区是否干净。构建脚本需要 Python 3.9 或更新版本。
@@ -101,6 +103,14 @@ python3 tool/release.py build windows --output packages
 ```
 
 Android 生成手机和 TV 各自的 ARM64 和 ARMv7 APK。添加 `--android-x64` 可同时生成 x64 APK。macOS 生成 DMG 和 PKG，Windows 生成 x64 安装包和便携版。若 Inno Setup 安装在自定义位置，可用 `MAOKAI_INNO_SETUP` 指定 `ISCC.exe`。
+
+在 Mac 上可以检查 DMG 中的应用能否启动，检查不会把应用装到「应用程序」：
+
+```sh
+python3 tool/release.py check-macos --dmg packages/macos/Maokai-macOS-arm64.dmg
+```
+
+它把应用复制到 Spotlight 不收录的临时目录，运行 8 秒（`--seconds` 可改）后退出，再从 LaunchServices 注销并删除这份副本。版本默认取 `pubspec.yaml`，可用 `--expect X.Y.Z+构建号` 指定。检查和已安装的 Maokai 共用应用数据，所以要先退出 Maokai。
 
 ### 本地原生依赖
 
@@ -137,7 +147,7 @@ python3 tool/release.py publish --packages packages --root /srv/www/maokai --not
 
 默认先向 [maokai-server](https://github.com/renjiegod/maokai-server) 的 `/v1/updates/latest.json` 查询正式版（国内可访问），服务器不可用时改为检查 `MAOKAI_UPDATE_REPOSITORY=renjiegod/maokai` 的 GitHub Releases。安装包仍从 GitHub 下载。`tool/github_release.py publish` 在发布正式版后会把版本信息推送到服务器。Flutter 构建可通过 `--dart-define=MAOKAI_UPDATE_REPOSITORY=owner/repo` 更换仓库。也可通过 `MAOKAI_UPDATE_URL` 或打包参数 `--update-url` 指定静态服务器的 `latest.json`。静态服务器使用 HTTPS，本机回环测试可用 HTTP。现有用户手动安装一次支持应用内更新的版本，后续即可在应用内更新。
 
-Maokai 会在启动时和运行期间检查正式版，也可在「设置 → 关于 Maokai」手动检查。安装包下载后校验大小和 SHA-256，再打开系统安装程序。Windows 便携版会更新到现有目录并保留便携模式。
+Maokai 会在启动时和运行期间检查正式版，也可在「设置 → 关于 Maokai」手动检查。安装包下载后校验大小和 SHA-256，再打开系统安装程序。macOS 的 PKG 固定安装到 `/Applications/maokai.app`，不会改为更新其他位置的同名应用。Windows 便携版会更新到现有目录并保留便携模式。
 
 ## Maokai 账号、同步和遥控
 

@@ -10,9 +10,11 @@ import platform
 import plistlib
 import re
 import shutil
+import signal
 import subprocess
 import sys
 import tempfile
+import time
 from urllib.parse import urlsplit
 from zipfile import ZIP_DEFLATED, ZipFile
 
@@ -42,6 +44,10 @@ VERSION_DEFAULTS = (
     ("windows/packaging/Maokai.iss", r'(#define AppVersion ")([^"]+)(")'),
 )
 PUBSPEC_VERSION = rf"^(version:\s*)({VERSION})\+([1-9]\d*)([ \t]*)$"
+MACOS_APP_ID = "io.github.renjiegod.maokai"
+LSREGISTER = (
+    "/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister"
+)
 
 
 def run(*command, cwd=ROOT, capture=False, env=None):
@@ -244,6 +250,111 @@ def build_windows(flutter, update_flag, stage, receipt, reuse):
     run(inno, f"/DAppVersion={receipt['version']}", f"/O{stage}", ROOT / "windows/packaging/Maokai.iss")
 
 
+def _running_apps():
+    """Maps the pid of every running Maokai to its executable."""
+    found = {}
+    for line in run("ps", "-axo", "pid=,comm=", capture=True).splitlines():
+        pid, _, command = line.strip().partition(" ")
+        if command.strip().endswith(".app/Contents/MacOS/maokai"):
+            found[int(pid)] = command.strip()
+    return found
+
+
+def _alive(pid):
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        pass
+    return True
+
+
+def _stop(pid):
+    for number, seconds in ((signal.SIGTERM, 10), (signal.SIGKILL, 5)):
+        try:
+            os.kill(pid, number)
+        except ProcessLookupError:
+            return
+        deadline = time.monotonic() + seconds
+        while _alive(pid) and time.monotonic() < deadline:
+            time.sleep(0.2)
+    if _alive(pid):
+        raise ValueError(f"无法结束启动检查的 Maokai 进程 {pid}。")
+
+
+def _discard(folder, app):
+    try:
+        if app.exists():
+            try:
+                run(LSREGISTER, "-u", app, capture=True)
+            except subprocess.CalledProcessError:
+                pass  # Never registered: the check stopped before opening it.
+    finally:
+        shutil.rmtree(folder, ignore_errors=True)
+
+
+def check_macos(args):
+    """Starts the app in a DMG from a temporary copy, then unregisters and deletes the copy."""
+    if platform.system() != "Darwin":
+        raise ValueError("macOS 启动检查需要在 Mac 上运行。")
+    if args.seconds < 1:
+        raise ValueError("--seconds 至少为 1。")
+    expected = args.expect or "%s+%d" % read_version()
+    if not re.fullmatch(rf"{VERSION}\+[1-9]\d*", expected):
+        raise ValueError("--expect 需要采用 X.Y.Z+构建号。")
+    # The check shares the app's data container with the user's copy.
+    if running := _running_apps():
+        raise ValueError(f"请先退出正在运行的 Maokai：{'、'.join(sorted(set(running.values())))}")
+    dmg = args.dmg.resolve()
+    # Spotlight skips folders whose names end in .noindex, so the copy is never listed as
+    # another app. Nothing goes into /Applications or ~/Applications.
+    folder = Path(tempfile.mkdtemp(prefix="maokai-check-", suffix=".noindex")).resolve()
+    volume = folder / "volume"
+    app = folder / "maokai.app"
+    executable = app / "Contents/MacOS/maokai"
+    pid = None
+    try:
+        volume.mkdir()
+        run("hdiutil", "attach", "-nobrowse", "-readonly", "-noautoopen", "-mountpoint", volume, dmg, capture=True)
+        try:
+            if not (volume / "maokai.app").is_dir():
+                raise ValueError("DMG 中没有 maokai.app。")
+            # Without quarantine Gatekeeper does not translocate the copy before starting it.
+            run("ditto", "--noqtn", volume / "maokai.app", app)
+        finally:
+            run("hdiutil", "detach", volume, "-force", capture=True)
+        with (app / "Contents/Info.plist").open("rb") as stream:
+            info = plistlib.load(stream)
+        found = f"{info.get('CFBundleShortVersionString')}+{info.get('CFBundleVersion')}"
+        if info.get("CFBundleIdentifier") != MACOS_APP_ID or found != expected:
+            raise ValueError(f"DMG 中的应用是 {info.get('CFBundleIdentifier')} {found}，应为 {MACOS_APP_ID} {expected}。")
+        run("codesign", "--verify", "--deep", "--strict", app)
+        run("open", "-n", "-g", app)
+        deadline = time.monotonic() + 30
+        while pid is None:
+            pid = next(
+                (number for number, command in _running_apps().items() if Path(command).resolve() == executable),
+                None,
+            )
+            if pid is None:
+                if time.monotonic() > deadline:
+                    raise ValueError("Maokai 没有在 30 秒内启动。")
+                time.sleep(0.5)
+        time.sleep(args.seconds)
+        if not _alive(pid):
+            raise ValueError(f"Maokai {expected} 启动后不到 {args.seconds} 秒就退出了。")
+    finally:
+        try:
+            if pid is not None:
+                _stop(pid)
+        finally:
+            _discard(folder, app)
+    if folder.exists():
+        raise ValueError(f"临时副本没有删除：{folder}")
+    print(f"macOS 启动检查通过：{expected} 运行了 {args.seconds} 秒，临时副本已注销并删除。")
+
+
 def build(args):
     target = args.platform
     host = platform.system()
@@ -409,6 +520,13 @@ def main():
     publish_command.add_argument("--root", type=Path, required=True)
     publish_command.add_argument("--notes", type=Path)
     publish_command.set_defaults(action=publish)
+    check_command = commands.add_parser(
+        "check-macos", help="在不被 Spotlight 收录的临时目录启动 DMG 中的应用，结束后注销并删除这份副本"
+    )
+    check_command.add_argument("--dmg", type=Path, required=True)
+    check_command.add_argument("--expect", help="应用的 X.Y.Z+构建号，默认取 pubspec.yaml")
+    check_command.add_argument("--seconds", type=int, default=8, help="启动后保持运行的秒数，默认 8")
+    check_command.set_defaults(action=check_macos, failure="启动检查失败")
     bump_command = commands.add_parser("bump", help="修改所有位置的版本号，并把构建号加一")
     bump_command.add_argument("version")
     bump_command.set_defaults(action=lambda args: print("%s+%d" % bump_version(ROOT, args.version)))
@@ -421,7 +539,7 @@ def main():
         print(f"打包命令失败：{Path(error.cmd[0]).name}（退出码 {error.returncode}）", file=sys.stderr)
         return 1
     except (OSError, ValueError, KeyError, IndexError) as error:
-        print(f"发布失败：{error}", file=sys.stderr)
+        print(f"{getattr(args, 'failure', '发布失败')}：{error}", file=sys.stderr)
         return 1
     return 0
 
