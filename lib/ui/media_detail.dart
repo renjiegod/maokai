@@ -95,6 +95,11 @@ class _MediaDetailPageState extends State<MediaDetailPage> {
   final _doubanLookups = <String, Future<DoubanSubject?>>{};
   final _imdbLookups = <String, Future<ImdbRating?>>{};
 
+  /// What finished lookups gave. A section rebuilt after scrolling back
+  /// shows it from its first frame: growing a frame later would shift the
+  /// list's estimate of where the header is.
+  final _settled = <Future<Object?>, Object?>{};
+
   EmbyApi get _api => widget.controller.api;
   EmbyAccount get _account {
     final active = widget.controller.account;
@@ -227,8 +232,19 @@ class _MediaDetailPageState extends State<MediaDetailPage> {
   Future<ImdbRating?>? _imdbFor(EmbyItem item) {
     final id = item.providerIds['imdb'];
     if (!widget.controller.externalRatings || id == null) return null;
-    return _imdbLookups[id] ??= widget.controller.ratings.imdb(id);
+    return _imdbLookups[id] ??= _settle(widget.controller.ratings.imdb(id));
   }
+
+  Future<T?> _settle<T>(Future<T?> lookup) {
+    lookup.then(
+      (value) => _settled[lookup] = value,
+      onError: (Object _) => null,
+    );
+    return lookup;
+  }
+
+  T? _settledValue<T>(Future<T?>? lookup) =>
+      lookup == null ? null : _settled[lookup] as T?;
 
   /// Douban's subject for the film, or for the season the page shows: Douban
   /// rates each season of a series on its own.
@@ -237,12 +253,16 @@ class _MediaDetailPageState extends State<MediaDetailPage> {
     final ratings = widget.controller.ratings;
     switch (item.type) {
       case 'Movie':
-        return _doubanLookups['movie'] ??= ratings.douban(doubanQueryFor(item));
+        return _doubanLookups['movie'] ??= _settle(
+          ratings.douban(doubanQueryFor(item)),
+        );
       case 'Series':
         final picked = _seasonId;
-        return _doubanLookups['season:$picked'] ??= _seriesDouban(item, picked);
+        return _doubanLookups['season:$picked'] ??= _settle(
+          _seriesDouban(item, picked),
+        );
       case 'Episode':
-        return _doubanLookups['episode'] ??= _episodeDouban(item);
+        return _doubanLookups['episode'] ??= _settle(_episodeDouban(item));
     }
     return null;
   }
@@ -630,32 +650,34 @@ class _MediaDetailPageState extends State<MediaDetailPage> {
   }
 
   /// 详细资料, refined with Douban's facts once they arrive.
-  Widget _facts(EmbyItem item, Future<DoubanSubject?>? douban) =>
-      FutureBuilder<DoubanSubject?>(
-        future: douban,
-        builder: (context, snapshot) {
-          final subject = snapshot.data;
-          if (detailFacts(item, douban: subject).isEmpty &&
-              detailLinks(item, douban: subject).isEmpty &&
-              item.tags.isEmpty) {
-            return const SizedBox.shrink();
-          }
-          return Padding(
-            padding: const EdgeInsets.only(top: 28),
-            child: DetailFactsCard(
-              item: item,
-              douban: subject,
-              television: widget.television,
-              onTag: (tag) => openQuery(
-                context,
-                _scope,
-                title: tag.name,
-                query: EmbyQuery(tagIds: [tag.id]),
-              ),
+  Widget _facts(EmbyItem item, Future<DoubanSubject?>? douban) => _lazy(
+    () => FutureBuilder<DoubanSubject?>(
+      future: douban,
+      initialData: _settledValue(douban),
+      builder: (context, snapshot) {
+        final subject = snapshot.data;
+        if (detailFacts(item, douban: subject).isEmpty &&
+            detailLinks(item, douban: subject).isEmpty &&
+            item.tags.isEmpty) {
+          return const SizedBox.shrink();
+        }
+        return Padding(
+          padding: const EdgeInsets.only(top: 28),
+          child: DetailFactsCard(
+            item: item,
+            douban: subject,
+            television: widget.television,
+            onTag: (tag) => openQuery(
+              context,
+              _scope,
+              title: tag.name,
+              query: EmbyQuery(tagIds: [tag.id]),
             ),
-          );
-        },
-      );
+          ),
+        );
+      },
+    ),
+  );
 
   /// Douban's and IMDb's ratings, shown once either arrives.
   Widget _ratingBadges(
@@ -664,24 +686,33 @@ class _MediaDetailPageState extends State<MediaDetailPage> {
     Future<ImdbRating?>? imdb,
   ) {
     if (douban == null && imdb == null) return const SizedBox.shrink();
-    return FutureBuilder<DoubanSubject?>(
-      future: douban,
-      builder: (context, subject) => FutureBuilder<ImdbRating?>(
-        future: imdb,
-        builder: (context, rating) => AnimatedSize(
-          duration: const Duration(milliseconds: 180),
-          alignment: Alignment.topLeft,
-          child: ExternalRatingBadges(
-            television: widget.television,
-            douban: subject.data,
-            imdb: rating.data,
-            showSeason: item.type != 'Movie',
-            showDoubanHonors: item.type != 'Episode',
+    return _lazy(
+      () => FutureBuilder<DoubanSubject?>(
+        future: douban,
+        initialData: _settledValue(douban),
+        builder: (context, subject) => FutureBuilder<ImdbRating?>(
+          future: imdb,
+          initialData: _settledValue(imdb),
+          builder: (context, rating) => AnimatedSize(
+            duration: const Duration(milliseconds: 180),
+            alignment: Alignment.topLeft,
+            child: ExternalRatingBadges(
+              television: widget.television,
+              douban: subject.data,
+              imdb: rating.data,
+              showSeason: item.type != 'Movie',
+              showDoubanHonors: item.type != 'Episode',
+            ),
           ),
         ),
       ),
     );
   }
+
+  /// Builds [section] when its element is built rather than when the page
+  /// is: the list rebuilds sections that scroll back into view from the
+  /// page's last build, which may predate the lookups settling.
+  Widget _lazy(Widget Function() section) => Builder(builder: (_) => section());
 
   Widget _header(
     BuildContext context,
@@ -925,26 +956,29 @@ class _MediaDetailPageState extends State<MediaDetailPage> {
           ),
         ] else if (douban != null && item.type != 'Episode')
           // A season's summary on Douban would misdescribe one episode.
-          FutureBuilder<DoubanSubject?>(
-            future: douban,
-            builder: (context, snapshot) {
-              final intro = snapshot.data?.intro;
-              if (intro == null || intro.isEmpty) {
-                return const SizedBox.shrink();
-              }
-              return Padding(
-                padding: const EdgeInsets.only(top: 10),
-                child: ExpandableText(
-                  intro,
-                  maxLines: wide ? 4 : 5,
-                  style: TextStyle(
-                    fontSize: wide ? 15.5 : 14,
-                    height: 1.6,
-                    color: MaokaiColors.muted,
+          _lazy(
+            () => FutureBuilder<DoubanSubject?>(
+              future: douban,
+              initialData: _settledValue(douban),
+              builder: (context, snapshot) {
+                final intro = snapshot.data?.intro;
+                if (intro == null || intro.isEmpty) {
+                  return const SizedBox.shrink();
+                }
+                return Padding(
+                  padding: const EdgeInsets.only(top: 10),
+                  child: ExpandableText(
+                    intro,
+                    maxLines: wide ? 4 : 5,
+                    style: TextStyle(
+                      fontSize: wide ? 15.5 : 14,
+                      height: 1.6,
+                      color: MaokaiColors.muted,
+                    ),
                   ),
-                ),
-              );
-            },
+                );
+              },
+            ),
           ),
         if (links.isNotEmpty) ...[
           const SizedBox(height: 12),
@@ -1375,10 +1409,14 @@ class _RevealOnFocus extends StatelessWidget {
               header.size.height > viewport.viewportDimension) {
             return;
           }
+          // The header is the page's first item. Scrolling to the top avoids
+          // ensureVisible, whose offset can be off by the height the header
+          // gained when the ratings arrived while it was scrolled away.
           unawaited(
-            Scrollable.ensureVisible(
-              context,
+            viewport.animateTo(
+              viewport.minScrollExtent,
               duration: const Duration(milliseconds: 160),
+              curve: Curves.easeOut,
             ),
           );
         });

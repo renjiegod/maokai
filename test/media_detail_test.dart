@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:dio/dio.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -5,6 +7,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:maokai/diagnostics.dart';
 import 'package:maokai/emby/emby.dart';
 import 'package:maokai/metadata/ratings.dart';
+import 'package:maokai/subtitles/web_client.dart';
 import 'package:maokai/ui/app_controller.dart';
 import 'package:maokai/ui/external_ratings_view.dart';
 import 'package:maokai/ui/media_detail.dart';
@@ -201,8 +204,26 @@ final _rated = EmbyItem(
   ],
 );
 
-ExternalRatings _ratings(FakeWeb web) =>
+ExternalRatings _ratings(WebClient web) =>
     ExternalRatings(web: web, cache: RatingsCache.memory());
+
+/// Douban and IMDb that answer only when released, like a slow network.
+class _LateWeb implements WebClient {
+  final _gate = Completer<void>();
+
+  void release() => _gate.complete();
+
+  @override
+  Future<WebResponse> get(
+    Uri url, {
+    Map<String, String> headers = const {},
+    int maxBytes = 4 << 20,
+    bool publicOnly = false,
+  }) async {
+    await _gate.future;
+    return sites(url, headers);
+  }
+}
 
 class _Launcher extends UrlLauncherPlatform {
   final launched = <String>[];
@@ -239,9 +260,10 @@ Future<_Api> _open(
   ExternalRatings? ratings,
   bool externalRatings = true,
   bool television = true,
+  bool keepSize = false,
 }) async {
   tester.view.devicePixelRatio = 1;
-  tester.view.physicalSize = const Size(1280, 3200);
+  if (!keepSize) tester.view.physicalSize = const Size(1280, 3200);
   addTearDown(tester.view.resetDevicePixelRatio);
   addTearDown(tester.view.resetPhysicalSize);
   final api = _Api()..details[item.id] = item;
@@ -715,6 +737,99 @@ void main() {
     }
     expect(Focus.of(tester.element(find.text('播放'))).hasPrimaryFocus, isTrue);
     expect(list.position.pixels, 0, reason: 'the ratings row is in view');
+  });
+
+  testWidgets('on a TV, the header comes back whole when ratings come late', (
+    tester,
+  ) async {
+    // A TV screen, and ratings that arrive once the page has scrolled down.
+    final web = _LateWeb();
+    tester.view.physicalSize = const Size(960, 540);
+    await _open(tester, _rated, ratings: _ratings(web), keepSize: true);
+    final list = tester.state<ScrollableState>(find.byType(Scrollable).first);
+    expect(find.text('9.7'), findsNothing);
+
+    for (var press = 0; press < 3; press++) {
+      await tester.sendKeyEvent(LogicalKeyboardKey.arrowDown);
+      await tester.pumpAndSettle();
+    }
+    expect(list.position.pixels, greaterThan(100));
+    web.release();
+    await tester.pumpAndSettle();
+
+    bool playFocused() =>
+        find.text('播放').evaluate().isNotEmpty &&
+        Focus.of(tester.element(find.text('播放'))).hasPrimaryFocus;
+    for (var press = 0; press < 4 && !playFocused(); press++) {
+      await tester.sendKeyEvent(LogicalKeyboardKey.arrowUp);
+      await tester.pumpAndSettle();
+    }
+    expect(playFocused(), isTrue);
+    expect(find.text('9.7'), findsOneWidget);
+    expect(list.position.pixels, 0);
+    final title = tester.getRect(find.text('肖申克的救赎').first);
+    final viewport = tester.getRect(find.byType(Scrollable).first);
+    expect(
+      title.top,
+      greaterThanOrEqualTo(viewport.top),
+      reason: 'title shown',
+    );
+  });
+
+  testWidgets('on a TV, the header comes back whole from the page bottom', (
+    tester,
+  ) async {
+    tester.view.physicalSize = const Size(960, 540);
+    await _open(
+      tester,
+      _rated,
+      ratings: _ratings(FakeWeb(sites)),
+      keepSize: true,
+      setup: (api) => api.similarItems = const [
+        EmbyItem(id: 'other', name: '火星救援', type: 'Movie'),
+      ],
+    );
+    final list = tester.state<ScrollableState>(find.byType(Scrollable).first);
+    final top = tester.getRect(find.text('肖申克的救赎').first).top;
+
+    // Down to the similar titles, far enough that the header is dropped.
+    for (var press = 0; press < 8; press++) {
+      await tester.sendKeyEvent(LogicalKeyboardKey.arrowDown);
+      await tester.pumpAndSettle();
+    }
+    expect(
+      find.text('肖申克的救赎', skipOffstage: false),
+      findsNothing,
+      reason: 'the header was dropped',
+    );
+
+    bool playFocused() =>
+        find.text('播放').evaluate().isNotEmpty &&
+        Focus.of(tester.element(find.text('播放'))).hasPrimaryFocus;
+    var headerFrames = 0;
+    for (var press = 0; press < 10 && !playFocused(); press++) {
+      await tester.sendKeyEvent(LogicalKeyboardKey.arrowUp);
+      for (var frame = 0; frame < 20; frame++) {
+        await tester.pump(const Duration(milliseconds: 16));
+        // Built beyond the screen edge counts: that is where it is rebuilt.
+        if (find.text('肖申克的救赎', skipOffstage: false).evaluate().isEmpty) {
+          continue;
+        }
+        headerFrames++;
+        // A header rebuilt without its ratings would grow a frame later.
+        expect(
+          find.text('9.7', skipOffstage: false),
+          findsOneWidget,
+          reason: 'frame $frame',
+        );
+      }
+    }
+    expect(headerFrames, greaterThan(0));
+    expect(playFocused(), isTrue);
+    await tester.pumpAndSettle();
+    expect(list.position.pixels, 0);
+    expect(tester.getRect(find.text('肖申克的救赎').first).top, top);
+    expect(find.text('9.7'), findsOneWidget);
   });
 
   testWidgets('on a phone, ratings and links open their pages', (tester) async {
