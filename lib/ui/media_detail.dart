@@ -671,6 +671,7 @@ class _MediaDetailPageState extends State<MediaDetailPage> {
             douban: subject.data,
             imdb: rating.data,
             showSeason: item.type != 'Movie',
+            showDoubanHonors: item.type != 'Episode',
           ),
         ),
       ),

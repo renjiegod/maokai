@@ -63,6 +63,7 @@ class ExternalRatingBadges extends StatelessWidget {
     this.douban,
     this.imdb,
     this.showSeason = false,
+    this.showDoubanHonors = true,
   });
 
   final bool television;
@@ -72,13 +73,17 @@ class ExternalRatingBadges extends StatelessWidget {
   /// Names the Douban season, for series that Douban splits by season.
   final bool showSeason;
 
+  /// Douban's chart places belong to a film or a whole season, so episode
+  /// pages leave them out.
+  final bool showDoubanHonors;
+
   @override
   Widget build(BuildContext context) {
     final douban = this.douban;
     final imdb = this.imdb;
     final season = showSeason ? douban?.season : null;
     final honors = [
-      ...?douban?.honors.take(2),
+      if (showDoubanHonors) ...?douban?.honors.take(2),
       if (imdb?.rank case final int rank) 'IMDb ${imdb!.chart} #$rank',
     ];
     final badges = [

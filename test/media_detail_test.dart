@@ -732,6 +732,7 @@ void main() {
 
     expect(find.text('9.4'), findsOneWidget);
     expect(find.text('第 2 季 · 39.7 万人评价'), findsOneWidget);
+    expect(find.text('高分经典美剧榜 No.7'), findsOneWidget);
 
     await tester.tap(find.widgetWithText(ChoiceChip, '第 1 季'));
     await tester.pumpAndSettle();
@@ -770,6 +771,11 @@ void main() {
     expect(find.text('9.1'), findsOneWidget, reason: "the episode's IMDb");
     expect(find.text('9.4'), findsOneWidget, reason: "season 2's Douban");
     expect(find.text('第 2 季 · 39.7 万人评价'), findsOneWidget);
+    expect(
+      find.textContaining('高分经典美剧榜'),
+      findsNothing,
+      reason: "a season's chart place is not the episode's",
+    );
   });
 
   testWidgets('with the lookups turned off, nothing is asked of Douban', (
