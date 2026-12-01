@@ -1,6 +1,5 @@
-import 'dart:typed_data';
-
 import 'package:dio/dio.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:maokai/diagnostics.dart';
@@ -663,8 +662,29 @@ void main() {
     }
     expect(Focus.of(tester.element(find.text('播放'))).hasPrimaryFocus, isTrue);
 
-    await tester.ensureVisible(find.text('越狱'));
-    await tester.tap(find.text('越狱'));
+    // The remote can stop at the facts to read them, then reach the tags.
+    bool inFactsCard() {
+      final focus = FocusManager.instance.primaryFocus?.context;
+      return focus != null &&
+          find
+              .ancestor(
+                of: find.byElementPredicate((e) => e == focus),
+                matching: find.byType(DetailFactsCard),
+              )
+              .evaluate()
+              .isNotEmpty;
+    }
+
+    for (var press = 0; press < 4 && !inFactsCard(); press++) {
+      await tester.sendKeyEvent(LogicalKeyboardKey.arrowDown);
+      await tester.pumpAndSettle();
+    }
+    expect(inFactsCard(), isTrue, reason: 'the remote stops at the facts');
+    await tester.sendKeyEvent(LogicalKeyboardKey.arrowDown);
+    await tester.pumpAndSettle();
+    expect(Focus.of(tester.element(find.text('越狱'))).hasPrimaryFocus, isTrue);
+
+    await tester.sendKeyEvent(LogicalKeyboardKey.select);
     await tester.pumpAndSettle();
     expect(find.widgetWithText(AppBar, '越狱'), findsOneWidget);
     expect(api.queries.last.tagIds, ['tag-1']);

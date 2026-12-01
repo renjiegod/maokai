@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:material_ui/material_ui.dart';
 import 'package:url_launcher/url_launcher.dart';
 
@@ -464,20 +466,23 @@ class DetailFactsCard extends StatelessWidget {
               Text('详细资料', style: Theme.of(context).textTheme.titleLarge),
               if (facts.isNotEmpty) ...[
                 const SizedBox(height: 10),
-                LayoutBuilder(
-                  builder: (context, bounds) {
-                    final columns = bounds.maxWidth >= 680 ? 2 : 1;
-                    final width =
-                        (bounds.maxWidth - (columns - 1) * 24) / columns;
-                    return Wrap(
-                      spacing: 24,
-                      runSpacing: 8,
-                      children: [
-                        for (final fact in facts)
-                          SizedBox(width: width, child: _FactRow(fact)),
-                      ],
-                    );
-                  },
+                _ReadingStop(
+                  enabled: television,
+                  child: LayoutBuilder(
+                    builder: (context, bounds) {
+                      final columns = bounds.maxWidth >= 680 ? 2 : 1;
+                      final width =
+                          (bounds.maxWidth - (columns - 1) * 24) / columns;
+                      return Wrap(
+                        spacing: 24,
+                        runSpacing: 8,
+                        children: [
+                          for (final fact in facts)
+                            SizedBox(width: width, child: _FactRow(fact)),
+                        ],
+                      );
+                    },
+                  ),
                 ),
               ],
               if (tags.isNotEmpty) ...[
@@ -527,6 +532,63 @@ class DetailFactsCard extends StatelessWidget {
             ],
           ),
         ),
+      ),
+    );
+  }
+}
+
+/// On TV, a place the remote can stop at to read the facts: a screen
+/// that only scrolls with focus would otherwise pass the card by, and the
+/// tags below it would be out of reach from the cast row's right side.
+class _ReadingStop extends StatefulWidget {
+  const _ReadingStop({required this.enabled, required this.child});
+
+  final bool enabled;
+  final Widget child;
+
+  @override
+  State<_ReadingStop> createState() => _ReadingStopState();
+}
+
+class _ReadingStopState extends State<_ReadingStop> {
+  bool _focused = false;
+
+  void _onFocus(bool focused) {
+    setState(() => _focused = focused);
+    if (!focused) return;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted && _focused) {
+        unawaited(
+          Scrollable.ensureVisible(
+            context,
+            duration: const Duration(milliseconds: 140),
+            alignment: 0.28,
+            alignmentPolicy: ScrollPositionAlignmentPolicy.keepVisibleAtEnd,
+          ),
+        );
+      }
+    });
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    if (!widget.enabled) return widget.child;
+    return Focus(
+      onFocusChange: _onFocus,
+      child: AnimatedContainer(
+        duration: const Duration(milliseconds: 110),
+        padding: const EdgeInsets.all(6),
+        decoration: BoxDecoration(
+          color: _focused
+              ? MaokaiColors.accent.withValues(alpha: 0.06)
+              : Colors.transparent,
+          border: Border.all(
+            color: _focused ? MaokaiColors.accent : Colors.transparent,
+            width: 2,
+          ),
+          borderRadius: BorderRadius.circular(10),
+        ),
+        child: widget.child,
       ),
     );
   }
