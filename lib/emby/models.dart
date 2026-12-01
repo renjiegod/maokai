@@ -228,6 +228,8 @@ class EmbyAccount {
     required this.token,
     required this.route,
     required this.deviceId,
+    this.restored = false,
+    this.authenticatedAt = 0,
   });
 
   final String serverId;
@@ -237,6 +239,10 @@ class EmbyAccount {
   final String token;
   final EmbyRoute route;
   final String deviceId;
+
+  /// This token is also in use on the device that originally signed in.
+  final bool restored;
+  final int authenticatedAt;
 
   String get key => embyStorageKey([serverId, userId]);
 
@@ -248,6 +254,8 @@ class EmbyAccount {
     token: token,
     route: route,
     deviceId: deviceId,
+    restored: restored,
+    authenticatedAt: authenticatedAt,
   );
 }
 

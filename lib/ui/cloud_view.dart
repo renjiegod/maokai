@@ -218,7 +218,7 @@ class CloudAccountSection extends ConsumerWidget {
               Icons.cloud_outlined,
               color: MaokaiColors.accent,
             ),
-            title: const Text('同步服务器和播放设置'),
+            title: const Text('同步 Emby 账号、线路和播放设置'),
             subtitle: const Text('登录后，手机还可以遥控同一账号下的电视和电脑'),
             trailing: FilledButton(
               onPressed: cloud.starting
@@ -478,8 +478,8 @@ class _CloudLoginPageState extends ConsumerState<CloudLoginPage> {
                     ),
                     const SizedBox(height: 18),
                     const Text(
-                      'Maokai 账号用于在你的设备之间同步 Emby 服务器地址、代理线路和播放设置，'
-                      '并让手机遥控电视和电脑。Emby 密码和登录令牌不会上传。',
+                      'Maokai 账号会同步已登录的 Emby 账号、连接线路和播放设置，'
+                      '并让手机遥控电视和电脑。Emby 登录令牌会加密同步。',
                       style: TextStyle(color: MaokaiColors.muted, height: 1.5),
                     ),
                   ],
@@ -526,6 +526,13 @@ class CloudServerPicker extends ConsumerWidget {
             ),
           );
         }
+        if (cloud.syncError != null) {
+          return TextButton.icon(
+            onPressed: () => _guard(context, '同步 Maokai 数据', cloud.syncNow),
+            icon: const Icon(Icons.refresh_rounded),
+            label: const Text('同步 Emby 账号失败，重试'),
+          );
+        }
         final servers = cloud.pendingServers;
         if (servers.isEmpty) return const SizedBox.shrink();
         return Padding(
@@ -534,7 +541,7 @@ class CloudServerPicker extends ConsumerWidget {
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
               const Text(
-                '其他设备上的服务器',
+                '在已登录 Emby 的设备上更新 Maokai 并同步，即可恢复以下账号。',
                 style: TextStyle(color: MaokaiColors.muted),
               ),
               const SizedBox(height: 8),

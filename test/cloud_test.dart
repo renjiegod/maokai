@@ -2,12 +2,58 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
+import 'package:drift/native.dart';
 import 'package:flutter/foundation.dart';
+import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:maokai/cloud/cloud_api.dart';
+import 'package:maokai/cloud/cloud_controller.dart';
 import 'package:maokai/cloud/cloud_sync.dart';
 import 'package:maokai/cloud/remote.dart';
 import 'package:maokai/emby/emby.dart';
+import 'package:maokai/ui/app_controller.dart';
+import 'package:shared_preferences_platform_interface/in_memory_shared_preferences_async.dart';
+import 'package:shared_preferences_platform_interface/shared_preferences_async_platform_interface.dart';
+
+class _SyncApi extends CloudApi {
+  _SyncApi() : super('http://127.0.0.1:1');
+
+  final byAccount = <String, Map<String, CloudDoc>>{};
+
+  @override
+  Future<CloudSession> login(
+    String username,
+    String password,
+    CloudDeviceInfo device,
+  ) async => CloudSession(
+    token: username,
+    user: CloudUser(id: username == 'primary' ? 1 : 2, username: username),
+  );
+
+  @override
+  Future<void> logout(String token) async {}
+
+  @override
+  Future<List<int>?> embySyncKey(String token) async =>
+      List.filled(32, token == 'primary' ? 1 : 2);
+
+  @override
+  Future<List<CloudDoc>> docs(String token) async =>
+      byAccount[token]?.values.toList() ?? [];
+
+  @override
+  Future<CloudDoc> putDoc(
+    String token,
+    String key,
+    int baseVersion,
+    Object? data,
+  ) async {
+    final docs = byAccount.putIfAbsent(token, () => {});
+    final current = docs[key];
+    if ((current?.version ?? 0) != baseVersion) throw CloudConflict(current!);
+    return docs[key] = CloudDoc(key: key, version: baseVersion + 1, data: data);
+  }
+}
 
 SyncedServer server(
   String id, {
@@ -63,6 +109,92 @@ class FakePlayer extends ChangeNotifier implements RemotePlayable {
 }
 
 void main() {
+  test(
+    'Maokai sign-in restores all users and routes in secure storage',
+    () async {
+      SharedPreferencesAsyncPlatform.instance =
+          InMemorySharedPreferencesAsync.empty();
+      FlutterSecureStorage.setMockInitialValues({});
+      final api = _SyncApi();
+      final sourceStore = EmbyStore(executor: NativeDatabase.memory());
+      final source = AppController(EmbyApi(), sourceStore)..loading = false;
+      final sourceCloud = CloudController(api, source);
+      final sourceDevice = await sourceStore.deviceId();
+      EmbyAccount account(String server, String user) => EmbyAccount(
+        serverId: server,
+        serverName: server,
+        userId: '$server-$user',
+        userName: user,
+        token: 'private-token-$user',
+        route: direct.toRoute(),
+        deviceId: sourceDevice,
+      );
+
+      final alice = account('s1', 'alice');
+      await sourceStore.saveAccount(alice);
+      await sourceStore.saveAccount(account('s1', 'bob'));
+      await sourceStore.saveAccount(account('s2', 'charlie'));
+      await sourceStore.saveRoute(
+        alice,
+        EmbyServer(route: proxied.toRoute(), id: 's1', name: 's1', version: ''),
+      );
+      await source.refreshAccounts();
+      await sourceCloud.signIn('primary', 'maokai-password');
+      expect(sourceCloud.syncError, isNull);
+      final doc = api.byAccount['primary']![embyAccountsDocKey]!;
+      expect(
+        doc.data,
+        isA<Map>().having((map) => map.keys, 'wire keys', ['v', 'sealed']),
+      );
+      expect(jsonEncode(doc.data), isNot(contains('private-token')));
+      final wrongKey = EmbyAccountCipher(List.filled(32, 2));
+      addTearDown(wrongKey.dispose);
+      await expectLater(wrongKey.open(doc), throwsA(isA<CloudException>()));
+      sourceCloud.dispose();
+      source.api.close();
+      await sourceStore.close();
+
+      FlutterSecureStorage.setMockInitialValues({});
+      final targetStore = EmbyStore(executor: NativeDatabase.memory());
+      final target = AppController(EmbyApi(), targetStore)..loading = false;
+      final targetCloud = CloudController(api, target);
+      addTearDown(target.dispose);
+      addTearDown(targetCloud.dispose);
+      await targetCloud.signIn('primary', 'maokai-password');
+      expect(targetCloud.syncError, isNull);
+      expect(targetCloud.pendingServers, isEmpty);
+      expect(target.accounts.map((entry) => entry.userName), [
+        'alice',
+        'bob',
+        'charlie',
+      ]);
+      expect(target.account!.userName, 'alice');
+      expect(
+        target.accounts.every(
+          (entry) => entry.restored && entry.deviceId != sourceDevice,
+        ),
+        isTrue,
+      );
+      for (final entry in target.accounts.take(2)) {
+        final routes = await targetStore.routes(entry);
+        expect(
+          routes.map((route) => route.key),
+          unorderedEquals([direct.key, proxied.key]),
+        );
+        expect(
+          routes.singleWhere((route) => route.proxy != null).proxy!.password,
+          'secret',
+        );
+        expect(entry.token, 'private-token-${entry.userName}');
+      }
+      await targetCloud.syncNow();
+      expect(api.byAccount['primary']![embyAccountsDocKey]!.version, 1);
+      await targetCloud.signOut();
+      await targetCloud.signIn('another', 'other-maokai-password');
+      expect(api.byAccount['another']?[embyAccountsDocKey], isNull);
+    },
+  );
+
   group('servers document', () {
     test('round-trips through JSON with proxy routes', () {
       final original = {

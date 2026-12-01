@@ -9,6 +9,44 @@ import 'package:maokai/emby/emby.dart';
 
 void main() {
   test(
+    'restored account verifies the server before sending its token',
+    () async {
+      final transport = _RecordingTransport(
+        (_) => _json({'Id': 'wrong-server', 'Version': '4.9.5.0'}),
+      );
+      final api = EmbyApi(transport: transport);
+      addTearDown(api.close);
+      final restored = EmbyAccount(
+        serverId: 'expected-server',
+        userId: 'viewer',
+        serverName: 'Family',
+        userName: 'Viewer',
+        token: 'private-emby-token',
+        route: EmbyRoute(
+          baseUri: Uri.parse('https://media.example.test/emby/'),
+        ),
+        deviceId: 'new-device',
+        restored: true,
+      );
+      await expectLater(
+        api.views(restored),
+        throwsA(
+          isA<EmbyException>().having(
+            (error) => error.kind,
+            'kind',
+            EmbyErrorKind.wrongServer,
+          ),
+        ),
+      );
+      expect(transport.requests.single.uri.path, '/emby/System/Info/Public');
+      expect(
+        transport.requests.single.headers,
+        isNot(contains('X-Emby-Token')),
+      );
+    },
+  );
+
+  test(
     'failed login matches the local log without recording credentials',
     () async {
       final directory = await Directory.systemTemp.createTemp(

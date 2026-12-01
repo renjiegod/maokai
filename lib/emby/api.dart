@@ -198,6 +198,7 @@ class EmbyApi {
       token: token,
       route: server.route,
       deviceId: deviceId,
+      authenticatedAt: DateTime.now().millisecondsSinceEpoch,
     );
   }
 
@@ -909,6 +910,26 @@ class EmbyApi {
 
   static void _ignore(EmbyTransportResponse _) {}
 
+  final _verifiedRestoredRoutes =
+      <(String, String, String?), Future<Duration>>{};
+
+  Future<void> _verifyRestoredRoute(EmbyAccount account) async {
+    final route = account.route;
+    final key = (account.serverId, route.key, route.proxy?.password);
+    final probe = _verifiedRestoredRoutes.putIfAbsent(
+      key,
+      () => measureRoute(route, serverId: account.serverId),
+    );
+    try {
+      await probe;
+    } catch (_) {
+      if (identical(_verifiedRestoredRoutes[key], probe)) {
+        _verifiedRestoredRoutes.remove(key);
+      }
+      rethrow;
+    }
+  }
+
   Future<T> _call<T>(
     EmbyAccount account,
     String path,
@@ -922,6 +943,7 @@ class EmbyApi {
     bool ignoreNotFound = false,
     CancelToken? cancelToken,
   }) async {
+    if (account.restored) await _verifyRestoredRoute(account);
     final route = account.route;
     return _request(
       route,
@@ -1324,6 +1346,7 @@ class EmbyApi {
   );
 
   void close() {
+    _verifiedRestoredRoutes.clear();
     _images.clear();
     _imageBytes = 0;
     _transport.close();

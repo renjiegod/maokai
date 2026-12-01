@@ -43,39 +43,65 @@ class EmbyStore {
 
   Future<List<EmbyAccount>> accounts() => _queued(_accounts);
 
-  Future<List<EmbyAccount>> _accounts() async {
-    final records = await _database.customSelect('''
-      SELECT account.server_id, account.user_id, account.user_name,
+  static const _selectAccounts = '''
+      SELECT account.server_id, account.user_id, account.user_name, account.restored,
+             account.authenticated_at,
+             account.sync_owner,
              server.name AS server_name, route.*
       FROM emby_accounts AS account
       JOIN emby_servers AS server ON server.server_id = account.server_id
       JOIN emby_routes AS route
         ON route.server_id = account.server_id AND route.route_id = account.route_id
+  ''';
+
+  Future<List<EmbyAccount>> _accounts({int? syncOwner}) async {
+    final records = await _database
+        .customSelect(
+          '''
+      $_selectAccounts
+      ${syncOwner == null ? '' : 'WHERE account.sync_owner = ?'}
       ORDER BY server.name COLLATE NOCASE, account.user_name COLLATE NOCASE,
                account.server_id, account.user_id
-    ''').get();
+    ''',
+          variables: [if (syncOwner != null) Variable(syncOwner)],
+        )
+        .get();
     if (records.isEmpty) return [];
     final id = await _deviceId();
     final accounts = <EmbyAccount>[];
     for (final record in records) {
-      final serverId = record.read<String>('server_id');
-      final userId = record.read<String>('user_id');
-      final token = await _secrets.read(key: _tokenKey(serverId, userId));
-      if (token == null || token.isEmpty) continue;
-      accounts.add(
-        EmbyAccount(
-          serverId: serverId,
-          userId: userId,
-          serverName: record.read<String>('server_name'),
-          userName: record.read<String>('user_name'),
-          token: token,
-          route: await _readRoute(record),
-          deviceId: id,
-        ),
-      );
+      final account = await _readAccount(record, id);
+      if (account != null) accounts.add(account);
     }
     return accounts;
   }
+
+  Future<EmbyAccount?> _readAccount(QueryRow record, String deviceId) async {
+    final serverId = record.read<String>('server_id');
+    final userId = record.read<String>('user_id');
+    final token = await _secrets.read(key: _tokenKey(serverId, userId));
+    if (token == null || token.isEmpty) return null;
+    return EmbyAccount(
+      serverId: serverId,
+      userId: userId,
+      serverName: record.read<String>('server_name'),
+      userName: record.read<String>('user_name'),
+      token: token,
+      route: await _readRoute(record),
+      deviceId: deviceId,
+      restored: record.read<int>('restored') != 0,
+      authenticatedAt: record.read<int>('authenticated_at'),
+    );
+  }
+
+  /// Existing local accounts first sync under the Maokai account that owns them.
+  Future<List<EmbyAccount>> accountsForSync(int owner) => _queued(() async {
+    await _database.customStatement(
+      'UPDATE emby_accounts SET sync_owner = ? WHERE sync_owner IS NULL',
+      [owner],
+    );
+    return _accounts(syncOwner: owner);
+  });
 
   Future<EmbyAccount?> activeAccount() => _queued(() async {
     final current = await _setting('active_account');
@@ -84,12 +110,23 @@ class EmbyStore {
         available.firstOrNull;
   });
 
-  Future<void> saveAccount(EmbyAccount account) => _queued(() async {
+  Future<void> saveAccount(EmbyAccount account, {int? syncOwner}) => _queued(
+    () => _saveAccount(account, [account.route], syncOwner, activate: true),
+  );
+
+  Future<void> _saveAccount(
+    EmbyAccount account,
+    List<EmbyRoute> routes,
+    int? syncOwner, {
+    required bool activate,
+  }) async {
     await _secrets.write(
       key: _tokenKey(account.serverId, account.userId),
       value: account.token,
     );
-    await _writeProxySecret(account.serverId, account.route);
+    for (final route in routes) {
+      await _writeProxySecret(account.serverId, route);
+    }
     await _database.transaction(() async {
       await _database.customStatement(
         '''
@@ -98,18 +135,119 @@ class EmbyStore {
       ''',
         [account.serverId, account.serverName],
       );
-      await _writeRoute(account.serverId, account.route);
+      for (final route in routes) {
+        await _writeRoute(account.serverId, route);
+      }
       await _database.customStatement(
         '''
-        INSERT INTO emby_accounts (server_id, user_id, user_name, route_id)
-        VALUES (?, ?, ?, ?)
+        INSERT INTO emby_accounts
+          (server_id, user_id, user_name, route_id, sync_owner, restored, authenticated_at)
+        VALUES (?, ?, ?, ?, ?, ?, ?)
         ON CONFLICT (server_id, user_id) DO UPDATE SET
-          user_name = excluded.user_name, route_id = excluded.route_id
+          user_name = excluded.user_name, route_id = excluded.route_id,
+          sync_owner = coalesce(excluded.sync_owner, emby_accounts.sync_owner),
+          restored = excluded.restored, authenticated_at = excluded.authenticated_at
       ''',
-        [account.serverId, account.userId, account.userName, account.route.key],
+        [
+          account.serverId,
+          account.userId,
+          account.userName,
+          account.route.key,
+          syncOwner,
+          account.restored ? 1 : 0,
+          account.authenticatedAt,
+        ],
       );
-      await _setSetting('active_account', account.key);
+      if (activate) {
+        await _database.customStatement(
+          'DELETE FROM emby_sync_removals WHERE account_key = ? AND owner = '
+          '(SELECT sync_owner FROM emby_accounts WHERE server_id = ? AND user_id = ?)',
+          [account.key, account.serverId, account.userId],
+        );
+        await _setSetting('active_account', account.key);
+      }
     });
+  }
+
+  Future<Map<String, int>> syncRemovals(int owner) => _queued(() async {
+    final rows = await _database
+        .customSelect(
+          'SELECT account_key, removed_at FROM emby_sync_removals WHERE owner = ?',
+          variables: [Variable(owner)],
+        )
+        .get();
+    return {
+      for (final row in rows)
+        row.read<String>('account_key'): row.read<int>('removed_at'),
+    };
+  });
+
+  /// Imports an account and routes without switching the active account.
+  /// A local sign-in made after the sync snapshot always takes precedence.
+  Future<({EmbyAccount account, List<EmbyRoute> routes})?> restoreAccount(
+    EmbyAccount incoming,
+    List<EmbyRoute> routes, {
+    required int owner,
+    required int updatedAt,
+    required String? expectedToken,
+  }) => _queued(() async {
+    final record = await _database
+        .customSelect(
+          '$_selectAccounts WHERE account.server_id = ? AND account.user_id = ?',
+          variables: [Variable(incoming.serverId), Variable(incoming.userId)],
+        )
+        .getSingleOrNull();
+    if (record != null && record.readNullable<int>('sync_owner') != owner) {
+      return null;
+    }
+    final existing = record == null
+        ? null
+        : await _readAccount(record, incoming.deviceId);
+    if (existing?.token != expectedToken) return null;
+    final removal = await _database
+        .customSelect(
+          'SELECT removed_at FROM emby_sync_removals WHERE owner = ? AND account_key = ?',
+          variables: [Variable(owner), Variable(incoming.key)],
+        )
+        .getSingleOrNull();
+    if (removal != null && removal.read<int>('removed_at') >= updatedAt) {
+      return null;
+    }
+    if (existing == null) {
+      await _saveAccount(incoming, routes, owner, activate: false);
+      return (account: incoming, routes: routes);
+    }
+    final saved = await _routes(incoming.serverId);
+    final known = {for (final route in saved) route.key};
+    final missing = routes.where((route) => known.add(route.key)).toList();
+    final refreshToken =
+        existing.restored &&
+        incoming.authenticatedAt >= existing.authenticatedAt &&
+        (existing.token != incoming.token ||
+            existing.authenticatedAt != incoming.authenticatedAt);
+    if (missing.isEmpty && !refreshToken) return null;
+    for (final route in missing) {
+      await _writeProxySecret(incoming.serverId, route);
+    }
+    await _database.transaction(() async {
+      for (final route in missing) {
+        await _writeRoute(incoming.serverId, route);
+      }
+    });
+    if (refreshToken) {
+      await _secrets.write(
+        key: _tokenKey(incoming.serverId, incoming.userId),
+        value: incoming.token,
+      );
+      await _database.customStatement(
+        'UPDATE emby_accounts SET authenticated_at = ? WHERE server_id = ? AND user_id = ?',
+        [incoming.authenticatedAt, incoming.serverId, incoming.userId],
+      );
+    }
+    final account = refreshToken
+        ? incoming.withRoute(existing.route)
+        : existing;
+    return (account: account, routes: [...saved, ...missing]);
   });
 
   Future<void> setActive(EmbyAccount account) => _queued(() async {
@@ -131,6 +269,20 @@ class EmbyStore {
   Future<void> removeAccount(EmbyAccount account) => _queued(() async {
     final unusedRouteIds = <String>[];
     await _database.transaction(() async {
+      await _database.customStatement(
+        '''
+        INSERT INTO emby_sync_removals (owner, account_key, removed_at)
+        SELECT sync_owner, ?, ? FROM emby_accounts
+        WHERE server_id = ? AND user_id = ? AND sync_owner IS NOT NULL
+        ON CONFLICT (owner, account_key) DO UPDATE SET removed_at = excluded.removed_at
+        ''',
+        [
+          account.key,
+          DateTime.now().millisecondsSinceEpoch,
+          account.serverId,
+          account.userId,
+        ],
+      );
       await _database.customStatement(
         'DELETE FROM emby_accounts WHERE server_id = ? AND user_id = ?',
         [account.serverId, account.userId],
@@ -164,10 +316,13 @@ class EmbyStore {
     }
   });
 
-  Future<List<EmbyRoute>> routes(EmbyAccount account) => _queued(() async {
-    final rows = await _routeRows(account.serverId);
+  Future<List<EmbyRoute>> routes(EmbyAccount account) =>
+      _queued(() => _routes(account.serverId));
+
+  Future<List<EmbyRoute>> _routes(String serverId) async {
+    final rows = await _routeRows(serverId);
     return Future.wait(rows.map(_readRoute));
-  });
+  }
 
   Future<void> saveRoute(EmbyAccount account, EmbyServer server) =>
       _queued(() async {
@@ -383,7 +538,7 @@ class _EmbyDatabase extends GeneratedDatabase {
   _EmbyDatabase(super.executor);
 
   @override
-  int get schemaVersion => 2;
+  int get schemaVersion => 3;
 
   @override
   Iterable<TableInfo<Table, Object?>> get allTables => const [];
@@ -421,6 +576,9 @@ class _EmbyDatabase extends GeneratedDatabase {
           user_id TEXT NOT NULL,
           user_name TEXT NOT NULL,
           route_id TEXT NOT NULL,
+          sync_owner INTEGER,
+          restored INTEGER NOT NULL DEFAULT 0,
+          authenticated_at INTEGER NOT NULL DEFAULT 0,
           PRIMARY KEY (server_id, user_id),
           FOREIGN KEY (server_id, route_id) REFERENCES emby_routes(server_id, route_id)
         )
@@ -437,11 +595,33 @@ class _EmbyDatabase extends GeneratedDatabase {
         )
       ''');
       await _createDownloadTables();
+      await _createAccountSyncTable();
     },
     onUpgrade: (_, from, _) async {
       if (from < 2) await _createDownloadTables();
+      if (from < 3) {
+        await customStatement(
+          'ALTER TABLE emby_accounts ADD COLUMN sync_owner INTEGER',
+        );
+        await customStatement(
+          'ALTER TABLE emby_accounts ADD COLUMN restored INTEGER NOT NULL DEFAULT 0',
+        );
+        await customStatement(
+          'ALTER TABLE emby_accounts ADD COLUMN authenticated_at INTEGER NOT NULL DEFAULT 0',
+        );
+        await _createAccountSyncTable();
+      }
     },
   );
+
+  Future<void> _createAccountSyncTable() => customStatement('''
+    CREATE TABLE emby_sync_removals (
+      owner INTEGER NOT NULL,
+      account_key TEXT NOT NULL,
+      removed_at INTEGER NOT NULL,
+      PRIMARY KEY (owner, account_key)
+    )
+  ''');
 
   /// Version 2: downloaded titles and progress watched offline.
   Future<void> _createDownloadTables() async {

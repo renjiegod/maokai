@@ -63,6 +63,7 @@ class AppController extends ChangeNotifier {
 
   List<EmbyAccount> accounts = const [];
   EmbyAccount? account;
+  int? cloudUserId;
   PlaybackPreferences playback = const PlaybackPreferences();
 
   /// The Android kernel new players use. It stays on this device; switching
@@ -109,13 +110,14 @@ class AppController extends ChangeNotifier {
     required String username,
     required String password,
   }) async {
+    final syncOwner = cloudUserId;
     final authenticated = await api.login(
       server,
       username: username,
       password: password,
       deviceId: await store.deviceId(),
     );
-    await store.saveAccount(authenticated);
+    await store.saveAccount(authenticated, syncOwner: syncOwner);
     await _activate(authenticated);
   }
 
@@ -132,10 +134,12 @@ class AppController extends ChangeNotifier {
   }
 
   Future<void> signOut(EmbyAccount selected) async {
-    try {
-      await api.logout(selected);
-    } on EmbyException {
-      // A disconnected or expired account can still be removed on this device.
+    if (!selected.restored) {
+      try {
+        await api.logout(selected);
+      } on EmbyException {
+        // A disconnected or expired account can still be removed on this device.
+      }
     }
     await store.removeAccount(selected);
     accounts = await store.accounts();
@@ -144,6 +148,13 @@ class AppController extends ChangeNotifier {
       account = accounts.first;
       await store.setActive(accounts.first);
     }
+    connectionVersion++;
+    _changed();
+  }
+
+  Future<void> refreshAccounts() async {
+    accounts = await store.accounts();
+    account = await store.activeAccount();
     connectionVersion++;
     _changed();
   }

@@ -46,7 +46,7 @@ void main() {
       final version = await store.withDatabase(
         (db) => db.customSelect('PRAGMA user_version').getSingle(),
       );
-      expect(version.read<int>('user_version'), 2);
+      expect(version.read<int>('user_version'), 3);
 
       await _roundTrip(StoreDownloadRepository(store), account);
     },

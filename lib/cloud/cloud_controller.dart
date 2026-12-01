@@ -81,6 +81,9 @@ class CloudController extends ChangeNotifier {
   String? _token;
   int _serversVersion = 0;
   int _settingsVersion = 0;
+  int _accountsVersion = 0;
+  EmbyAccountCipher? _accountCipher;
+  Map<String, SyncedServer>? _localAccounts;
   Map<String, SyncedServer>? _localServers;
   SyncedSettings? _localSettings;
   Future<void> _queue = Future.value();
@@ -110,12 +113,15 @@ class CloudController extends ChangeNotifier {
 
   /// Servers signed in on another device but not on this one.
   List<SyncedServer> get pendingServers {
-    final local = {for (final account in app.accounts) account.serverId};
+    final local = {
+      for (final account in app.accounts)
+        (account.serverId, account.userName.toLowerCase()),
+    };
     return [
       for (final server in syncedServers.values)
         if (!server.deleted &&
             server.routes.isNotEmpty &&
-            !local.contains(server.serverId))
+            !local.contains((server.serverId, server.userName.toLowerCase())))
           server,
     ]..sort((a, b) => a.name.compareTo(b.name));
   }
@@ -162,6 +168,7 @@ class CloudController extends ChangeNotifier {
     playback.addListener(_onPlaybackChanged);
     _lifecycle = AppLifecycleListener(onResume: _onResume);
     if (signedIn) {
+      app.cloudUserId = user!.id;
       _scheduleLocalCheck();
       unawaited(_connect());
     }
@@ -189,7 +196,7 @@ class CloudController extends ChangeNotifier {
     String username,
     String password, {
     bool register = false,
-  }) async {
+  }) => _serial(() async {
     final info = await _deviceInfo();
     final session = register
         ? await api.register(username.trim(), password, info)
@@ -201,19 +208,22 @@ class CloudController extends ChangeNotifier {
     );
     _token = session.token;
     user = session.user;
+    app.cloudUserId = session.user.id;
     deviceId = info.id;
+    _resetAccountSync();
     _localServers = null;
     _localSettings = null;
     syncedServers = const {};
     _serversVersion = 0;
     _settingsVersion = 0;
+    lastSynced = null;
     syncError = null;
     _changed();
-    _scheduleLocalCheck(immediately: true);
+    await _sync();
     unawaited(_connect());
-  }
+  });
 
-  Future<void> signOut() async {
+  Future<void> signOut() => _serial(() async {
     final token = _token;
     if (token != null) {
       try {
@@ -223,11 +233,14 @@ class CloudController extends ChangeNotifier {
       }
     }
     await _forget();
-  }
+  });
 
   Future<void> _forget() async {
     _token = null;
     user = null;
+    app.cloudUserId = null;
+    _localCheck?.cancel();
+    _resetAccountSync();
     await _secrets.delete(key: _tokenKey);
     await _prefs.remove(_userKey);
     _closeSocket();
@@ -242,6 +255,13 @@ class CloudController extends ChangeNotifier {
     syncError = null;
     connection = CloudConnection.offline;
     _changed();
+  }
+
+  void _resetAccountSync() {
+    _accountCipher?.dispose();
+    _accountCipher = null;
+    _accountsVersion = 0;
+    _localAccounts = null;
   }
 
   Future<void> rename(String name) async {
@@ -264,8 +284,7 @@ class CloudController extends ChangeNotifier {
 
   /// Pulls every document now, then pushes local changes.
   Future<void> syncNow() => _serial(() async {
-    await _pull();
-    await _pushLocal();
+    await _sync(reportError: true);
   });
 
   // ---- sync ----
@@ -276,24 +295,27 @@ class CloudController extends ChangeNotifier {
     return result;
   }
 
-  void _scheduleLocalCheck({bool immediately = false}) {
+  void _scheduleLocalCheck() {
     if (!signedIn || _disposed) return;
     _localCheck?.cancel();
     _localCheck = Timer(
-      immediately ? Duration.zero : const Duration(milliseconds: 600),
-      () => unawaited(_runSync(pull: _localServers == null)),
+      const Duration(milliseconds: 600),
+      () => unawaited(_runSync()),
     );
   }
 
-  Future<void> _runSync({required bool pull}) => _serial(() async {
-    if (!signedIn || app.loading) return;
+  Future<void> _runSync() => _serial(_sync);
+
+  Future<void> _sync({bool reportError = false}) async {
+    if (_disposed || !signedIn || app.loading) return;
     try {
-      if (pull) await _pull();
+      await _pull();
       await _pushLocal();
       syncError = null;
     } on CloudException catch (error, stack) {
       if (error.unauthorized) {
         await _forget();
+        if (reportError) rethrow;
         return;
       }
       syncError = recordFailure(error, stack, operation: '同步 Maokai 数据');
@@ -301,14 +323,19 @@ class CloudController extends ChangeNotifier {
       syncError = recordFailure(error, stack, operation: '同步 Maokai 数据');
     }
     _changed();
-  });
+    if (reportError && syncError != null) throw syncError!;
+  }
 
   Future<Map<String, SyncedServer>> _localSnapshot() async {
     final servers = <String, SyncedServer>{};
+    final owned = _accountCipher == null
+        ? app.accounts.where((account) => !account.restored).toList()
+        : await app.store.accountsForSync(user!.id);
     final active = app.account;
     final accounts = [
-      ?active,
-      for (final account in app.accounts)
+      if (active != null && owned.any((account) => account.key == active.key))
+        active,
+      for (final account in owned)
         if (account.key != active?.key) account,
     ];
     for (final account in accounts) {
@@ -339,23 +366,155 @@ class CloudController extends ChangeNotifier {
     final token = _token;
     if (token == null) return;
     final docs = await api.docs(token);
+    CloudDoc? accountsDoc;
     for (final doc in docs) {
       if (doc.key == serversDocKey) {
         _serversVersion = doc.version;
         syncedServers = decodeServers(doc.data);
-        await _applyRoutes();
       } else if (doc.key == settingsDocKey) {
         _settingsVersion = doc.version;
         await _applySettings(SyncedSettings.fromJson(doc.data));
+      } else if (doc.key == embyAccountsDocKey) {
+        accountsDoc = doc;
       }
+    }
+    final protectedServers = await _syncAccounts(token, user!.id, accountsDoc);
+    if (accountsDoc != null || _accountCipher == null) {
+      final accounts = _accountCipher == null
+          ? app.accounts
+          : await app.store.accountsForSync(user!.id);
+      await _applyRoutes(accounts, protectedServers);
     }
     lastSynced = DateTime.now();
     _changed();
   }
 
+  Future<Set<String>> _syncAccounts(
+    String token,
+    int owner,
+    CloudDoc? doc,
+  ) async {
+    var cipher = _accountCipher;
+    if (cipher == null) {
+      final key = await api.embySyncKey(token);
+      if (key == null || _disposed) return {};
+      cipher = _accountCipher = EmbyAccountCipher(key);
+    }
+    var remote = await cipher.open(doc);
+    final accounts = await app.store.accountsForSync(owner);
+    if (doc == null) await _applyRoutes(accounts, const {});
+    final routes = <String, List<EmbyRoute>>{};
+    final local = <String, SyncedServer>{};
+    for (final account in accounts) {
+      local[account.key] = SyncedServer.fromAccount(
+        account,
+        routes[account.serverId] ??= await app.store.routes(account),
+      );
+    }
+    final now = DateTime.now().millisecondsSinceEpoch;
+    final previous = _localAccounts;
+    final changes = <String, SyncedServer>{};
+    for (final account in local.values) {
+      final cloud = remote[account.key];
+      final changed = previous == null
+          ? cloud == null ||
+                account.authenticatedAt >
+                    (cloud.deleted ? cloud.updatedAt : cloud.authenticatedAt)
+          : previous[account.key]?.sameContent(account) != true;
+      if (changed) changes[account.key] = account.stamped(now);
+    }
+    for (final removal in (await app.store.syncRemovals(owner)).entries) {
+      final account = remote[removal.key];
+      if (account != null &&
+          !account.deleted &&
+          !local.containsKey(removal.key) &&
+          removal.value >= account.updatedAt) {
+        changes[removal.key] = account.removed(removal.value);
+      }
+    }
+    _accountsVersion = doc?.version ?? 0;
+    if (changes.isNotEmpty) {
+      remote = await _putAccounts(token, cipher, remote, changes);
+    }
+
+    var refreshed = false;
+    final device = await app.store.deviceId();
+    for (final entry in remote.values) {
+      if (_disposed) break;
+      if (entry.deleted || identical(entry, changes[entry.key])) continue;
+      final restoredRoutes = <EmbyRoute>[];
+      for (final route in entry.routes) {
+        try {
+          restoredRoutes.add(route.toRoute());
+        } on EmbyException {
+          // Other saved routes can still be restored.
+        }
+      }
+      if (restoredRoutes.isEmpty) continue;
+      final restored = await app.store.restoreAccount(
+        EmbyAccount(
+          serverId: entry.serverId,
+          userId: entry.userId!,
+          serverName: entry.name,
+          userName: entry.userName,
+          token: entry.token!,
+          route: restoredRoutes.first,
+          deviceId: device,
+          restored: true,
+          authenticatedAt: entry.authenticatedAt,
+        ),
+        restoredRoutes,
+        owner: owner,
+        updatedAt: entry.updatedAt,
+        expectedToken: local[entry.key]?.token,
+      );
+      if (restored != null) {
+        refreshed = true;
+        local[entry.key] = SyncedServer.fromAccount(
+          restored.account,
+          restored.routes,
+        );
+      }
+    }
+    _localAccounts = local;
+    if (refreshed && !_disposed) await app.refreshAccounts();
+    return {for (final account in remote.values) account.serverId};
+  }
+
+  Future<Map<String, SyncedServer>> _putAccounts(
+    String token,
+    EmbyAccountCipher cipher,
+    Map<String, SyncedServer> remote,
+    Map<String, SyncedServer> changes,
+  ) async {
+    for (var attempt = 0; attempt < 4; attempt++) {
+      final merged = mergeServers(remote, changes);
+      try {
+        final doc = await api.putDoc(
+          token,
+          embyAccountsDocKey,
+          _accountsVersion,
+          await cipher.seal(merged.values),
+        );
+        _accountsVersion = doc.version;
+        return merged;
+      } on CloudConflict catch (conflict) {
+        _accountsVersion = conflict.current.version;
+        remote = await cipher.open(conflict.current);
+      }
+    }
+    throw const CloudException('conflict', '同步冲突未能解决，请稍后重试。');
+  }
+
   /// Adds routes saved on other devices to servers signed in here.
-  Future<void> _applyRoutes() async {
-    for (final account in app.accounts) {
+  Future<void> _applyRoutes(
+    Iterable<EmbyAccount> accounts,
+    Set<String> protectedServers,
+  ) async {
+    for (final account in accounts) {
+      if (account.restored || protectedServers.contains(account.serverId)) {
+        continue;
+      }
       final remote = syncedServers[account.serverId];
       if (remote == null || remote.deleted) continue;
       final local = await app.store.routes(account);
@@ -482,7 +641,7 @@ class CloudController extends ChangeNotifier {
       _backoff = const Duration(seconds: 1);
       unawaited(_connect());
     }
-    unawaited(_runSync(pull: true));
+    unawaited(_runSync());
   }
 
   Future<void> _connect() async {
@@ -519,8 +678,10 @@ class CloudController extends ChangeNotifier {
         try {
           await api.me(token);
         } on CloudException catch (check) {
-          if (check.unauthorized) {
-            await _forget();
+          if (check.unauthorized && _token == token) {
+            await _serial(() async {
+              if (_token == token) await _forget();
+            });
             return;
           }
         }
@@ -590,7 +751,7 @@ class CloudController extends ChangeNotifier {
       case 'hello':
         _setPeers(message['devices']);
         _changed();
-        unawaited(_runSync(pull: true));
+        unawaited(_runSync());
       case 'presence':
         _setPeers(message['devices']);
         _changed();
@@ -636,9 +797,11 @@ class CloudController extends ChangeNotifier {
             ? _serversVersion
             : key == settingsDocKey
             ? _settingsVersion
+            : key == embyAccountsDocKey
+            ? _accountsVersion
             : null;
         if (known != null && version is int && version > known) {
-          unawaited(_runSync(pull: true));
+          unawaited(_runSync());
         }
     }
   }
@@ -735,6 +898,7 @@ class CloudController extends ChangeNotifier {
     _reconnect?.cancel();
     _stateTimer?.cancel();
     _closeSocket();
+    _resetAccountSync();
     api.close();
     super.dispose();
   }

@@ -1,3 +1,4 @@
+import 'dart:convert';
 import 'dart:io';
 
 import 'package:dio/dio.dart';
@@ -209,6 +210,7 @@ class CloudApi {
         options: Options(
           method: method,
           responseType: ResponseType.json,
+          followRedirects: false,
           validateStatus: (_) => true,
           headers: {
             'accept': 'application/json',
@@ -317,6 +319,25 @@ class CloudApi {
     final value = await _request('GET', 'v1/sync', token: token);
     if (value case {'docs': final List docs}) {
       return docs.map(CloudDoc.fromJson).toList();
+    }
+    throw _invalid;
+  }
+
+  Future<List<int>?> embySyncKey(String token) async {
+    final Object? value;
+    try {
+      value = await _request('GET', 'v1/sync/emby-key', token: token);
+    } on CloudException catch (error) {
+      if (error.status == 404) return null;
+      rethrow;
+    }
+    if (value case {'key': final String key}) {
+      try {
+        final bytes = base64Decode(key);
+        if (bytes.length == 32) return bytes;
+      } on FormatException {
+        throw _invalid;
+      }
     }
     throw _invalid;
   }

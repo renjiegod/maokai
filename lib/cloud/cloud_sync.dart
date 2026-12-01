@@ -1,8 +1,14 @@
+import 'dart:convert';
+
+import 'package:cryptography/cryptography.dart';
+
 import '../emby/emby.dart';
+import 'cloud_api.dart';
 
 /// Sync document names on maokai-server.
 const serversDocKey = 'servers';
 const settingsDocKey = 'settings';
+const embyAccountsDocKey = 'emby-accounts';
 
 /// One Emby connection route as stored in the `servers` document.
 class SyncedRoute {
@@ -45,7 +51,13 @@ class SyncedRoute {
     final uri = Uri.tryParse(baseUri);
     if (uri == null ||
         !(uri.scheme == 'http' || uri.scheme == 'https') ||
-        uri.host.isEmpty) {
+        uri.host.isEmpty ||
+        uri.userInfo.isNotEmpty ||
+        uri.hasQuery ||
+        uri.hasFragment ||
+        uri.port < 1 ||
+        uri.port > 65535 ||
+        (proxyHost == null) != (proxyPort == null)) {
       throw const EmbyException(EmbyErrorKind.invalidAddress, '同步的服务器地址无效。');
     }
     final settings = proxy;
@@ -83,21 +95,51 @@ class SyncedRoute {
       key == other.key && proxyPassword == other.proxyPassword;
 }
 
-/// An Emby server known to the account. Emby access tokens are never synced.
+/// A server from the legacy document, or a user on it from the encrypted one.
 class SyncedServer {
   const SyncedServer({
     required this.serverId,
     required this.name,
     required this.userName,
+    this.userId,
+    this.token,
+    this.authenticatedAt = 0,
     this.routes = const [],
     this.updatedAt = 0,
     this.deleted = false,
   });
 
+  factory SyncedServer.fromAccount(
+    EmbyAccount account,
+    Iterable<EmbyRoute> routes,
+  ) {
+    final others =
+        routes.where((route) => route.key != account.route.key).toList()
+          ..sort((a, b) => a.key.compareTo(b.key));
+    return SyncedServer(
+      serverId: account.serverId,
+      name: account.serverName,
+      userName: account.userName,
+      userId: account.userId,
+      token: account.token,
+      authenticatedAt: account.authenticatedAt,
+      routes: [
+        for (final route in [account.route, ...others])
+          SyncedRoute.fromRoute(route),
+      ],
+    );
+  }
+
   final String serverId;
   final String name;
   final String userName;
+  final String? userId;
+  final String? token;
+  final int authenticatedAt;
   final List<SyncedRoute> routes;
+
+  String get key =>
+      userId == null ? serverId : embyStorageKey([serverId, userId]);
 
   /// Milliseconds since epoch of the last change, used for last-writer-wins.
   final int updatedAt;
@@ -109,6 +151,9 @@ class SyncedServer {
     serverId: serverId,
     name: name,
     userName: userName,
+    userId: userId,
+    token: token,
+    authenticatedAt: authenticatedAt,
     routes: routes,
     updatedAt: at,
     deleted: deleted,
@@ -118,13 +163,28 @@ class SyncedServer {
     serverId: serverId,
     name: name,
     userName: userName,
+    userId: userId,
     updatedAt: at,
     deleted: true,
+  );
+
+  SyncedServer withCredentialFrom(SyncedServer credential) => SyncedServer(
+    serverId: serverId,
+    name: name,
+    userName: userName,
+    userId: userId,
+    token: credential.token,
+    authenticatedAt: credential.authenticatedAt,
+    routes: routes,
+    updatedAt: updatedAt,
   );
 
   bool sameContent(SyncedServer other) {
     if (name != other.name ||
         userName != other.userName ||
+        userId != other.userId ||
+        token != other.token ||
+        authenticatedAt != other.authenticatedAt ||
         deleted != other.deleted ||
         routes.length != other.routes.length) {
       return false;
@@ -143,7 +203,13 @@ class SyncedServer {
     if (deleted) 'deleted': true,
   };
 
-  static SyncedServer? fromJson(String serverId, Object? value) {
+  static SyncedServer? fromJson(
+    String serverId,
+    Object? value, {
+    String? userId,
+    String? token,
+    int authenticatedAt = 0,
+  }) {
     if (value is! Map) return null;
     final name = value['name'];
     final userName = value['userName'];
@@ -153,6 +219,9 @@ class SyncedServer {
       serverId: serverId,
       name: name is String ? name : serverId,
       userName: userName is String ? userName : '',
+      userId: userId,
+      token: token,
+      authenticatedAt: authenticatedAt,
       routes: routes is List
           ? routes.map(SyncedRoute.fromJson).nonNulls.toList()
           : const [],
@@ -160,6 +229,92 @@ class SyncedServer {
       deleted: value['deleted'] == true,
     );
   }
+}
+
+/// The wire document contains only an authenticated ciphertext. The key is
+/// scoped to the signed-in Maokai account and kept in memory for its session.
+class EmbyAccountCipher {
+  EmbyAccountCipher(List<int> key) : _key = SecretKeyData(key);
+
+  static final _algorithm = AesGcm.with256bits();
+  static final _domain = utf8.encode('maokai:emby-accounts:v1');
+  final SecretKeyData _key;
+
+  Future<Map<String, Object?>> seal(Iterable<SyncedServer> accounts) async {
+    final payload = [
+      for (final account in accounts)
+        {
+          ...account.toJson(),
+          'serverId': account.serverId,
+          'userId': account.userId,
+          'token': ?account.token,
+          'authenticatedAt': account.authenticatedAt,
+        },
+    ];
+    final box = await _algorithm.encrypt(
+      utf8.encode(jsonEncode(payload)),
+      secretKey: _key,
+      aad: _domain,
+    );
+    return {'v': 1, 'sealed': base64Encode(box.concatenation())};
+  }
+
+  Future<Map<String, SyncedServer>> open(CloudDoc? doc) async {
+    if (doc == null) return {};
+    try {
+      final data = doc.data;
+      if (data case {'v': 1, 'sealed': final String encoded}) {
+        final box = SecretBox.fromConcatenation(
+          base64Decode(encoded),
+          nonceLength: _algorithm.nonceLength,
+          macLength: _algorithm.macAlgorithm.macLength,
+        );
+        final clear = await _algorithm.decrypt(
+          box,
+          secretKey: _key,
+          aad: _domain,
+        );
+        final payload = jsonDecode(utf8.decode(clear));
+        if (payload is List) {
+          final accounts = <String, SyncedServer>{};
+          for (final entry in payload) {
+            if (entry
+                case {
+                  'serverId': final String serverId,
+                  'userId': final String userId,
+                }
+                when serverId.isNotEmpty && userId.isNotEmpty) {
+              final token = entry['token'];
+              final authenticatedAt = entry['authenticatedAt'];
+              final deleted = entry['deleted'] == true;
+              if (deleted || (token is String && token.isNotEmpty)) {
+                final account = SyncedServer.fromJson(
+                  serverId,
+                  entry,
+                  userId: userId,
+                  token: deleted ? null : token as String,
+                  authenticatedAt: authenticatedAt is int ? authenticatedAt : 0,
+                )!;
+                accounts[account.key] = account;
+                continue;
+              }
+            }
+            throw const FormatException();
+          }
+          return accounts;
+        }
+      }
+    } on FormatException {
+      // Leave the remote document intact if this client cannot read it.
+    } on SecretBoxAuthenticationError {
+      // This can happen if the Maokai server's key was replaced.
+    } on ArgumentError {
+      // The ciphertext is too short to contain its nonce and MAC.
+    }
+    throw const CloudException('invalid_emby_sync', '无法读取加密的 Emby 账号同步数据。');
+  }
+
+  void dispose() => _key.destroy();
 }
 
 Map<String, SyncedServer> decodeServers(Object? data) {
@@ -180,17 +335,29 @@ Map<String, Object?> encodeServers(Map<String, SyncedServer> servers) => {
   },
 };
 
-/// Merges per server, keeping the newer entry. On a tie [incoming] wins.
+/// Merges by server or user key, keeping the newer entry.
 Map<String, SyncedServer> mergeServers(
   Map<String, SyncedServer> base,
   Map<String, SyncedServer> incoming,
 ) {
   final merged = Map<String, SyncedServer>.of(base);
   for (final server in incoming.values) {
-    final existing = merged[server.serverId];
-    if (existing == null || server.updatedAt >= existing.updatedAt) {
-      merged[server.serverId] = server;
+    final existing = merged[server.key];
+    if (existing == null) {
+      merged[server.key] = server;
+      continue;
     }
+    final newest = server.updatedAt >= existing.updatedAt ? server : existing;
+    final credential = server.authenticatedAt > existing.authenticatedAt
+        ? server
+        : existing;
+    merged[server.key] =
+        server.userId == null ||
+            server.deleted ||
+            existing.deleted ||
+            identical(newest, credential)
+        ? newest
+        : newest.withCredentialFrom(credential);
   }
   return merged;
 }
@@ -202,12 +369,11 @@ Map<String, SyncedServer> localServerChanges(
   int now,
 ) => {
   for (final server in current.values)
-    if (previous[server.serverId] case final before
+    if (previous[server.key] case final before
         when before == null || !before.sameContent(server))
-      server.serverId: server.stamped(now),
+      server.key: server.stamped(now),
   for (final server in previous.values)
-    if (!current.containsKey(server.serverId))
-      server.serverId: server.removed(now),
+    if (!current.containsKey(server.key)) server.key: server.removed(now),
 };
 
 /// Routes of [remote] that the local device does not have yet.
