@@ -104,10 +104,6 @@ class _UpdatePageState extends ConsumerState<_UpdatePage> {
                               : null,
                         ),
                       ],
-                      if (release != null && release.notes.isNotEmpty) ...[
-                        const SizedBox(height: 12),
-                        Text(release.notes),
-                      ],
                       for (final failure in [
                         updates.checkError,
                         updates.installError,
@@ -141,6 +137,14 @@ class _UpdatePageState extends ConsumerState<_UpdatePage> {
                             ),
                         ],
                       ),
+                      // Long notes come after the buttons so the focused
+                      // button shows on a TV; each line is a stop the remote
+                      // can scroll the notes with.
+                      if (release != null && release.notes.isNotEmpty) ...[
+                        const SizedBox(height: 20),
+                        for (final line in release.notes.split('\n'))
+                          if (line.trim().isNotEmpty) _NoteLine(line.trim()),
+                      ],
                     ],
                   ),
                 ),
@@ -148,6 +152,59 @@ class _UpdatePageState extends ConsumerState<_UpdatePage> {
             );
           },
         ),
+      ),
+    );
+  }
+}
+
+class _NoteLine extends StatefulWidget {
+  const _NoteLine(this.text);
+
+  final String text;
+
+  @override
+  State<_NoteLine> createState() => _NoteLineState();
+}
+
+class _NoteLineState extends State<_NoteLine> {
+  bool _focused = false;
+
+  void _onFocus(bool focused) {
+    setState(() => _focused = focused);
+    if (!focused) return;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted && _focused) {
+        unawaited(
+          Scrollable.ensureVisible(
+            context,
+            duration: const Duration(milliseconds: 140),
+            alignmentPolicy: ScrollPositionAlignmentPolicy.keepVisibleAtEnd,
+          ),
+        );
+      }
+    });
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    // Touch never focuses the notes; only keys and remotes show the outline.
+    final shown =
+        _focused &&
+        FocusManager.instance.highlightMode == FocusHighlightMode.traditional;
+    return Focus(
+      onFocusChange: _onFocus,
+      child: AnimatedContainer(
+        duration: const Duration(milliseconds: 110),
+        margin: const EdgeInsets.only(bottom: 4),
+        padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 4),
+        decoration: BoxDecoration(
+          border: Border.all(
+            color: shown ? MaokaiColors.accent : Colors.transparent,
+            width: 2,
+          ),
+          borderRadius: BorderRadius.circular(8),
+        ),
+        child: Text(widget.text),
       ),
     );
   }

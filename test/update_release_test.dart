@@ -308,4 +308,126 @@ void main() {
       expect(await directory.list().toList(), hasLength(1));
     },
   );
+  group('interrupted downloads', () {
+    final payload = List<int>.generate(64 * 1024, (i) => i * 7 % 251);
+    final checksum = sha256.convert(payload).toString();
+
+    Future<(UpdateClient, UpdateRelease, Directory, List<String?>)> serve(
+      Future<void> Function(HttpRequest request, int attempt) handle,
+    ) async {
+      final cache = await Directory.systemTemp.createTemp('maokai-resume-');
+      addTearDown(() => cache.delete(recursive: true));
+      final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+      addTearDown(() => server.close(force: true));
+      final ranges = <String?>[];
+      server.listen((request) async {
+        if (request.uri.path == '/maokai/latest.json') {
+          request.response.headers.contentType = ContentType.json;
+          request.response.write(
+            jsonEncode({
+              ..._release([]),
+              'assets': [
+                {'name': _tv, 'size': payload.length, 'sha256': checksum},
+              ],
+            }),
+          );
+          await request.response.close();
+          return;
+        }
+        ranges.add(request.headers.value('range'));
+        await handle(request, ranges.length);
+      });
+      final client = UpdateClient(
+        'http://127.0.0.1:${server.port}/maokai/latest.json',
+        retryDelay: Duration.zero,
+      );
+      addTearDown(client.close);
+      final release = await client.check(version: '0.9.9', asset: _tv);
+      return (client, release!, cache, ranges);
+    }
+
+    Future<void> cutOff(HttpRequest request, List<int> body) async {
+      final socket = await request.response.detachSocket(writeHeaders: false);
+      socket
+        ..add(
+          utf8.encode(
+            'HTTP/1.1 200 OK\r\n'
+            'content-length: ${body.length}\r\n'
+            'connection: close\r\n\r\n',
+          ),
+        )
+        ..add(body.sublist(0, body.length ~/ 2));
+      await socket.flush();
+      socket.destroy();
+    }
+
+    test('resume with Range from the bytes already written', () async {
+      final (client, release, cache, ranges) = await serve((
+        request,
+        attempt,
+      ) async {
+        if (attempt == 1) return cutOff(request, payload);
+        final start = int.parse(
+          RegExp(r'bytes=(\d+)-')
+              .firstMatch(request.headers.value('range')!)!
+              .group(1)!,
+        );
+        request.response
+          ..statusCode = HttpStatus.partialContent
+          ..headers.set(
+            'content-range',
+            'bytes $start-${payload.length - 1}/${payload.length}',
+          )
+          ..add(payload.sublist(start));
+        await request.response.close();
+      });
+      final progress = <int>[];
+      final file = await client.download(
+        release,
+        cache,
+        onProgress: progress.add,
+        onVerify: () {},
+      );
+      expect(await file.readAsBytes(), payload);
+      expect(ranges, hasLength(2));
+      expect(ranges.first, isNull);
+      expect(ranges.last, matches(RegExp(r'^bytes=[1-9]\d*-$')));
+      expect(progress.last, payload.length);
+    });
+
+    test('start over when the server ignores Range', () async {
+      final (client, release, cache, ranges) = await serve((
+        request,
+        attempt,
+      ) async {
+        if (attempt == 1) return cutOff(request, payload);
+        request.response.add(payload);
+        await request.response.close();
+      });
+      final file = await client.download(
+        release,
+        cache,
+        onProgress: (_) {},
+        onVerify: () {},
+      );
+      expect(await file.readAsBytes(), payload);
+      expect(ranges.last, isNotNull);
+    });
+
+    test('give up after repeated attempts that receive nothing', () async {
+      final (client, release, cache, ranges) = await serve((
+        request,
+        attempt,
+      ) async {
+        final socket = await request.response.detachSocket(writeHeaders: false);
+        socket.destroy();
+      });
+      await expectLater(
+        client.download(release, cache, onProgress: (_) {}, onVerify: () {}),
+        throwsA(isA<DioException>()),
+      );
+      expect(ranges, hasLength(UpdateClient.maxStalls));
+      expect(await cache.list().toList(), isEmpty);
+    });
+  });
 }

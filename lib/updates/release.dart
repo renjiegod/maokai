@@ -225,17 +225,20 @@ UpdateRelease? _selectGitHubUpdate(
 }
 
 class UpdateClient {
-  UpdateClient(this.source, {Dio? dio})
-    : _dio =
-          dio ??
-          Dio(
-            BaseOptions(
-              connectTimeout: const Duration(seconds: 12),
-              receiveTimeout: const Duration(seconds: 30),
-            ),
-          );
+  UpdateClient(
+    this.source, {
+    Dio? dio,
+    this.retryDelay = const Duration(seconds: 2),
+  }) : _dio =
+           dio ??
+           Dio(
+             BaseOptions(
+               connectTimeout: const Duration(seconds: 12),
+               receiveTimeout: const Duration(seconds: 30),
+             ),
+           );
 
-  UpdateClient.github(String repository, {Dio? dio})
+  UpdateClient.github(String repository, {Dio? dio, Duration? retryDelay})
     : this(
         repository.isEmpty
             ? ''
@@ -244,6 +247,7 @@ class UpdateClient {
                 '/repos/$repository/releases/latest',
               ).toString(),
         dio: dio,
+        retryDelay: retryDelay ?? const Duration(seconds: 2),
       );
 
   static const _badDownload = UpdateFailure(
@@ -251,7 +255,17 @@ class UpdateClient {
     '安装包大小或 SHA-256 校验失败，请重新下载。',
   );
 
+  /// Downloads stop this many times in a row without receiving a byte
+  /// before the update fails.
+  static const maxStalls = 3;
+
+  /// Upper bound on resumed attempts for one download.
+  static const maxAttempts = 30;
+
   final String source;
+
+  /// Pause before resuming an interrupted download.
+  final Duration retryDelay;
   final Dio _dio;
   bool get configured => source.trim().isNotEmpty;
 
@@ -324,18 +338,52 @@ class UpdateClient {
     final partial = File(p.join(stage.path, 'package.part'));
     var complete = false;
     try {
-      var count = 0;
       final output = await partial.open(mode: FileMode.writeOnly);
       try {
-        await for (final chunk in _read(
-          release.url,
-          manifestUri,
-          download: true,
-        )) {
-          count += chunk.length;
-          if (count > release.size) throw _badDownload;
-          await output.writeFrom(chunk);
-          onProgress(count);
+        var count = 0;
+        var stalls = 0;
+        var attempts = 0;
+        // A slow or flaky network can stall a large package; each retry
+        // resumes from the bytes already written when the server honours
+        // Range, and starts over when it answers with the whole file.
+        while (true) {
+          var received = false;
+          var restart = false;
+          try {
+            await for (final chunk in _read(
+              release.url,
+              manifestUri,
+              download: true,
+              offset: count,
+              onStart: (resumed) => restart = !resumed && count > 0,
+            )) {
+              if (restart) {
+                restart = false;
+                await output.truncate(0);
+                await output.setPosition(0);
+                count = 0;
+              }
+              received = received || chunk.isNotEmpty;
+              count += chunk.length;
+              if (count > release.size) throw _badDownload;
+              await output.writeFrom(chunk);
+              onProgress(count);
+            }
+            if (restart) {
+              await output.truncate(0);
+              await output.setPosition(0);
+              count = 0;
+            }
+            break;
+          } on UpdateFailure {
+            rethrow;
+          } on Object catch (error) {
+            if (!_interrupted(error)) rethrow;
+            if (count >= release.size) break;
+            stalls = received ? 0 : stalls + 1;
+            if (stalls >= maxStalls || ++attempts >= maxAttempts) rethrow;
+            await Future<void>.delayed(retryDelay);
+          }
         }
       } finally {
         await output.close();
@@ -358,10 +406,27 @@ class UpdateClient {
     }
   }
 
+  static bool _interrupted(Object error) => switch (error) {
+    DioException(:final type) => const {
+      DioExceptionType.connectionTimeout,
+      DioExceptionType.sendTimeout,
+      DioExceptionType.receiveTimeout,
+      DioExceptionType.connectionError,
+      DioExceptionType.unknown,
+    }.contains(type),
+    SocketException() || HttpException() || TlsException() => true,
+    _ => false,
+  };
+
+  /// Streams [uri]. A download with a nonzero [offset] asks for the rest of
+  /// the file; [onStart] learns whether the server resumed (206) or sent the
+  /// whole file (200).
   Stream<List<int>> _read(
     Uri uri,
     Uri manifestUri, {
     bool download = false,
+    int offset = 0,
+    void Function(bool resumed)? onStart,
   }) async* {
     final github = _githubRepository(manifestUri) != null;
     for (var redirects = 0; redirects <= 5; redirects++) {
@@ -388,6 +453,7 @@ class UpdateClient {
             validateStatus: (_) => true,
             headers: {
               'accept-encoding': 'identity',
+              if (download && offset > 0) 'range': 'bytes=$offset-',
               if (!download) ...{
                 'accept': github
                     ? 'application/vnd.github+json'
@@ -398,6 +464,14 @@ class UpdateClient {
           ),
         );
         if (response.statusCode == 200) {
+          onStart?.call(false);
+          yield* response.data!.stream;
+          return;
+        }
+        if (response.statusCode == 206 &&
+            offset > 0 &&
+            _rangeStart(response.headers.value('content-range')) == offset) {
+          onStart?.call(true);
           yield* response.data!.stream;
           return;
         }
@@ -424,6 +498,13 @@ class UpdateClient {
 
   void close() => _dio.close(force: true);
 }
+
+int? _rangeStart(String? contentRange) => int.tryParse(
+  RegExp(r'^bytes (\d+)-\d+/(?:\d+|\*)$')
+          .firstMatch(contentRange ?? '')
+          ?.group(1) ??
+      '',
+);
 
 Future<void> removeDownload(Directory directory) async {
   try {
