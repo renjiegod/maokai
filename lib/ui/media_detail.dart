@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:dio/dio.dart';
 import 'package:material_ui/material_ui.dart';
 
@@ -589,14 +591,17 @@ class _MediaDetailPageState extends State<MediaDetailPage> {
     return ListView(
       padding: const EdgeInsets.only(bottom: 38),
       children: [
-        _header(
-          context,
-          item,
-          bounds.maxWidth,
-          sources,
-          source,
-          douban: douban,
-          imdb: imdb,
+        _RevealOnFocus(
+          enabled: widget.television,
+          child: _header(
+            context,
+            item,
+            bounds.maxWidth,
+            sources,
+            source,
+            douban: douban,
+            imdb: imdb,
+          ),
         ),
         Padding(
           padding: EdgeInsets.symmetric(horizontal: gutter),
@@ -1341,6 +1346,46 @@ class _MediaDetailPageState extends State<MediaDetailPage> {
       );
     },
   );
+}
+
+/// On TV, brings the whole header back into view when the remote returns to
+/// its buttons, so the title and ratings above them are not left cut off.
+/// A header taller than the screen keeps the usual scrolling.
+class _RevealOnFocus extends StatelessWidget {
+  const _RevealOnFocus({required this.enabled, required this.child});
+
+  final bool enabled;
+  final Widget child;
+
+  @override
+  Widget build(BuildContext context) {
+    if (!enabled) return child;
+    return Focus(
+      canRequestFocus: false,
+      skipTraversal: true,
+      onFocusChange: (focused) {
+        if (!focused) return;
+        WidgetsBinding.instance.addPostFrameCallback((_) {
+          if (!context.mounted) return;
+          final header = context.findRenderObject();
+          final viewport = Scrollable.maybeOf(context)?.position;
+          if (header is! RenderBox ||
+              viewport == null ||
+              !viewport.hasViewportDimension ||
+              header.size.height > viewport.viewportDimension) {
+            return;
+          }
+          unawaited(
+            Scrollable.ensureVisible(
+              context,
+              duration: const Duration(milliseconds: 160),
+            ),
+          );
+        });
+      },
+      child: child,
+    );
+  }
 }
 
 /// What a series page offers to play: Emby's next episode, else an episode

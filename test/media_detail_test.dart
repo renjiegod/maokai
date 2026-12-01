@@ -690,6 +690,33 @@ void main() {
     expect(api.queries.last.tagIds, ['tag-1']);
   });
 
+  testWidgets('on a TV, going back up shows the whole header again', (
+    tester,
+  ) async {
+    await _open(tester, _rated, ratings: _ratings(FakeWeb(sites)));
+    // A TV screen is 960 × 540 logical pixels.
+    tester.view.physicalSize = const Size(960, 540);
+    await tester.pumpAndSettle();
+    final list = tester.state<ScrollableState>(find.byType(Scrollable).first);
+    expect(Focus.of(tester.element(find.text('播放'))).hasPrimaryFocus, isTrue);
+
+    for (var press = 0; press < 3; press++) {
+      await tester.sendKeyEvent(LogicalKeyboardKey.arrowDown);
+      await tester.pumpAndSettle();
+    }
+    expect(list.position.pixels, greaterThan(100));
+
+    bool playFocused() =>
+        find.text('播放').evaluate().isNotEmpty &&
+        Focus.of(tester.element(find.text('播放'))).hasPrimaryFocus;
+    for (var press = 0; press < 4 && !playFocused(); press++) {
+      await tester.sendKeyEvent(LogicalKeyboardKey.arrowUp);
+      await tester.pumpAndSettle();
+    }
+    expect(Focus.of(tester.element(find.text('播放'))).hasPrimaryFocus, isTrue);
+    expect(list.position.pixels, 0, reason: 'the ratings row is in view');
+  });
+
   testWidgets('on a phone, ratings and links open their pages', (tester) async {
     final original = UrlLauncherPlatform.instance;
     final launcher = _Launcher();
