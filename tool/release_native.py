@@ -31,7 +31,10 @@ def file_hash(path, algorithm="sha256"):
 
 
 def _cache_file(destination, cache, name, valid):
+    # The native assets hook can carry cache file modes into the app bundle.
     if destination.is_file() and valid(destination):
+        if (destination.stat().st_mode & 0o044) != 0o044:
+            destination.chmod(0o644)
         return
     source = cache / name if cache else None
     if source is None or not source.is_file() or not valid(source):
@@ -43,6 +46,7 @@ def _cache_file(destination, cache, name, valid):
         shutil.copyfile(source, temporary)
         if not valid(temporary):
             raise ValueError(f"复制过程中原生依赖发生变化：{name}")
+        temporary.chmod(0o644)
         os.replace(temporary, destination)
     finally:
         temporary.unlink(missing_ok=True)

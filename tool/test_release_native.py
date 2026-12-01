@@ -1,18 +1,56 @@
 import hashlib
 import json
+import os
 from pathlib import Path
 import re
+import stat
 import tempfile
 import unittest
 from unittest.mock import patch
 
-from release_native import ANDROID_LIBMPV_SHA256, _package_path, _prepare_android_libmpv
+from release_native import ANDROID_LIBMPV_SHA256, _cache_file, _package_path, _prepare_android_libmpv
 
 ROOT = Path(__file__).resolve().parents[1]
 GRADLE_ENTRY = (
     '["url": "https://github.com/media-kit/libmpv-android-video-build/releases/download/{version}/{name}", '
     '"md5": "{md5}", "destination": file("$buildDir/{version}/{name}")]'
 )
+
+
+@unittest.skipUnless(os.name == "posix", "需要 POSIX 文件权限")
+class NativeCachePermissionsTest(unittest.TestCase):
+    def setUp(self):
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        root = Path(temporary.name)
+        self.cache = root / "cache"
+        self.cache.mkdir()
+        self.name = "libsqlite3.arm64.macos.dylib"
+        self.destination = root / "download" / "libsqlite3.dylib"
+        self.contents = b"pinned SQLite binary"
+
+    def valid(self, path):
+        return path.read_bytes() == self.contents
+
+    def test_copied_cache_file_has_mode_0644(self):
+        source = self.cache / self.name
+        source.write_bytes(self.contents)
+        source.chmod(0o600)
+
+        _cache_file(self.destination, self.cache, self.name, self.valid)
+
+        self.assertEqual(self.destination.read_bytes(), self.contents)
+        self.assertEqual(stat.S_IMODE(self.destination.stat().st_mode), 0o644)
+
+    def test_valid_private_cache_file_is_fixed_without_a_source(self):
+        self.destination.parent.mkdir()
+        self.destination.write_bytes(self.contents)
+        self.destination.chmod(0o600)
+
+        _cache_file(self.destination, None, self.name, self.valid)
+
+        self.assertEqual(self.destination.read_bytes(), self.contents)
+        self.assertEqual(stat.S_IMODE(self.destination.stat().st_mode), 0o644)
 
 
 class AndroidLibmpvTest(unittest.TestCase):

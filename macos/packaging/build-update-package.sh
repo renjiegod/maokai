@@ -10,6 +10,8 @@ trap 'rm -rf -- "$staging"' EXIT
 version="$(/usr/libexec/PlistBuddy -c 'Print CFBundleShortVersionString' "$app/Contents/Info.plist")"
 mkdir "$staging/root"
 ditto "$app" "$staging/root/maokai.app"
+# The PKG payload is owned by root. Give all users read and directory search access.
+chmod -R a+rX "$staging/root/maokai.app"
 # Updates always replace /Applications/maokai.app. A relocatable bundle makes Installer
 # update another copy with the same identifier instead, such as a development build,
 # and the user ends up with two apps. pkgbuild only turns relocation off by default on

@@ -5,12 +5,13 @@ from pathlib import Path
 import plistlib
 import shutil
 import signal
+import stat
 import tempfile
 import unittest
 from unittest.mock import patch
 from zipfile import ZipFile
 
-from release import ANDROID_X64_ASSETS, ASSETS, LSREGISTER, build_windows, check_macos, file_hash, publish
+from release import ANDROID_X64_ASSETS, ASSETS, LSREGISTER, build_macos, build_windows, check_macos, file_hash, publish
 
 
 class PublishTest(unittest.TestCase):
@@ -128,6 +129,34 @@ class WindowsPackageTest(unittest.TestCase):
             self.assertTrue((stage / ASSETS["windows"][1]).is_file())
 
 
+@unittest.skipUnless(os.name == "posix", "需要 POSIX 文件权限")
+class MacPackagePermissionsTest(unittest.TestCase):
+    def test_rejects_private_bundle_files_and_directories_before_packaging(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            app = root / "build/macos/Build/Products/Release/maokai.app"
+            sqlite = app / "Contents/Frameworks/sqlite3.framework/Versions/A/sqlite3"
+            sqlite.parent.mkdir(parents=True)
+            sqlite.write_bytes(b"SQLite")
+            receipt = {"version": "0.5.2", "build": 8}
+            info = {"CFBundleShortVersionString": receipt["version"], "CFBundleVersion": str(receipt["build"])}
+            (app / "Contents/Info.plist").write_bytes(plistlib.dumps(info))
+            stage = root / "packages"
+            stage.mkdir()
+
+            for path, mode in ((sqlite, 0o600), (sqlite.parent, 0o744), (app, 0o700)):
+                with self.subTest(path=path.relative_to(app.parent)):
+                    original_mode = stat.S_IMODE(path.stat().st_mode)
+                    path.chmod(mode)
+                    try:
+                        with patch("release.ROOT", root), patch("release.run") as run:
+                            with self.assertRaisesRegex(ValueError, rf"{path.name}.*{mode:04o}"):
+                                build_macos(None, "", stage, receipt, reuse=True)
+                            run.assert_not_called()
+                    finally:
+                        path.chmod(original_mode)
+
+
 class MacLaunchCheckTest(unittest.TestCase):
     def setUp(self):
         temporary = tempfile.TemporaryDirectory()
@@ -136,6 +165,7 @@ class MacLaunchCheckTest(unittest.TestCase):
         dmg.write_bytes(b"disk image")
         self.args = argparse.Namespace(dmg=dmg, expect="0.5.2+8", seconds=3)
         self.bundle = {"CFBundleIdentifier": "io.github.renjiegod.maokai", "CFBundleShortVersionString": "0.5.2", "CFBundleVersion": "8"}
+        self.sqlite_mode = 0o644
         self.processes = {}
         self.commands = []
 
@@ -146,7 +176,10 @@ class MacLaunchCheckTest(unittest.TestCase):
             return "\n".join(f"{pid} {path}" for pid, path in self.processes.items())
         if command[:2] == ("hdiutil", "attach"):
             contents = Path(command[command.index("-mountpoint") + 1]) / "maokai.app/Contents"
-            contents.mkdir(parents=True)
+            sqlite = contents / "Frameworks/sqlite3.framework/Versions/A/sqlite3"
+            sqlite.parent.mkdir(parents=True)
+            sqlite.write_bytes(b"SQLite")
+            sqlite.chmod(self.sqlite_mode)
             (contents / "Info.plist").write_bytes(plistlib.dumps(self.bundle))
         elif command[:2] == ("hdiutil", "detach"):
             shutil.rmtree(Path(command[2]) / "maokai.app")
@@ -182,6 +215,15 @@ class MacLaunchCheckTest(unittest.TestCase):
             self.check()
         self.assertEqual([command[0] for command in self.commands], ["ps"])
         self.assertIn(7, self.processes)
+
+    @unittest.skipUnless(os.name == "posix", "需要 POSIX 文件权限")
+    def test_rejects_a_private_library_in_the_dmg_before_copying_or_launching(self):
+        self.sqlite_mode = 0o600
+        with self.assertRaisesRegex(ValueError, r"sqlite3.*0600"):
+            self.check()
+        self.assertFalse(any(command[0] in {"ditto", "open"} for command in self.commands))
+        detached = Path(next(command[2] for command in self.commands if command[:2] == ("hdiutil", "detach")))
+        self.assertFalse(detached.parent.exists())
 
     def test_other_version_is_removed_without_starting(self):
         self.bundle["CFBundleVersion"] = "7"

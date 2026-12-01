@@ -11,6 +11,7 @@ import plistlib
 import re
 import shutil
 import signal
+import stat
 import subprocess
 import sys
 import tempfile
@@ -195,10 +196,29 @@ def build_android(flutter, update_flag, stage, receipt, reuse):
         )
 
 
+def _check_macos_app_permissions(app):
+    """Check access for group and other users after the PKG gives root ownership."""
+    paths = [app]
+    while paths:
+        path = paths.pop()
+        mode = path.lstat().st_mode
+        if stat.S_ISLNK(mode):
+            continue  # The framework's real entries are checked separately.
+        directory = stat.S_ISDIR(mode)
+        required = (stat.S_IXGRP | stat.S_IXOTH) if directory else (stat.S_IRGRP | stat.S_IROTH)
+        if (mode & required) != required:
+            access = "可进入" if directory else "可读"
+            relative = path.relative_to(app.parent)
+            raise ValueError(f"macOS 应用内路径必须对其他用户{access}：{relative}（权限 {stat.S_IMODE(mode):04o}）")
+        if directory:
+            paths.extend(path.iterdir())
+
+
 def build_macos(flutter, update_flag, stage, receipt, reuse):
     if not reuse:
         run(flutter, "build", "macos", "--release", "--no-pub", update_flag)
     app = ROOT / "build/macos/Build/Products/Release/maokai.app"
+    _check_macos_app_permissions(app)
     with (app / "Contents/Info.plist").open("rb") as stream:
         info = plistlib.load(stream)
     if info["CFBundleShortVersionString"] != receipt["version"] or str(info["CFBundleVersion"]) != str(receipt["build"]):
@@ -318,10 +338,12 @@ def check_macos(args):
         volume.mkdir()
         run("hdiutil", "attach", "-nobrowse", "-readonly", "-noautoopen", "-mountpoint", volume, dmg, capture=True)
         try:
-            if not (volume / "maokai.app").is_dir():
+            mounted_app = volume / "maokai.app"
+            if not mounted_app.is_dir():
                 raise ValueError("DMG 中没有 maokai.app。")
+            _check_macos_app_permissions(mounted_app)
             # Without quarantine Gatekeeper does not translocate the copy before starting it.
-            run("ditto", "--noqtn", volume / "maokai.app", app)
+            run("ditto", "--noqtn", mounted_app, app)
         finally:
             run("hdiutil", "detach", volume, "-force", capture=True)
         with (app / "Contents/Info.plist").open("rb") as stream:
