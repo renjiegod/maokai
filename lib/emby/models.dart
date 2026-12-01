@@ -389,6 +389,9 @@ class EmbyItem {
     this.path,
     this.productionLocations = const [],
     this.providerIds = const {},
+    this.originalTitle,
+    this.tags = const [],
+    this.externalUrls = const [],
   });
 
   factory EmbyItem.fromJson(Map<String, dynamic> json) {
@@ -462,6 +465,12 @@ class EmbyItem {
           if (embyString(entry.value) case final String value)
             entry.key.toLowerCase(): value,
       },
+      originalTitle: embyString(json['OriginalTitle']),
+      tags: _tags(json),
+      externalUrls: embyObjects(json['ExternalUrls'])
+          .map(EmbyLink.fromJson)
+          .where((link) => link.name.isNotEmpty && link.url.isNotEmpty)
+          .toList(),
     );
   }
 
@@ -533,6 +542,15 @@ class EmbyItem {
   /// External IDs keyed by lower-case provider, e.g. tmdb, imdb, tvdb.
   final Map<String, String> providerIds;
 
+  /// The title in its original language, when the server has one.
+  final String? originalTitle;
+
+  /// Tags with their IDs when the server lists them, else by name only.
+  final List<EmbyReference> tags;
+
+  /// Pages about the item on metadata sites, as the server links them.
+  final List<EmbyLink> externalUrls;
+
   bool get isPlayable =>
       type == 'Movie' || type == 'Episode' || type == 'Video';
 
@@ -544,6 +562,32 @@ class EmbyItem {
 
   static String? _firstString(Object? values) =>
       values is List && values.isNotEmpty ? embyString(values.first) : null;
+
+  /// Some servers fill only TagItems and others only Tags.
+  static List<EmbyReference> _tags(Map<String, dynamic> json) {
+    final items = embyObjects(json['TagItems'])
+        .map(EmbyReference.fromJson)
+        .where((tag) => tag.name.isNotEmpty)
+        .toList();
+    if (items.isNotEmpty) return items;
+    return [
+      for (final name in embyStrings(json['Tags']))
+        EmbyReference(id: '', name: name),
+    ];
+  }
+}
+
+/// A named link to a page about an item, such as its IMDb page.
+class EmbyLink {
+  const EmbyLink({required this.name, required this.url});
+
+  factory EmbyLink.fromJson(Map<String, dynamic> json) => EmbyLink(
+    name: embyString(json['Name']) ?? '',
+    url: embyString(json['Url']) ?? '',
+  );
+
+  final String name;
+  final String url;
 }
 
 class EmbyMediaSegment {

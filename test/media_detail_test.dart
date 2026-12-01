@@ -1,14 +1,21 @@
 import 'dart:typed_data';
 
 import 'package:dio/dio.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:maokai/diagnostics.dart';
 import 'package:maokai/emby/emby.dart';
+import 'package:maokai/metadata/ratings.dart';
 import 'package:maokai/ui/app_controller.dart';
+import 'package:maokai/ui/external_ratings_view.dart';
 import 'package:maokai/ui/media_detail.dart';
 import 'package:maokai/ui/media_info.dart';
 import 'package:maokai/ui/theme.dart';
 import 'package:material_ui/material_ui.dart';
+import 'package:url_launcher_platform_interface/link.dart';
+import 'package:url_launcher_platform_interface/url_launcher_platform_interface.dart';
+
+import 'ratings_fakes.dart';
 
 final _account = EmbyAccount(
   serverId: 'server',
@@ -176,6 +183,41 @@ class _Api extends EmbyApi {
   }) async => null;
 }
 
+/// The Shawshank Redemption as an Emby server with TMDb metadata lists it.
+final _rated = EmbyItem(
+  id: 'shawshank',
+  name: '肖申克的救赎',
+  type: 'Movie',
+  productionYear: 1994,
+  communityRating: 8.7,
+  originalTitle: 'The Shawshank Redemption',
+  overview: '银行家安迪蒙冤入狱。',
+  premiereDate: DateTime.utc(1994, 9, 23),
+  dateCreated: DateTime.utc(2026, 11, 2, 8),
+  providerIds: const {'imdb': 'tt0111161', 'tmdb': '278'},
+  tags: const [EmbyReference(id: 'tag-1', name: '越狱')],
+  people: const [
+    EmbyPerson(id: 'p1', name: '弗兰克·德拉邦特', type: 'Director'),
+    EmbyPerson(id: 'p2', name: '蒂姆·罗宾斯', type: 'Actor', role: '安迪'),
+  ],
+);
+
+ExternalRatings _ratings(FakeWeb web) =>
+    ExternalRatings(web: web, cache: RatingsCache.memory());
+
+class _Launcher extends UrlLauncherPlatform {
+  final launched = <String>[];
+
+  @override
+  LinkDelegate? get linkDelegate => null;
+
+  @override
+  Future<bool> launchUrl(String url, LaunchOptions options) async {
+    launched.add(url);
+    return true;
+  }
+}
+
 class _Store extends Fake implements EmbyStore {
   @override
   Future<int?> resumePoint(EmbyAccount account, String itemId) async => null;
@@ -195,6 +237,9 @@ Future<_Api> _open(
   WidgetTester tester,
   EmbyItem item, {
   void Function(_Api api)? setup,
+  ExternalRatings? ratings,
+  bool externalRatings = true,
+  bool television = true,
 }) async {
   tester.view.devicePixelRatio = 1;
   tester.view.physicalSize = const Size(1280, 3200);
@@ -202,20 +247,26 @@ Future<_Api> _open(
   addTearDown(tester.view.resetPhysicalSize);
   final api = _Api()..details[item.id] = item;
   setup?.call(api);
-  final controller = AppController(api, _Store())
-    ..loading = false
-    ..account = _account
-    ..accounts = [_account];
+  final controller =
+      AppController(api, _Store(), ratings: ratings ?? _ratings(FakeWeb(sites)))
+        ..loading = false
+        ..account = _account
+        ..accounts = [_account]
+        ..externalRatings = externalRatings;
   addTearDown(controller.dispose);
   await tester.pumpWidget(
-    MaterialApp(
-      theme: maokaiTheme(television: true),
-      home: MediaDetailPage(
-        controller: controller,
-        account: _account,
-        item: item,
-        television: true,
-        onChanged: () {},
+    // Phones show 投放, which reads the Maokai account from the scope.
+    ProviderScope(
+      overrides: [appControllerProvider.overrideWithValue(controller)],
+      child: MaterialApp(
+        theme: maokaiTheme(television: television),
+        home: MediaDetailPage(
+          controller: controller,
+          account: _account,
+          item: item,
+          television: television,
+          onChanged: () {},
+        ),
       ),
     ),
   );
@@ -565,6 +616,188 @@ void main() {
     expect(query.recursive, isFalse);
     expect(query.includeTypes, isEmpty);
     expect(query.sortBy.first, 'ProductionYear');
+  });
+
+  testWidgets('a TV shows Douban and IMDb ratings and the full facts', (
+    tester,
+  ) async {
+    final web = FakeWeb(sites);
+    final api = await _open(tester, _rated, ratings: _ratings(web));
+
+    expect(find.text('8.7'), findsOneWidget, reason: 'the server rating stays');
+    expect(find.text('9.7'), findsOneWidget);
+    expect(find.text('337 万人评价'), findsOneWidget);
+    expect(find.text('9.3'), findsOneWidget);
+    expect(find.text('327 万人评分'), findsOneWidget);
+    expect(find.text('豆瓣电影Top250 No.1'), findsOneWidget);
+    expect(find.text('IMDb Top 250 #1'), findsOneWidget);
+
+    expect(find.text('详细资料'), findsOneWidget);
+    Finder inFacts(String text) => find.descendant(
+      of: find.byType(DetailFactsCard),
+      matching: find.text(text),
+    );
+    for (final (label, value) in [
+      ('原名', 'The Shawshank Redemption'),
+      ('又名', '月黑高飞(港) / 刺激1995(台)'),
+      ('导演', '弗兰克·德拉邦特'),
+      ('国家/地区', '美国'),
+      ('语言', '英语'),
+      ('上映日期', '1994-09-23'),
+      ('加入时间', '2026-11-02'),
+    ]) {
+      expect(inFacts(label), findsOneWidget, reason: label);
+      expect(inFacts(value), findsOneWidget, reason: label);
+    }
+    // A TV has no browser: it lists the IDs and none of them takes focus.
+    expect(find.text('豆瓣 1292052'), findsOneWidget);
+    expect(find.text('IMDb tt0111161'), findsOneWidget);
+    expect(find.text('TMDb 278'), findsOneWidget);
+    for (final label in ['9.7', '9.3', 'IMDb tt0111161']) {
+      final ink = tester.widget<InkWell>(
+        find
+            .ancestor(of: find.text(label), matching: find.byType(InkWell))
+            .first,
+      );
+      expect(ink.onTap, isNull, reason: label);
+    }
+    expect(Focus.of(tester.element(find.text('播放'))).hasPrimaryFocus, isTrue);
+
+    await tester.ensureVisible(find.text('越狱'));
+    await tester.tap(find.text('越狱'));
+    await tester.pumpAndSettle();
+    expect(find.widgetWithText(AppBar, '越狱'), findsOneWidget);
+    expect(api.queries.last.tagIds, ['tag-1']);
+  });
+
+  testWidgets('on a phone, ratings and links open their pages', (tester) async {
+    final original = UrlLauncherPlatform.instance;
+    final launcher = _Launcher();
+    UrlLauncherPlatform.instance = launcher;
+    addTearDown(() => UrlLauncherPlatform.instance = original);
+    await _open(
+      tester,
+      _rated,
+      ratings: _ratings(FakeWeb(sites)),
+      television: false,
+    );
+
+    await tester.tap(find.text('9.7'));
+    await tester.tap(find.text('9.3'));
+    await tester.ensureVisible(find.text('TMDb'));
+    await tester.tap(find.text('TMDb'));
+    await tester.pumpAndSettle();
+    expect(launcher.launched, [
+      'https://movie.douban.com/subject/1292052/',
+      'https://www.imdb.com/title/tt0111161/',
+      'https://www.themoviedb.org/movie/278',
+    ]);
+  });
+
+  testWidgets('a series shows Douban\'s rating of the season on screen', (
+    tester,
+  ) async {
+    await _open(
+      tester,
+      const EmbyItem(
+        id: 'series',
+        name: '绝命毒师',
+        type: 'Series',
+        productionYear: 2008,
+        providerIds: {'imdb': 'tt0903747'},
+      ),
+      ratings: _ratings(FakeWeb(sites)),
+      setup: (api) {
+        api.seasonItems = const [
+          EmbyItem(
+            id: 'season-1',
+            name: '第 1 季',
+            type: 'Season',
+            seasonNumber: 1,
+          ),
+          EmbyItem(
+            id: 'season-2',
+            name: '第 2 季',
+            type: 'Season',
+            seasonNumber: 2,
+          ),
+        ];
+        api.episodeItems = [
+          _episode('e1', 1, 1, played: true),
+          _episode('e4', 2, 1),
+        ];
+        api.nextUpItems = [_episode('e4', 2, 1)];
+      },
+    );
+
+    expect(find.text('9.4'), findsOneWidget);
+    expect(find.text('第 2 季 · 39.7 万人评价'), findsOneWidget);
+
+    await tester.tap(find.widgetWithText(ChoiceChip, '第 1 季'));
+    await tester.pumpAndSettle();
+    expect(find.text('9.2'), findsOneWidget);
+    expect(find.text('第 1 季 · 39.7 万人评价'), findsOneWidget);
+    expect(find.text('9.4'), findsNothing);
+  });
+
+  testWidgets('an episode shows its own IMDb rating and its season on Douban', (
+    tester,
+  ) async {
+    final episode = EmbyItem(
+      id: 'e-pilot',
+      name: 'Pilot',
+      type: 'Episode',
+      seriesId: 'series',
+      seriesName: '绝命毒师',
+      seasonId: 'season-2',
+      seasonNumber: 2,
+      episodeNumber: 1,
+      providerIds: const {'imdb': 'tt0959621'},
+    );
+    await _open(
+      tester,
+      episode,
+      ratings: _ratings(FakeWeb(sites)),
+      setup: (api) => api.details['series'] = const EmbyItem(
+        id: 'series',
+        name: '绝命毒师',
+        type: 'Series',
+        productionYear: 2008,
+        providerIds: {'imdb': 'tt0903747'},
+      ),
+    );
+
+    expect(find.text('9.1'), findsOneWidget, reason: "the episode's IMDb");
+    expect(find.text('9.4'), findsOneWidget, reason: "season 2's Douban");
+    expect(find.text('第 2 季 · 39.7 万人评价'), findsOneWidget);
+  });
+
+  testWidgets('with the lookups turned off, nothing is asked of Douban', (
+    tester,
+  ) async {
+    final web = FakeWeb(sites);
+    await _open(tester, _rated, ratings: _ratings(web), externalRatings: false);
+
+    expect(find.text('9.7'), findsNothing);
+    expect(find.text('9.3'), findsNothing);
+    expect(web.requests, isEmpty);
+    expect(find.text('详细资料'), findsOneWidget);
+    expect(find.text('IMDb tt0111161'), findsOneWidget);
+    expect(find.text('语言'), findsNothing, reason: 'only Douban knows it');
+  });
+
+  testWidgets('pages still show when Douban and IMDb cannot be reached', (
+    tester,
+  ) async {
+    final web = FakeWeb((url, _) => reply(url, 'busy', status: 503));
+    await _open(tester, _rated, ratings: _ratings(web));
+
+    expect(tester.takeException(), isNull);
+    expect(find.text('肖申克的救赎'), findsWidgets);
+    expect(find.text('8.7'), findsOneWidget);
+    expect(find.text('9.7'), findsNothing);
+    expect(find.text('详细资料'), findsOneWidget);
+    expect(Focus.of(tester.element(find.text('播放'))).hasPrimaryFocus, isTrue);
   });
 
   test('stream labels describe resolution, range, size and channels', () {

@@ -309,6 +309,24 @@ class _SettingsViewState extends State<SettingsView> {
         ),
         const SizedBox(height: 17),
         _SettingsGroup(
+          title: '详情页',
+          children: [
+            SwitchListTile(
+              contentPadding: EdgeInsets.zero,
+              title: const Text('显示豆瓣和 IMDb 评分'),
+              subtitle: const Text('按影片的 IMDb 编号或片名向豆瓣和 IMDb 查询，结果在本机保留几天'),
+              value: _controller.externalRatings,
+              onChanged: _working
+                  ? null
+                  : (enabled) => _action(
+                      '更新豆瓣和 IMDb 评分设置',
+                      () => _controller.updateExternalRatings(enabled),
+                    ),
+            ),
+          ],
+        ),
+        const SizedBox(height: 17),
+        _SettingsGroup(
           title: '下载',
           children: [DownloadSettings(controller: _controller)],
         ),

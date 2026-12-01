@@ -12,6 +12,7 @@ class EmbyQuery {
     this.years = const [],
     this.personIds = const [],
     this.studioIds = const [],
+    this.tagIds = const [],
     this.searchTerm,
     this.resolution,
     this.minRating,
@@ -34,6 +35,7 @@ class EmbyQuery {
   final List<int> years;
   final List<String> personIds;
   final List<String> studioIds;
+  final List<String> tagIds;
   final String? searchTerm;
   final EmbyResolution? resolution;
 
@@ -68,6 +70,7 @@ class EmbyQuery {
     List<int>? years,
     List<String>? personIds,
     List<String>? studioIds,
+    List<String>? tagIds,
     String? searchTerm,
     EmbyResolution? resolution,
     bool clearResolution = false,
@@ -85,6 +88,7 @@ class EmbyQuery {
     years: years ?? this.years,
     personIds: personIds ?? this.personIds,
     studioIds: studioIds ?? this.studioIds,
+    tagIds: tagIds ?? this.tagIds,
     searchTerm: searchTerm ?? this.searchTerm,
     resolution: clearResolution ? null : resolution ?? this.resolution,
     minRating: clearMinRating ? null : minRating ?? this.minRating,
@@ -116,6 +120,7 @@ class EmbyQuery {
       'Years': years.isEmpty ? null : years.join(','),
       'PersonIds': personIds.isEmpty ? null : personIds.join(','),
       'StudioIds': studioIds.isEmpty ? null : studioIds.join('|'),
+      'TagIds': tagIds.isEmpty ? null : tagIds.join('|'),
       'IsHD': resolution == EmbyResolution.hd ? true : null,
       'Is4K': resolution == EmbyResolution.uhd ? true : null,
       'MinCommunityRating': minRating,

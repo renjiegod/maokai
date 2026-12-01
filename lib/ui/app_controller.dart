@@ -8,6 +8,7 @@ import '../diagnostics.dart';
 import '../downloads/download_manager.dart';
 import '../downloads/download_repository.dart';
 import '../emby/emby.dart';
+import '../metadata/ratings.dart';
 import '../playback/engine_factory.dart';
 import 'client_preferences.dart';
 
@@ -36,13 +37,18 @@ class AppController extends ChangeNotifier {
     this.store, {
     ClientPreferences? preferences,
     this._downloads,
-  }) : preferences = preferences ?? ClientPreferences();
+    ExternalRatings? ratings,
+  }) : preferences = preferences ?? ClientPreferences(),
+       ratings = ratings ?? ExternalRatings();
 
   final EmbyApi api;
   final EmbyStore store;
 
   /// Search history and library sort choices kept on this device.
   final ClientPreferences preferences;
+
+  /// Douban and IMDb ratings for detail pages.
+  final ExternalRatings ratings;
   late final _prefs = SharedPreferencesAsync();
   DownloadManager? _downloads;
 
@@ -62,6 +68,9 @@ class AppController extends ChangeNotifier {
   /// The Android kernel new players use. It stays on this device; switching
   /// kernels inside the player leaves it unchanged.
   PlayerKernel playerKernel = PlayerKernel.exoplayer;
+
+  /// Whether detail pages look titles up on Douban and IMDb.
+  bool externalRatings = true;
   bool loading = true;
   AppDiagnostic? startupError;
   int connectionVersion = 0;
@@ -86,6 +95,7 @@ class AppController extends ChangeNotifier {
       playerKernel = PlayerKernel.parse(
         await _prefs.getString('player_kernel'),
       );
+      externalRatings = await _prefs.getBool('external_ratings') ?? true;
     } catch (error, stack) {
       startupError = recordFailure(error, stack, operation: '读取本地账号和播放设置');
     } finally {
@@ -154,6 +164,12 @@ class AppController extends ChangeNotifier {
   Future<void> updatePlayerKernel(PlayerKernel kernel) async {
     await _prefs.setString('player_kernel', kernel.name);
     playerKernel = kernel;
+    _changed();
+  }
+
+  Future<void> updateExternalRatings(bool enabled) async {
+    await _prefs.setBool('external_ratings', enabled);
+    externalRatings = enabled;
     _changed();
   }
 

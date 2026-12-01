@@ -2,12 +2,14 @@ import 'package:dio/dio.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../emby/emby.dart';
+import '../metadata/ratings.dart';
 import '../playback/direct_media.dart';
 import '../playback/player_page.dart';
 import 'app_controller.dart';
 import 'cloud_view.dart';
 import 'detail_widgets.dart';
 import 'downloads_view.dart';
+import 'external_ratings_view.dart';
 import 'media_info.dart';
 import 'media_widgets.dart';
 import 'navigation.dart';
@@ -88,6 +90,8 @@ class _MediaDetailPageState extends State<MediaDetailPage> {
   int _localResumeTicks = 0;
   CancelToken? _request;
   CancelToken? _extras;
+  final _doubanLookups = <String, Future<DoubanSubject?>>{};
+  final _imdbLookups = <String, Future<ImdbRating?>>{};
 
   EmbyApi get _api => widget.controller.api;
   EmbyAccount get _account {
@@ -215,6 +219,83 @@ class _MediaDetailPageState extends State<MediaDetailPage> {
       // The first unwatched episode stands in for the next one.
       return (episode: null);
     }
+  }
+
+  /// IMDb's rating of the film, series or episode on the page.
+  Future<ImdbRating?>? _imdbFor(EmbyItem item) {
+    final id = item.providerIds['imdb'];
+    if (!widget.controller.externalRatings || id == null) return null;
+    return _imdbLookups[id] ??= widget.controller.ratings.imdb(id);
+  }
+
+  /// Douban's subject for the film, or for the season the page shows: Douban
+  /// rates each season of a series on its own.
+  Future<DoubanSubject?>? _doubanFor(EmbyItem item) {
+    if (!widget.controller.externalRatings) return null;
+    final ratings = widget.controller.ratings;
+    switch (item.type) {
+      case 'Movie':
+        return _doubanLookups['movie'] ??= ratings.douban(doubanQueryFor(item));
+      case 'Series':
+        final picked = _seasonId;
+        return _doubanLookups['season:$picked'] ??= _seriesDouban(item, picked);
+      case 'Episode':
+        return _doubanLookups['episode'] ??= _episodeDouban(item);
+    }
+    return null;
+  }
+
+  Future<DoubanSubject?> _seriesDouban(EmbyItem series, String? picked) async {
+    int? season;
+    try {
+      final data = await _series;
+      final next = picked == null ? (await _nextUp)?.episode : null;
+      if (data != null) {
+        season = _selectedSeason(data, next, picked)?.seasonNumber;
+      }
+    } catch (_) {
+      // Without its seasons the series is rated by its first season.
+    }
+    return widget.controller.ratings.douban(
+      doubanQueryFor(series, season: season),
+    );
+  }
+
+  Future<DoubanSubject?> _episodeDouban(EmbyItem episode) async {
+    final seriesId = episode.seriesId;
+    if (seriesId == null) return null;
+    final EmbyItem series;
+    try {
+      series = await _api.detail(_account, seriesId, cancelToken: _extras);
+    } catch (_) {
+      return null;
+    }
+    return widget.controller.ratings.douban(
+      doubanQueryFor(series, season: episode.seasonNumber),
+    );
+  }
+
+  /// The season the episode list shows: the one picked, else the next
+  /// episode's, else the first regular season.
+  EmbyItem? _selectedSeason(
+    _SeriesData data,
+    EmbyItem? nextUp, [
+    String? picked,
+  ]) {
+    final seasons = data.seasons;
+    final selected =
+        picked ??
+        _seasonId ??
+        seasons
+            .where((season) => season.id == nextUp?.seasonId)
+            .firstOrNull
+            ?.id ??
+        seasons
+            .where((season) => (season.seasonNumber ?? 1) > 0)
+            .firstOrNull
+            ?.id ??
+        seasons.firstOrNull?.id;
+    return seasons.where((season) => season.id == selected).firstOrNull;
   }
 
   Future<void> _play(
@@ -490,6 +571,8 @@ class _MediaDetailPageState extends State<MediaDetailPage> {
         sources.where((source) => source.id == _version).firstOrNull ??
         sources.firstOrNull;
     final credits = mergeCredits(item.people).take(40).toList();
+    final douban = _doubanFor(item);
+    final imdb = _imdbFor(item);
     final sections = <Widget>[
       if (_seriesId != null) _episodes(context),
       if (item.type == 'BoxSet') _collection(context),
@@ -502,17 +585,19 @@ class _MediaDetailPageState extends State<MediaDetailPage> {
           television: widget.television,
           onOpen: _open,
         ),
-      if (item.isPlayable && source != null)
-        MediaInfoCard(
-          source: source,
-          television: widget.television,
-          showPath: !widget.television,
-        ),
     ];
     return ListView(
       padding: const EdgeInsets.only(bottom: 38),
       children: [
-        _header(context, item, bounds.maxWidth, sources, source),
+        _header(
+          context,
+          item,
+          bounds.maxWidth,
+          sources,
+          source,
+          douban: douban,
+          imdb: imdb,
+        ),
         Padding(
           padding: EdgeInsets.symmetric(horizontal: gutter),
           child: Column(
@@ -522,6 +607,15 @@ class _MediaDetailPageState extends State<MediaDetailPage> {
                 const SizedBox(height: 28),
                 section,
               ],
+              _facts(item, douban),
+              if (item.isPlayable && source != null) ...[
+                const SizedBox(height: 28),
+                MediaInfoCard(
+                  source: source,
+                  television: widget.television,
+                  showPath: !widget.television,
+                ),
+              ],
               _similarShelf(item),
             ],
           ),
@@ -530,13 +624,68 @@ class _MediaDetailPageState extends State<MediaDetailPage> {
     );
   }
 
+  /// 详细资料, refined with Douban's facts once they arrive.
+  Widget _facts(EmbyItem item, Future<DoubanSubject?>? douban) =>
+      FutureBuilder<DoubanSubject?>(
+        future: douban,
+        builder: (context, snapshot) {
+          final subject = snapshot.data;
+          if (detailFacts(item, douban: subject).isEmpty &&
+              detailLinks(item, douban: subject).isEmpty &&
+              item.tags.isEmpty) {
+            return const SizedBox.shrink();
+          }
+          return Padding(
+            padding: const EdgeInsets.only(top: 28),
+            child: DetailFactsCard(
+              item: item,
+              douban: subject,
+              television: widget.television,
+              onTag: (tag) => openQuery(
+                context,
+                _scope,
+                title: tag.name,
+                query: EmbyQuery(tagIds: [tag.id]),
+              ),
+            ),
+          );
+        },
+      );
+
+  /// Douban's and IMDb's ratings, shown once either arrives.
+  Widget _ratingBadges(
+    EmbyItem item,
+    Future<DoubanSubject?>? douban,
+    Future<ImdbRating?>? imdb,
+  ) {
+    if (douban == null && imdb == null) return const SizedBox.shrink();
+    return FutureBuilder<DoubanSubject?>(
+      future: douban,
+      builder: (context, subject) => FutureBuilder<ImdbRating?>(
+        future: imdb,
+        builder: (context, rating) => AnimatedSize(
+          duration: const Duration(milliseconds: 180),
+          alignment: Alignment.topLeft,
+          child: ExternalRatingBadges(
+            television: widget.television,
+            douban: subject.data,
+            imdb: rating.data,
+            showSeason: item.type != 'Movie',
+          ),
+        ),
+      ),
+    );
+  }
+
   Widget _header(
     BuildContext context,
     EmbyItem item,
     double width,
     List<EmbyMediaSource> sources,
-    EmbyMediaSource? source,
-  ) {
+    EmbyMediaSource? source, {
+    Future<DoubanSubject?>? douban,
+    Future<ImdbRating?>? imdb,
+  }) {
     final wide = widget.television || width >= 760;
     final gutter = pageGutter(context, widget.television);
     final backdropType = EmbyApi.hasImage(item, 'Backdrop')
@@ -545,7 +694,15 @@ class _MediaDetailPageState extends State<MediaDetailPage> {
         ? 'Thumb'
         : null;
     final episode = item.type == 'Episode';
-    final info = _info(context, item, wide, sources, source);
+    final info = _info(
+      context,
+      item,
+      wide,
+      sources,
+      source,
+      douban: douban,
+      imdb: imdb,
+    );
     final poster = ClipRRect(
       borderRadius: BorderRadius.circular(15),
       child: AspectRatio(
@@ -671,8 +828,10 @@ class _MediaDetailPageState extends State<MediaDetailPage> {
     EmbyItem item,
     bool wide,
     List<EmbyMediaSource> sources,
-    EmbyMediaSource? source,
-  ) {
+    EmbyMediaSource? source, {
+    Future<DoubanSubject?>? douban,
+    Future<ImdbRating?>? imdb,
+  }) {
     final favorite = _favorite ?? item.userData.isFavorite;
     final played = _played ?? item.userData.played;
     final canResume =
@@ -735,6 +894,7 @@ class _MediaDetailPageState extends State<MediaDetailPage> {
           crossAxisAlignment: WrapCrossAlignment.center,
           children: _meta(item, canResume),
         ),
+        _ratingBadges(item, douban, imdb),
         if (item.tagline?.isNotEmpty == true) ...[
           const SizedBox(height: 12),
           Text(
@@ -757,7 +917,29 @@ class _MediaDetailPageState extends State<MediaDetailPage> {
               color: MaokaiColors.muted,
             ),
           ),
-        ],
+        ] else if (douban != null && item.type != 'Episode')
+          // A season's summary on Douban would misdescribe one episode.
+          FutureBuilder<DoubanSubject?>(
+            future: douban,
+            builder: (context, snapshot) {
+              final intro = snapshot.data?.intro;
+              if (intro == null || intro.isEmpty) {
+                return const SizedBox.shrink();
+              }
+              return Padding(
+                padding: const EdgeInsets.only(top: 10),
+                child: ExpandableText(
+                  intro,
+                  maxLines: wide ? 4 : 5,
+                  style: TextStyle(
+                    fontSize: wide ? 15.5 : 14,
+                    height: 1.6,
+                    color: MaokaiColors.muted,
+                  ),
+                ),
+              );
+            },
+          ),
         if (links.isNotEmpty) ...[
           const SizedBox(height: 12),
           FocusTraversalGroup(
@@ -989,20 +1171,8 @@ class _MediaDetailPageState extends State<MediaDetailPage> {
     EmbyItem? nextUp,
   ) {
     final seasons = data.seasons;
-    final selected =
-        _seasonId ??
-        seasons
-            .where((season) => season.id == nextUp?.seasonId)
-            .firstOrNull
-            ?.id ??
-        seasons
-            .where((season) => (season.seasonNumber ?? 1) > 0)
-            .firstOrNull
-            ?.id ??
-        seasons.firstOrNull?.id;
-    final selectedSeason = seasons
-        .where((season) => season.id == selected)
-        .firstOrNull;
+    final selectedSeason = _selectedSeason(data, nextUp);
+    final selected = selectedSeason?.id;
     final episodes = selectedSeason == null
         ? data.episodes
         : data.episodes
