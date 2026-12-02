@@ -12,10 +12,23 @@ import 'stream_server.dart';
 ///
 /// Without a username AList is used as a guest. Tokens last about two days;
 /// a 401 code signs in again once.
+///
+/// Folders can have access passwords. AList refuses a missing or wrong one
+/// with code 403 and the same message it uses for folders the account may
+/// not see, so a refused folder is treated as locked: the client sends the
+/// password saved for the folder or the closest folder above it, asks
+/// [prompts] when there is none or it is refused, and saves the one AList
+/// accepts. Files in such folders come with signed download links.
 class AListClient extends ProxiedStorageClient {
-  AListClient(this.connection, {String? password, Dio? dio})
-    : _password = password ?? '',
-      _dio = dio ?? storageDio();
+  AListClient(
+    this.connection, {
+    String? password,
+    Dio? dio,
+    FolderPasswordStore? folderPasswords,
+    this.prompts,
+  }) : _password = password ?? '',
+       _dio = dio ?? storageDio(),
+       _folderStore = folderPasswords ?? MemoryFolderPasswordStore();
 
   static const pageSize = 500;
   static const _maxPages = 200;
@@ -23,9 +36,15 @@ class AListClient extends ProxiedStorageClient {
   final StorageConnection connection;
   final String _password;
   final Dio _dio;
+  final FolderPasswordStore _folderStore;
+
+  /// Asks for folder passwords; without it locked folders fail with
+  /// [StorageFolderLocked].
+  final StoragePrompts? prompts;
   HttpClient? _http;
   String? _token;
   Future<String>? _signingIn;
+  Map<String, String>? _folderPasswords;
 
   bool get guest => connection.anonymous || connection.username.isEmpty;
 
@@ -47,13 +66,17 @@ class AListClient extends ProxiedStorageClient {
   );
 
   @override
-  Future<List<StorageEntry>> list(String path) async {
+  Future<List<StorageEntry>> list(String path) {
     final folder = normalizeStoragePath(path);
+    return _unlocked(folder, (password) => _list(folder, password));
+  }
+
+  Future<List<StorageEntry>> _list(String folder, String password) async {
     final entries = <StorageEntry>[];
     for (var page = 1; page <= _maxPages; page++) {
       final data = await _call('api/fs/list', {
         'path': folder,
-        'password': '',
+        'password': password,
         'page': page,
         'per_page': pageSize,
         'refresh': false,
@@ -88,7 +111,11 @@ class AListClient extends ProxiedStorageClient {
     final http = _http ??= HttpClient()
       ..connectionTimeout = const Duration(seconds: 12);
     // A fresh look-up gives the current signature and size.
-    final info = await _call('api/fs/get', {'path': file.path, 'password': ''});
+    final info = await _unlocked(
+      parentStoragePath(file.path),
+      (password) =>
+          _call('api/fs/get', {'path': file.path, 'password': password}),
+    );
     if (info['is_dir'] == true) {
       throw const StorageException(EmbyErrorKind.invalidInput, '这是一个文件夹。');
     }
@@ -118,6 +145,67 @@ class AListClient extends ProxiedStorageClient {
     _http?.close(force: true);
     _http = null;
     _dio.close(force: true);
+  }
+
+  /// Runs [request] with the access password for [folder]: the saved one
+  /// that covers it, else none. When AList refuses, a saved password for
+  /// this very folder is forgotten and [prompts] is asked until AList
+  /// accepts an answer, which is then saved, or the user cancels.
+  Future<T> _unlocked<T>(
+    String folder,
+    Future<T> Function(String password) request,
+  ) async {
+    final passwords = _folderPasswords ??= await _readFolderPasswords();
+    final saved = folderPasswordFor(passwords, folder);
+    var password = saved?.password ?? '';
+    var typed = false;
+    while (true) {
+      try {
+        final result = await request(password);
+        if (typed) {
+          passwords[folder] = password;
+          await _keep(() => _folderStore.save(folder, password));
+        }
+        return result;
+      } on _PasswordRefused {
+        final stale = !typed && saved?.folder == folder;
+        if (stale) {
+          passwords.remove(folder);
+          await _keep(() => _folderStore.forget(folder));
+        }
+        final answer = await prompts?.folderPassword(
+          folder,
+          wrong: typed || stale,
+        );
+        if (answer == null) {
+          throw StorageFolderLocked(
+            folder,
+            folder == '/'
+                ? 'AList 的根目录设置了访问密码，或这个账号无权访问。'
+                : '这个文件夹设置了访问密码，或这个账号无权访问。',
+          );
+        }
+        password = answer;
+        typed = true;
+      }
+    }
+  }
+
+  Future<Map<String, String>> _readFolderPasswords() async {
+    try {
+      return {...await _folderStore.read()};
+    } catch (_) {
+      // Unreadable secure storage only means asking again.
+      return {};
+    }
+  }
+
+  /// Saving or forgetting a folder password must not fail the request that
+  /// AList already answered; at worst the password is asked for again.
+  static Future<void> _keep(Future<void> Function() change) async {
+    try {
+      await change();
+    } catch (_) {}
   }
 
   /// Calls an API that needs the user's token and returns its `data`.
@@ -215,11 +303,11 @@ class AListClient extends ProxiedStorageClient {
         guest ? 'AList 不允许游客访问，请填写用户名和密码。' : 'AList 登录已失效，请重试。',
         statusCode: 401,
       ),
-      403 => StorageException(
+      403 when detail != null && detail.toLowerCase().contains('password') =>
+        const _PasswordRefused(),
+      403 => const StorageException(
         EmbyErrorKind.forbidden,
-        detail != null && detail.toLowerCase().contains('password')
-            ? '这个文件夹设置了访问密码，暂不支持。'
-            : '没有权限访问这个位置。',
+        '没有权限访问这个位置。',
         statusCode: 403,
       ),
       404 => const StorageException(
@@ -238,4 +326,11 @@ class AListClient extends ProxiedStorageClient {
               ),
     };
   }
+}
+
+/// AList refused a folder: its access password is missing or wrong, or the
+/// account may not see it.
+class _PasswordRefused extends StorageException {
+  const _PasswordRefused()
+    : super(EmbyErrorKind.forbidden, '这个文件夹设置了访问密码。', statusCode: 403);
 }

@@ -30,6 +30,15 @@ final _account = EmbyAccount(
   route: EmbyRoute(baseUri: Uri.parse('https://emby.example/emby/')),
 );
 
+const _alist = StorageConnection(
+  id: 'alist',
+  name: '家里的 AList',
+  protocol: StorageProtocol.alist,
+  host: 'alist.local',
+  port: 5244,
+  username: 'viewer',
+);
+
 const _nas = StorageConnection(
   id: 'nas',
   name: '客厅 NAS',
@@ -87,6 +96,32 @@ class _FakeClient implements StorageClient {
   Future<void> close() async => closed = true;
 }
 
+/// A client whose `/加密` folder opens with [password], asked for through the
+/// prompts the page passes in.
+class _LockedClient extends _FakeClient {
+  _LockedClient(super.tree, this.password);
+
+  final String password;
+  StoragePrompts? prompts;
+  bool unlocked = false;
+
+  @override
+  Future<List<StorageEntry>> list(String path) async {
+    if (path.startsWith('/加密') && !unlocked) {
+      var wrong = false;
+      while (!unlocked) {
+        final answer = await prompts?.folderPassword('/加密', wrong: wrong);
+        if (answer == null) {
+          throw const StorageFolderLocked('/加密', '这个文件夹设置了访问密码，或这个账号无权访问。');
+        }
+        unlocked = answer == password;
+        wrong = true;
+      }
+    }
+    return super.list(path);
+  }
+}
+
 class _Store extends Fake implements EmbyStore {
   final points = <String, int>{};
 
@@ -127,7 +162,10 @@ _storage(StorageClient client) {
   return (
     storage: NetworkStorage(
       repository: StorageRepository(preferences: preferences, secrets: secrets),
-      clients: (_, _) => client,
+      clients: (_, _, options) {
+        if (client is _LockedClient) client.prompts = options.prompts;
+        return client;
+      },
       smbSupported: false,
     ),
     preferences: preferences,
@@ -224,6 +262,42 @@ void main() {
         );
       },
     );
+
+    test('keeps folder passwords per connection in secure storage', () async {
+      final preferences = MemoryPreferenceStore();
+      final secrets = MemorySecretStore();
+      final repository = StorageRepository(
+        preferences: preferences,
+        secrets: secrets,
+      );
+      await repository.save(_alist, password: 'pw');
+      final folders = repository.folderPasswords(_alist.id);
+      await folders.save('/电影/', 'movie-pw');
+      await folders.save('动画', 'anime-pw');
+      expect(await folders.read(), {'/电影': 'movie-pw', '/动画': 'anime-pw'});
+      expect(preferences.values.values.join(), isNot(contains('movie-pw')));
+      expect(await repository.folderPasswords('other').read(), isEmpty);
+      await folders.forget('/动画');
+      expect(await folders.read(), {'/电影': 'movie-pw'});
+
+      await repository.save(_alist.copyWith(name: '书房'));
+      expect(await folders.read(), hasLength(1), reason: 'same server');
+      await repository.save(_alist.copyWith(host: 'elsewhere.local'));
+      expect(
+        await folders.read(),
+        isEmpty,
+        reason: 'another address must not receive them',
+      );
+
+      await folders.save('/电影', 'movie-pw');
+      await repository.forgetFolderPasswords(_alist.id);
+      expect(await folders.read(), isEmpty);
+      expect(await repository.password(_alist.id), 'pw');
+
+      await folders.save('/电影', 'movie-pw');
+      await repository.delete(_alist.id);
+      expect(secrets.values, isEmpty);
+    });
 
     test('pins and orders connections', () async {
       final repository = StorageRepository(
@@ -598,6 +672,161 @@ void main() {
       );
     });
 
+    testWidgets('a locked folder asks for its password until it opens', (
+      tester,
+    ) async {
+      _phone(tester);
+      final client = _LockedClient({
+        '/': [_folder('/加密')],
+        '/加密': [_file('/加密/第1集.mkv')],
+      }, 'open-sesame');
+      final setup = _storage(client);
+      await setup.storage.repository.save(_alist);
+      final controller = _controller();
+      addTearDown(controller.dispose);
+      await tester.pumpWidget(
+        _app(
+          NetworkStoragePage(
+            storage: setup.storage,
+            controller: controller,
+            account: _account,
+            television: false,
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('家里的 AList'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('加密'));
+      // The folder keeps loading behind the dialog, so the page never settles.
+      await _pumpDialog(tester);
+
+      expect(find.text('访问密码'), findsOneWidget);
+      expect(find.text('“加密”设置了访问密码。'), findsOneWidget);
+      await tester.enterText(find.widgetWithText(TextField, '密码'), 'typo');
+      await tester.pump();
+      await tester.tap(find.text('确定'));
+      await _pumpDialog(tester);
+      expect(find.text('密码不正确，请重新输入'), findsOneWidget);
+      await tester.enterText(
+        find.widgetWithText(TextField, '密码'),
+        'open-sesame',
+      );
+      await tester.pump();
+      await tester.tap(find.text('确定'));
+      await tester.pumpAndSettle();
+      expect(find.text('访问密码'), findsNothing);
+      expect(find.text('第1集.mkv'), findsOneWidget);
+    });
+
+    testWidgets(
+      'on TV Back closes the password dialog first and the remote reaches '
+      'its buttons',
+      (tester) async {
+        _phone(tester);
+        final client = _LockedClient({
+          '/': [_folder('/加密')],
+          '/加密': [_file('/加密/第1集.mkv')],
+        }, 'open-sesame');
+        final setup = _storage(client);
+        await setup.storage.repository.save(_alist);
+        final controller = _controller();
+        addTearDown(controller.dispose);
+        await tester.pumpWidget(
+          _app(
+            NetworkStoragePage(
+              storage: setup.storage,
+              controller: controller,
+              account: _account,
+              television: true,
+            ),
+            television: true,
+          ),
+        );
+        await tester.pumpAndSettle();
+        await tester.sendKeyEvent(LogicalKeyboardKey.select);
+        await tester.pumpAndSettle();
+        expect(_focusedLabel(tester), '加密');
+        await tester.sendKeyEvent(LogicalKeyboardKey.select);
+        await _pumpDialog(tester);
+        expect(find.text('访问密码'), findsOneWidget);
+        expect(
+          FocusManager.instance.primaryFocus?.context
+              ?.findAncestorWidgetOfExactType<TextField>(),
+          isNotNull,
+          reason: 'the password field takes the focus',
+        );
+
+        // Back closes the dialog, then leaves the folder.
+        await tester.binding.handlePopRoute();
+        await tester.pumpAndSettle();
+        expect(find.text('访问密码'), findsNothing);
+        expect(find.text('这个文件夹设置了访问密码，或这个账号无权访问。'), findsOneWidget);
+        expect(find.text('重试'), findsOneWidget);
+        await tester.binding.handlePopRoute();
+        await tester.pumpAndSettle();
+        expect(_focusedLabel(tester), '加密');
+
+        await tester.sendKeyEvent(LogicalKeyboardKey.select);
+        await _pumpDialog(tester);
+        await tester.enterText(
+          find.widgetWithText(TextField, '密码'),
+          'open-sesame',
+        );
+        await tester.pump();
+        await tester.sendKeyEvent(LogicalKeyboardKey.arrowDown);
+        await _pumpDialog(tester);
+        expect(_focusedButton(), anyOf('取消', '确定'));
+        if (_focusedButton() == '取消') {
+          await tester.sendKeyEvent(LogicalKeyboardKey.arrowRight);
+          await _pumpDialog(tester);
+        }
+        expect(_focusedButton(), '确定');
+        await tester.sendKeyEvent(LogicalKeyboardKey.select);
+        await tester.pumpAndSettle();
+        expect(find.text('第1集.mkv'), findsOneWidget);
+        expect(_focusedLabel(tester), '第1集.mkv');
+      },
+    );
+
+    testWidgets('the edit page forgets saved folder passwords', (tester) async {
+      _phone(tester);
+      final setup = _storage(_FakeClient(const {}));
+      await setup.storage.repository.save(_alist, password: 'pw');
+      await setup.storage.repository
+          .folderPasswords(_alist.id)
+          .save('/加密', 'open-sesame');
+      final controller = _controller();
+      addTearDown(controller.dispose);
+      await tester.pumpWidget(
+        _app(
+          NetworkStoragePage(
+            storage: setup.storage,
+            controller: controller,
+            account: _account,
+            television: false,
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      await tester.tap(find.byTooltip('更多操作'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('编辑'));
+      await tester.pumpAndSettle();
+      expect(find.text('已保存 1 个文件夹的访问密码'), findsOneWidget);
+      await tester.tap(find.text('忘记文件夹密码'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.widgetWithText(FilledButton, '忘记'));
+      await tester.pumpAndSettle();
+      expect(find.text('已忘记文件夹密码'), findsOneWidget);
+      expect(find.text('忘记文件夹密码'), findsNothing);
+      expect(
+        await setup.storage.repository.folderPasswords(_alist.id).read(),
+        isEmpty,
+      );
+      expect(await setup.storage.repository.password(_alist.id), 'pw');
+    });
+
     testWidgets('the media library keeps network storage when Emby fails', (
       tester,
     ) async {
@@ -647,4 +876,27 @@ String? _focusedLabel(WidgetTester tester) {
     return true;
   });
   return label;
+}
+
+String? _focusedButton() {
+  final focus = FocusManager.instance.primaryFocus?.context;
+  String? label;
+  focus?.visitAncestorElements((element) {
+    final widget = element.widget;
+    if (widget is ButtonStyleButton) {
+      final child = widget.child;
+      label = child is Text ? child.data : null;
+      return false;
+    }
+    return true;
+  });
+  return label;
+}
+
+/// Lets a dialog that opens over a loading page finish its transition; the
+/// first frame of a new route is built offstage.
+Future<void> _pumpDialog(WidgetTester tester) async {
+  for (var i = 0; i < 3; i++) {
+    await tester.pump(const Duration(milliseconds: 500));
+  }
 }

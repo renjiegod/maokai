@@ -6,6 +6,7 @@ import 'package:material_ui/material_ui.dart';
 import '../diagnostics.dart';
 import '../emby/emby.dart';
 import '../storage/network_storage.dart';
+import '../storage/storage_client.dart';
 import '../storage/storage_models.dart';
 import 'app_controller.dart';
 import 'network_storage_browser.dart';
@@ -107,27 +108,72 @@ const desktopSmbHint =
     'Windows：映射网络驱动器），或在 NAS 上开启 WebDAV 或 FTP 后在这里添加。';
 
 /// Lists the root of [connection] and describes the result for people.
+/// [prompts] answers what the share asks for while signing in; the time
+/// spent answering does not count towards [limit].
 Future<String> testStorageConnection(
   NetworkStorage storage,
   StorageConnection connection,
-  String? password,
-) async {
-  final client = storage.connect(connection, password);
+  String? password, {
+  StoragePrompts? prompts,
+  Duration limit = const Duration(seconds: 40),
+}) async {
+  final timed = _TimedPrompts(prompts);
+  final client = storage.connect(connection, password, prompts: timed);
   try {
-    final entries = await client
-        .list('/')
-        .timeout(
-          const Duration(seconds: 40),
-          onTimeout: () => throw const StorageException(
-            EmbyErrorKind.timeout,
-            '连接超时，请检查地址、端口和网络。',
-          ),
-        );
+    final entries = await timed.limit(client.list('/'), limit);
     final folders = entries.where((entry) => entry.isDirectory).length;
     final videos = entries.where((entry) => entry.isVideo).length;
     return '连接成功。根目录有 $folders 个文件夹、$videos 个视频。';
+  } on StorageFolderLocked {
+    // Signing in worked; the password is asked for when the share opens.
+    return '连接成功。根目录设置了访问密码，打开时输入。';
   } finally {
     unawaited(client.close().catchError((Object _) {}));
+  }
+}
+
+/// Passes questions on to [_prompts] and keeps the time spent answering
+/// them out of a connection test's time limit.
+class _TimedPrompts implements StoragePrompts {
+  _TimedPrompts(this._prompts);
+
+  final StoragePrompts? _prompts;
+  final _waiting = Stopwatch()..start();
+
+  Future<String?> _ask(Future<String?> Function(StoragePrompts) ask) async {
+    final prompts = _prompts;
+    if (prompts == null) return null;
+    _waiting.stop();
+    try {
+      return await ask(prompts);
+    } finally {
+      _waiting.start();
+    }
+  }
+
+  @override
+  Future<String?> folderPassword(String folder, {required bool wrong}) =>
+      _ask((prompts) => prompts.folderPassword(folder, wrong: wrong));
+
+  /// [future], or a timeout once [limit] has passed outside the prompts.
+  Future<T> limit<T>(Future<T> future, Duration limit) {
+    final result = Completer<T>();
+    final timer = Timer.periodic(const Duration(milliseconds: 200), (_) {
+      if (_waiting.elapsed >= limit && !result.isCompleted) {
+        result.completeError(
+          const StorageException(EmbyErrorKind.timeout, '连接超时，请检查地址、端口和网络。'),
+        );
+      }
+    });
+    future.then(
+      (value) {
+        if (!result.isCompleted) result.complete(value);
+      },
+      onError: (Object error, StackTrace stack) {
+        if (!result.isCompleted) result.completeError(error, stack);
+      },
+    );
+    return result.future.whenComplete(timer.cancel);
   }
 }
 
@@ -138,10 +184,11 @@ String storageErrorMessage(Object error) => switch (error) {
   _ => '操作未完成，请稍后重试。',
 };
 
-/// Shows the progress and outcome of a connection test.
+/// Shows the progress and outcome of a connection test. [test] gets the
+/// prompts to pass to the client; folder passwords are not asked for.
 Future<void> showStorageTest(
   BuildContext context,
-  Future<String> Function() test,
+  Future<String> Function(StoragePrompts prompts) test,
 ) => showDialog<void>(
   context: context,
   builder: (context) => _TestDialog(test: test),
@@ -150,14 +197,18 @@ Future<void> showStorageTest(
 class _TestDialog extends StatefulWidget {
   const _TestDialog({required this.test});
 
-  final Future<String> Function() test;
+  final Future<String> Function(StoragePrompts prompts) test;
 
   @override
   State<_TestDialog> createState() => _TestDialogState();
 }
 
-class _TestDialogState extends State<_TestDialog> {
-  late final Future<String> _result = widget.test();
+class _TestDialogState extends State<_TestDialog> implements StoragePrompts {
+  late final Future<String> _result = widget.test(this);
+
+  @override
+  Future<String?> folderPassword(String folder, {required bool wrong}) async =>
+      null;
 
   @override
   Widget build(BuildContext context) => AlertDialog(
@@ -344,9 +395,14 @@ class _NetworkStoragePageState extends State<NetworkStoragePage> {
           showMessage(context, desktopSmbHint);
           return;
         }
-        await showStorageTest(context, () async {
+        await showStorageTest(context, (prompts) async {
           final password = await repository.password(connection.id);
-          return testStorageConnection(_storage, connection, password);
+          return testStorageConnection(
+            _storage,
+            connection,
+            password,
+            prompts: prompts,
+          );
         });
       case _Action.pin:
         await repository.setPinned(connection.id, !connection.pinned);

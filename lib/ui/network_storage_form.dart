@@ -43,6 +43,62 @@ class _StorageConnectionFormState extends State<StorageConnectionForm> {
   bool _busy = false;
   bool _revealPassword = false;
 
+  /// How many AList folder passwords are saved for the edited connection.
+  int _folderPasswords = 0;
+
+  @override
+  void initState() {
+    super.initState();
+    final initial = widget.initial;
+    if (initial?.protocol == StorageProtocol.alist) {
+      widget.storage.repository
+          .folderPasswords(initial!.id)
+          .read()
+          .then((saved) {
+            if (mounted) setState(() => _folderPasswords = saved.length);
+          })
+          .catchError((Object _) {});
+    }
+  }
+
+  Future<void> _forgetFolderPasswords() async {
+    final initial = widget.initial;
+    if (initial == null || _busy) return;
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (context) => AlertDialog(
+        title: const Text('忘记文件夹密码'),
+        content: const Text('忘记这个 AList 保存的文件夹访问密码？再打开这些文件夹时需要重新输入。'),
+        actions: [
+          TextButton(
+            autofocus: true,
+            onPressed: () => Navigator.of(context).pop(false),
+            child: const Text('取消'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.of(context).pop(true),
+            child: const Text('忘记'),
+          ),
+        ],
+      ),
+    );
+    if (confirmed != true || !mounted) return;
+    try {
+      await widget.storage.repository.forgetFolderPasswords(initial.id);
+      if (!mounted) return;
+      setState(() => _folderPasswords = 0);
+      showMessage(context, '已忘记文件夹密码');
+    } catch (error, stack) {
+      final failure = recordFailure(
+        error,
+        stack,
+        operation: '忘记文件夹密码',
+        message: '无法忘记文件夹密码。',
+      );
+      if (mounted) showFailure(context, failure);
+    }
+  }
+
   /// An empty port follows the protocol's default.
   String _initialPort() {
     final initial = widget.initial;
@@ -192,7 +248,12 @@ class _StorageConnectionFormState extends State<StorageConnectionForm> {
     final password = _anonymous ? null : _password.text;
     await showStorageTest(
       context,
-      () => testStorageConnection(widget.storage, connection, password),
+      (prompts) => testStorageConnection(
+        widget.storage,
+        connection,
+        password,
+        prompts: prompts,
+      ),
     );
   }
 
@@ -349,6 +410,29 @@ class _StorageConnectionFormState extends State<StorageConnectionForm> {
                         ),
                         gap,
                         _field('password', _password, '密码', secret: true),
+                      ],
+                      if (_protocol == StorageProtocol.alist &&
+                          _folderPasswords > 0) ...[
+                        const SizedBox(height: 10),
+                        Row(
+                          children: [
+                            Expanded(
+                              child: Text(
+                                '已保存 $_folderPasswords 个文件夹的访问密码',
+                                style: const TextStyle(
+                                  color: MaokaiColors.muted,
+                                  fontSize: 13,
+                                ),
+                              ),
+                            ),
+                            const SizedBox(width: 10),
+                            OutlinedButton.icon(
+                              onPressed: _busy ? null : _forgetFolderPasswords,
+                              icon: const Icon(Icons.lock_reset_rounded),
+                              label: const Text('忘记文件夹密码'),
+                            ),
+                          ],
+                        ),
                       ],
                       if (_protocol == StorageProtocol.smb) ...[
                         const SizedBox(height: 10),

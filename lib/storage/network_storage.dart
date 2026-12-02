@@ -11,14 +11,21 @@ import 'webdav_client.dart';
 typedef StorageClientFactory = StorageClient Function(
   StorageConnection connection,
   String? password,
+  StorageClientOptions options,
 );
 
 StorageClient createStorageClient(
   StorageConnection connection,
-  String? password,
-) => switch (connection.protocol) {
+  String? password, [
+  StorageClientOptions options = const StorageClientOptions(),
+]) => switch (connection.protocol) {
   StorageProtocol.webdav => WebDavClient(connection, password: password),
-  StorageProtocol.alist => AListClient(connection, password: password),
+  StorageProtocol.alist => AListClient(
+    connection,
+    password: password,
+    folderPasswords: options.folderPasswords,
+    prompts: options.prompts,
+  ),
   StorageProtocol.ftp => FtpStorageClient(connection, password: password),
   StorageProtocol.smb => SmbStorageClient(connection, password: password),
 };
@@ -48,11 +55,32 @@ class NetworkStorage {
   bool supports(StorageConnection connection) =>
       connection.protocol != StorageProtocol.smb || smbSupported;
 
-  /// A client for [connection] with its stored password.
-  Future<StorageClient> open(StorageConnection connection) async =>
-      _clients(connection, await repository.password(connection.id));
+  /// A client for [connection] with its stored password and folder
+  /// passwords. [prompts] asks for what is missing.
+  Future<StorageClient> open(
+    StorageConnection connection, {
+    StoragePrompts? prompts,
+  }) async => _clients(
+    connection,
+    await repository.password(connection.id),
+    StorageClientOptions(
+      folderPasswords: repository.folderPasswords(connection.id),
+      prompts: prompts,
+    ),
+  );
 
-  /// A client for unsaved form values.
-  StorageClient connect(StorageConnection connection, String? password) =>
-      _clients(connection, password);
+  /// A client for unsaved form values. Folder passwords it learns are not
+  /// saved.
+  StorageClient connect(
+    StorageConnection connection,
+    String? password, {
+    StoragePrompts? prompts,
+  }) => _clients(
+    connection,
+    password,
+    StorageClientOptions(
+      folderPasswords: MemoryFolderPasswordStore(),
+      prompts: prompts,
+    ),
+  );
 }

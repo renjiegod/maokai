@@ -24,6 +24,69 @@ abstract interface class StorageClient {
   Future<void> close();
 }
 
+/// Asks the user for what a share needs while browsing or playing, such as
+/// the password of an AList folder. Each answer is null when the user
+/// cancels.
+abstract interface class StoragePrompts {
+  /// The access password of [folder]. [wrong] says the last one was refused.
+  Future<String?> folderPassword(String folder, {required bool wrong});
+}
+
+/// Folder access passwords saved for one connection, by folder path.
+abstract interface class FolderPasswordStore {
+  Future<Map<String, String>> read();
+  Future<void> save(String folder, String password);
+  Future<void> forget(String folder);
+}
+
+/// Keeps folder passwords for as long as the client lives, e.g. while
+/// testing unsaved form values.
+class MemoryFolderPasswordStore implements FolderPasswordStore {
+  final passwords = <String, String>{};
+
+  @override
+  Future<Map<String, String>> read() async => {...passwords};
+
+  @override
+  Future<void> save(String folder, String password) async =>
+      passwords[normalizeStoragePath(folder)] = password;
+
+  @override
+  Future<void> forget(String folder) async =>
+      passwords.remove(normalizeStoragePath(folder));
+}
+
+/// The saved password that opens [path]: the one saved for it, else the one
+/// for the closest folder above it, as AList folder passwords can cover
+/// subfolders.
+({String folder, String password})? folderPasswordFor(
+  Map<String, String> passwords,
+  String path,
+) {
+  var segments = storageSegments(path);
+  while (true) {
+    final folder = '/${segments.join('/')}';
+    if (passwords[folder] case final String password) {
+      return (folder: folder, password: password);
+    }
+    if (segments.isEmpty) return null;
+    segments = segments.sublist(0, segments.length - 1);
+  }
+}
+
+/// What a client gets besides its connection and password.
+class StorageClientOptions {
+  const StorageClientOptions({this.folderPasswords, this.prompts});
+
+  /// Where folder passwords are saved; without it they last as long as the
+  /// client.
+  final FolderPasswordStore? folderPasswords;
+
+  /// Asks the user for folder passwords; without it, such folders fail with
+  /// [StorageFolderLocked].
+  final StoragePrompts? prompts;
+}
+
 /// A client whose files reach the player through [StorageStreamServer].
 abstract class ProxiedStorageClient implements StorageClient {
   StorageStreamServer? _server;

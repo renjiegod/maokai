@@ -8,6 +8,7 @@ import 'package:maokai/emby/emby.dart';
 import 'package:maokai/storage/alist_client.dart';
 import 'package:maokai/storage/ftp_client.dart';
 import 'package:maokai/storage/natural_sort.dart';
+import 'package:maokai/storage/storage_client.dart';
 import 'package:maokai/storage/storage_models.dart';
 import 'package:maokai/storage/stream_server.dart';
 import 'package:maokai/storage/webdav_client.dart';
@@ -30,6 +31,20 @@ StorageConnection _connection(
   username: username,
   anonymous: anonymous,
 );
+
+/// Answers prompts from a list and records what was asked.
+class _Prompts implements StoragePrompts {
+  _Prompts({List<String?> folders = const []}) : _folders = [...folders];
+
+  final List<String?> _folders;
+  final folders = <({String folder, bool wrong})>[];
+
+  @override
+  Future<String?> folderPassword(String folder, {required bool wrong}) async {
+    folders.add((folder: folder, wrong: wrong));
+    return _folders.removeAt(0);
+  }
+}
 
 void main() {
   group('natural sort', () {
@@ -292,6 +307,41 @@ void main() {
         } else if (expireOnce) {
           expireOnce = false;
           reply = {'code': 401, 'message': 'token is expired'};
+        } else if ('${body['path']}'.startsWith('/加密')) {
+          // A folder whose password also covers its subfolders.
+          if (body['password'] != 'open-sesame') {
+            reply = {
+              'code': 403,
+              'message': 'password is incorrect or you have no permission',
+              'data': null,
+            };
+          } else if (request.uri.path == '/api/fs/list') {
+            reply = {
+              'code': 200,
+              'data': {
+                'total': 2,
+                'content': [
+                  {'name': '子目录', 'is_dir': true, 'size': 0, 'sign': ''},
+                  {
+                    'name': 'secret.mkv',
+                    'is_dir': false,
+                    'size': 2048,
+                    'sign': 'locked-sign',
+                  },
+                ],
+              },
+            };
+          } else {
+            reply = {
+              'code': 200,
+              'data': {
+                'name': 'secret.mkv',
+                'size': 2048,
+                'is_dir': false,
+                'sign': 'fresh-locked-sign',
+              },
+            };
+          }
         } else if (request.uri.path == '/api/fs/list') {
           final page = body['page'] as int;
           final perPage = body['per_page'] as int;
@@ -422,6 +472,122 @@ void main() {
       expect(logins, 0);
       expect(calls.map((call) => call.path), everyElement('/api/fs/list'));
       expect(calls.map((call) => call.auth), everyElement(isNull));
+    });
+
+    test(
+      'asks for a folder password, saves it and plays signed files inside',
+      () async {
+        final store = MemoryFolderPasswordStore();
+        final prompts = _Prompts(folders: ['open-sesame']);
+        final client = AListClient(
+          _connection(StorageProtocol.alist, server.port),
+          password: 'secret',
+          folderPasswords: store,
+          prompts: prompts,
+        );
+        addTearDown(client.close);
+
+        final entries = await client.list('/加密/');
+        expect(entries.map((entry) => entry.name), ['子目录', 'secret.mkv']);
+        expect(entries.last.sign, 'locked-sign');
+        expect(prompts.folders, [(folder: '/加密', wrong: false)]);
+        expect(store.passwords, {'/加密': 'open-sesame'});
+        expect(
+          calls
+              .where((call) => call.path == '/api/fs/list')
+              .map((call) => call.body['password']),
+          ['', 'open-sesame'],
+        );
+
+        // The password covers subfolders without asking again.
+        await client.list('/加密/子目录');
+        expect(prompts.folders, hasLength(1));
+        expect(calls.last.body['password'], 'open-sesame');
+
+        final published = await client.stream(entries.last);
+        expect(calls.lastWhere((call) => call.path == '/api/fs/get').body, {
+          'path': '/加密/secret.mkv',
+          'password': 'open-sesame',
+        });
+        final part = await fetch(published.url, range: 'bytes=0-9');
+        expect(part.status, 206);
+        expect(part.body, media.sublist(0, 10));
+        final download = Uri.parse(calls.last.path);
+        expect(download.pathSegments, ['d', '加密', 'secret.mkv']);
+        expect(download.queryParameters['sign'], 'fresh-locked-sign');
+        expect(calls.last.auth, isNull);
+
+        // A new client reads the saved password instead of asking.
+        final again = AListClient(
+          _connection(StorageProtocol.alist, server.port),
+          password: 'secret',
+          folderPasswords: store,
+          prompts: _Prompts(),
+        );
+        addTearDown(again.close);
+        expect(await again.list('/加密'), hasLength(2));
+      },
+    );
+
+    test('forgets a refused saved password and asks until one works', () async {
+      final store = MemoryFolderPasswordStore()..passwords['/加密'] = 'old';
+      final prompts = _Prompts(folders: ['typo', 'open-sesame']);
+      final client = AListClient(
+        _connection(StorageProtocol.alist, server.port),
+        password: 'secret',
+        folderPasswords: store,
+        prompts: prompts,
+      );
+      addTearDown(client.close);
+
+      expect(await client.list('/加密'), hasLength(2));
+      expect(prompts.folders, [
+        (folder: '/加密', wrong: true),
+        (folder: '/加密', wrong: true),
+      ]);
+      expect(
+        calls
+            .where((call) => call.path == '/api/fs/list')
+            .map((call) => call.body['password']),
+        ['old', 'typo', 'open-sesame'],
+      );
+      expect(store.passwords, {'/加密': 'open-sesame'});
+    });
+
+    test('a folder stays locked when nobody answers', () async {
+      final store = MemoryFolderPasswordStore();
+      final cancelled = AListClient(
+        _connection(StorageProtocol.alist, server.port),
+        password: 'secret',
+        folderPasswords: store,
+        prompts: _Prompts(folders: [null]),
+      );
+      addTearDown(cancelled.close);
+      await expectLater(
+        cancelled.list('/加密'),
+        throwsA(
+          isA<StorageFolderLocked>()
+              .having((error) => error.folder, 'folder', '/加密')
+              .having((error) => error.kind, 'kind', EmbyErrorKind.forbidden),
+        ),
+      );
+      expect(store.passwords, isEmpty);
+
+      final silent = AListClient(
+        _connection(StorageProtocol.alist, server.port),
+        password: 'secret',
+      );
+      addTearDown(silent.close);
+      await expectLater(
+        silent.list('/加密/子目录'),
+        throwsA(
+          isA<StorageFolderLocked>().having(
+            (error) => error.folder,
+            'folder',
+            '/加密/子目录',
+          ),
+        ),
+      );
     });
 
     test('a wrong password reads as a sign-in failure', () async {
