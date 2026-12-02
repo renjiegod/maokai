@@ -12,6 +12,11 @@ import 'widgets.dart';
 bool compactCatalog(BuildContext context, bool television) =>
     !television && MediaQuery.sizeOf(context).width < 600;
 
+/// The cards in each row of a phone's grid: as many posters as chosen, or
+/// one fewer of the landscape cards, which are about twice as wide.
+int phoneColumns(LibraryDisplay display) =>
+    display.wide ? (display.columns - 1).clamp(1, 3) : display.columns;
+
 /// Columns, row height and cards of a catalog for a [LibraryDisplay].
 class CatalogLayout {
   const CatalogLayout._({
@@ -58,9 +63,7 @@ class CatalogLayout {
     }
     final int columns;
     if (compact) {
-      columns = display.wide
-          ? (display.columns - 1).clamp(1, 3)
-          : display.columns;
+      columns = phoneColumns(display);
     } else {
       final (target, most) = display.wide
           ? switch (display.size) {
@@ -484,7 +487,8 @@ class _DisplayDialogState extends State<_DisplayDialog> {
                     columns++
                   )
                     _choice(
-                      '$columns 个',
+                      // What the grid shows, also for landscape cards.
+                      '${phoneColumns(draft.copyWith(columns: columns))} 个',
                       selected: draft.columns == columns,
                       pick: () => _draft.copyWith(columns: columns),
                     ),

@@ -266,6 +266,29 @@ void main() {
       (await preferences.libraryDisplay(libraryAccount, 'lib-movies')).columns,
       4,
     );
+
+    // Landscape cards come one fewer per row, and the choices say so.
+    await tester.tap(find.text('显示'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('横图'));
+    await tester.pumpAndSettle();
+    expect(find.text('4 个'), findsNothing);
+    final chips = tester.widgetList<ChoiceChip>(
+      find.ancestor(
+        of: find.textContaining(' 个'),
+        matching: find.byType(ChoiceChip),
+      ),
+    );
+    expect(
+      [for (final chip in chips) ((chip.label as Text).data, chip.selected)],
+      [('1 个', false), ('2 个', false), ('3 个', true)],
+    );
+    await tester.tap(find.text('确定'));
+    await tester.pumpAndSettle();
+    expect(
+      tester.getSize(find.byType(LandscapeCard).first).width,
+      closeTo((364 - 24) / 3, 0.5),
+    );
   });
 
   testWidgets('on TV the remote changes the display, and Back drops the '
