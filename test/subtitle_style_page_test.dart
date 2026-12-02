@@ -188,6 +188,80 @@ void main() {
   });
 
   group('in the player', () {
+    testWidgets('Android Back takes one step at a time', (tester) async {
+      _screen(tester, const Size(1280, 720));
+      final store = SubtitleStyleStore(MemoryPreferenceStore());
+      final engine = _Engine();
+      final app = AppController(EmbyApi(transport: _Transport()), _Store())
+        ..account = _account
+        ..accounts = [_account];
+      addTearDown(app.dispose);
+      // The player opens from a page that is not the first one, as from a
+      // detail page, so that a second pop would show.
+      Widget page(String name, Widget Function() next) => Builder(
+        builder: (context) => Scaffold(
+          body: Center(
+            child: TextButton(
+              onPressed: () =>
+                  Navigator.of(context)
+                      .push(MaterialPageRoute<void>(builder: (_) => next())),
+              child: Text(name),
+            ),
+          ),
+        ),
+      );
+      await tester.pumpWidget(
+        MaterialApp(
+          home: page(
+            '首页',
+            () => page(
+              '影片详情',
+              () => PlayerPage(
+                controller: app,
+                account: _account,
+                item: _episode,
+                queue: [_episode],
+                originalOnly: true,
+                resume: false,
+                engine: engine,
+                extras: _extras(store),
+              ),
+            ),
+          ),
+        ),
+      );
+      await tester.tap(find.text('首页'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('影片详情'));
+      await tester.pump();
+      engine.emit(EngineState.paused);
+      await tester.pumpAndSettle();
+      await tester.tap(find.byTooltip('字幕'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('字幕样式…'));
+      await tester.pumpAndSettle();
+      expect(find.byType(SubtitleStylePanel), findsOneWidget);
+
+      // Android delivers the key and also asks the navigator to pop.
+      Future<void> back() async {
+        // Android's key map has no physical Back key; any key will do.
+        await tester.sendKeyEvent(
+          LogicalKeyboardKey.goBack,
+          platform: 'android',
+          physicalKey: PhysicalKeyboardKey.escape,
+        );
+        await tester.binding.handlePopRoute();
+        await tester.pumpAndSettle();
+      }
+
+      await back();
+      expect(find.byType(SubtitleStylePanel), findsNothing);
+      expect(find.byType(PlayerPage), findsOneWidget);
+      await back();
+      expect(find.byType(PlayerPage), findsNothing);
+      expect(find.text('影片详情'), findsOneWidget, reason: 'one page back');
+    });
+
     testWidgets('the subtitle menu adjusts size and position at once', (
       tester,
     ) async {
