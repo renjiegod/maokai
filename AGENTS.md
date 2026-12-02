@@ -11,8 +11,9 @@
 用户的 Maokai 只有 `/Applications/maokai.app` 这一份，靠应用内更新升级，PKG 固定安装到这里。
 
 - 开发和验证时不要把 Maokai 安装、复制或升级到 `/Applications`、`~/Applications` 或主目录下的其他位置。`/Applications/maokai.app` 由 PKG 安装后属于 root，移动或替换失败时停下来告诉用户，不要换个位置安装。
-- macOS 启动检查用 `python3 tool/release.py check-macos --dmg <DMG>`。它在名称以 `.noindex` 结尾的临时目录里启动应用，结束后从 LaunchServices 注销并删除这份副本。它提示 Maokai 正在运行时，请用户先退出，不要结束用户的应用。
+- macOS 启动检查用 `python3 tool/release.py check-macos --dmg <DMG> [--expect <版本+构建号>]`。它在名称以 `.noindex` 结尾的临时目录里启动应用，结束后从 LaunchServices 注销并删除这份副本。它提示 Maokai 正在运行时，请用户先退出，不要结束用户的应用。
 - 不要在主目录下（包括本仓库的 `build/`）构建或运行 macOS 版：Spotlight 会把那里的每个 `maokai.app` 都列成一个应用。
+- 不要为了验证去运行 `~/Applications/Maokai.app` 或 `/Applications` 下的副本；用户的安装只有一份，验证时不要再启动、升级或恢复它。
 
 ## 发布 Maokai 正式版
 
