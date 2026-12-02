@@ -364,183 +364,189 @@ class _FilterDialogState extends State<_FilterDialog> {
   @override
   Widget build(BuildContext context) {
     final playState = _playState;
-    return AlertDialog(
-      title: const Text('筛选'),
-      scrollable: true,
-      content: SizedBox(
-        width: 520,
-        child: FocusTraversalGroup(
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              _group('播放状态', [
-                for (final (value, label) in [
-                  (null, '全部'),
-                  ('IsUnplayed', '未看'),
-                  ('IsPlayed', '已看'),
-                ])
+    // Up and down move line by line, so short rows of chips off to the side
+    // are not skipped on the way to and from the buttons.
+    return FocusTraversalGroup(
+      policy: LineTraversalPolicy(),
+      child: AlertDialog(
+        title: const Text('筛选'),
+        scrollable: true,
+        content: SizedBox(
+          width: 520,
+          child: FocusTraversalGroup(
+            policy: LineTraversalPolicy(),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                _group('播放状态', [
+                  for (final (value, label) in [
+                    (null, '全部'),
+                    ('IsUnplayed', '未看'),
+                    ('IsPlayed', '已看'),
+                  ])
+                    ChoiceChip(
+                      autofocus: widget.television && value == playState,
+                      label: Text(label),
+                      selected: playState == value,
+                      onSelected: (_) => _setPlayState(value),
+                    ),
+                ]),
+                _group('分辨率', [
                   ChoiceChip(
-                    autofocus: widget.television && value == playState,
-                    label: Text(label),
-                    selected: playState == value,
-                    onSelected: (_) => _setPlayState(value),
-                  ),
-              ]),
-              _group('分辨率', [
-                ChoiceChip(
-                  label: const Text('不限'),
-                  selected: _draft.resolution == null,
-                  onSelected: (_) => setState(
-                    () => _draft = _draft.copyWith(clearResolution: true),
-                  ),
-                ),
-                for (final resolution in EmbyResolution.values)
-                  ChoiceChip(
-                    label: Text(resolution.label),
-                    selected: _draft.resolution == resolution,
+                    label: const Text('不限'),
+                    selected: _draft.resolution == null,
                     onSelected: (_) => setState(
-                      () => _draft = _draft.copyWith(resolution: resolution),
+                      () => _draft = _draft.copyWith(clearResolution: true),
                     ),
                   ),
-              ]),
-              _group('评分', [
-                ChoiceChip(
-                  label: const Text('不限'),
-                  selected: _draft.minRating == null,
-                  onSelected: (_) => setState(
-                    () => _draft = _draft.copyWith(clearMinRating: true),
-                  ),
-                ),
-                for (final rating in _ratings)
-                  ChoiceChip(
-                    label: Text('${rating.toStringAsFixed(0)} 分以上'),
-                    selected: _draft.minRating == rating,
-                    onSelected: (_) => setState(
-                      () => _draft = _draft.copyWith(minRating: rating),
-                    ),
-                  ),
-              ]),
-              _group('字幕', [
-                for (final (value, label) in [
-                  (null, '不限'),
-                  (true, '有字幕'),
-                  (false, '无字幕'),
-                ])
-                  ChoiceChip(
-                    label: Text(label),
-                    selected: _draft.hasSubtitles == value,
-                    onSelected: (_) => setState(
-                      () => _draft = value == null
-                          ? _draft.copyWith(clearHasSubtitles: true)
-                          : _draft.copyWith(hasSubtitles: value),
-                    ),
-                  ),
-              ]),
-              FutureBuilder(
-                future: _options,
-                builder: (context, snapshot) {
-                  final options = snapshot.data;
-                  if (options == null) {
-                    return snapshot.hasError
-                        ? const Text(
-                            '类型和年份暂时无法载入。',
-                            style: TextStyle(color: MaokaiColors.muted),
-                          )
-                        : const Padding(
-                            padding: EdgeInsets.all(12),
-                            child: Center(child: CircularProgressIndicator()),
-                          );
-                  }
-                  return Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      if (options.genres.isNotEmpty)
-                        _group('类型', [
-                          for (final genre in options.genres)
-                            FilterChip(
-                              label: Text(genre.name),
-                              selected: _draft.genreIds.contains(genre.id),
-                              onSelected: (selected) => setState(() {
-                                _draft = _draft.copyWith(
-                                  genreIds: selected
-                                      ? [..._draft.genreIds, genre.id]
-                                      : _draft.genreIds
-                                            .where((id) => id != genre.id)
-                                            .toList(),
-                                );
-                              }),
-                            ),
-                        ]),
-                      if (options.years.isNotEmpty)
-                        _group('年份', [
-                          for (final year in options.years)
-                            FilterChip(
-                              label: Text('$year'),
-                              selected: _draft.years.contains(year),
-                              onSelected: (selected) => setState(() {
-                                _draft = _draft.copyWith(
-                                  years: selected
-                                      ? [..._draft.years, year]
-                                      : _draft.years
-                                            .where((entry) => entry != year)
-                                            .toList(),
-                                );
-                              }),
-                            ),
-                        ]),
-                    ],
-                  );
-                },
-              ),
-              FutureBuilder(
-                future: _labels,
-                builder: (context, snapshot) {
-                  if (snapshot.hasError) {
-                    return const Padding(
-                      padding: EdgeInsets.only(top: 8),
-                      child: Text(
-                        '分级和标签暂时无法载入。',
-                        style: TextStyle(color: MaokaiColors.muted),
+                  for (final resolution in EmbyResolution.values)
+                    ChoiceChip(
+                      label: Text(resolution.label),
+                      selected: _draft.resolution == resolution,
+                      onSelected: (_) => setState(
+                        () => _draft = _draft.copyWith(resolution: resolution),
                       ),
+                    ),
+                ]),
+                _group('评分', [
+                  ChoiceChip(
+                    label: const Text('不限'),
+                    selected: _draft.minRating == null,
+                    onSelected: (_) => setState(
+                      () => _draft = _draft.copyWith(clearMinRating: true),
+                    ),
+                  ),
+                  for (final rating in _ratings)
+                    ChoiceChip(
+                      label: Text('${rating.toStringAsFixed(0)} 分以上'),
+                      selected: _draft.minRating == rating,
+                      onSelected: (_) => setState(
+                        () => _draft = _draft.copyWith(minRating: rating),
+                      ),
+                    ),
+                ]),
+                _group('字幕', [
+                  for (final (value, label) in [
+                    (null, '不限'),
+                    (true, '有字幕'),
+                    (false, '无字幕'),
+                  ])
+                    ChoiceChip(
+                      label: Text(label),
+                      selected: _draft.hasSubtitles == value,
+                      onSelected: (_) => setState(
+                        () => _draft = value == null
+                            ? _draft.copyWith(clearHasSubtitles: true)
+                            : _draft.copyWith(hasSubtitles: value),
+                      ),
+                    ),
+                ]),
+                FutureBuilder(
+                  future: _options,
+                  builder: (context, snapshot) {
+                    final options = snapshot.data;
+                    if (options == null) {
+                      return snapshot.hasError
+                          ? const Text(
+                              '类型和年份暂时无法载入。',
+                              style: TextStyle(color: MaokaiColors.muted),
+                            )
+                          : const Padding(
+                              padding: EdgeInsets.all(12),
+                              child: Center(child: CircularProgressIndicator()),
+                            );
+                    }
+                    return Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        if (options.genres.isNotEmpty)
+                          _group('类型', [
+                            for (final genre in options.genres)
+                              FilterChip(
+                                label: Text(genre.name),
+                                selected: _draft.genreIds.contains(genre.id),
+                                onSelected: (selected) => setState(() {
+                                  _draft = _draft.copyWith(
+                                    genreIds: selected
+                                        ? [..._draft.genreIds, genre.id]
+                                        : _draft.genreIds
+                                              .where((id) => id != genre.id)
+                                              .toList(),
+                                  );
+                                }),
+                              ),
+                          ]),
+                        if (options.years.isNotEmpty)
+                          _group('年份', [
+                            for (final year in options.years)
+                              FilterChip(
+                                label: Text('$year'),
+                                selected: _draft.years.contains(year),
+                                onSelected: (selected) => setState(() {
+                                  _draft = _draft.copyWith(
+                                    years: selected
+                                        ? [..._draft.years, year]
+                                        : _draft.years
+                                              .where((entry) => entry != year)
+                                              .toList(),
+                                  );
+                                }),
+                              ),
+                          ]),
+                      ],
                     );
-                  }
-                  final labels = snapshot.data;
-                  if (labels == null) return const SizedBox.shrink();
-                  final ratings = _nameChips(
-                    labels.ratings,
-                    (draft) => draft.officialRatings,
-                    (values) => _draft.copyWith(officialRatings: values),
-                  );
-                  final tags = _nameChips(
-                    labels.tags,
-                    (draft) => draft.tags,
-                    (values) => _draft.copyWith(tags: values),
-                  );
-                  return Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      if (ratings.isNotEmpty) _group('分级', ratings),
-                      if (tags.isNotEmpty) _group('标签', tags),
-                    ],
-                  );
-                },
-              ),
-            ],
+                  },
+                ),
+                FutureBuilder(
+                  future: _labels,
+                  builder: (context, snapshot) {
+                    if (snapshot.hasError) {
+                      return const Padding(
+                        padding: EdgeInsets.only(top: 8),
+                        child: Text(
+                          '分级和标签暂时无法载入。',
+                          style: TextStyle(color: MaokaiColors.muted),
+                        ),
+                      );
+                    }
+                    final labels = snapshot.data;
+                    if (labels == null) return const SizedBox.shrink();
+                    final ratings = _nameChips(
+                      labels.ratings,
+                      (draft) => draft.officialRatings,
+                      (values) => _draft.copyWith(officialRatings: values),
+                    );
+                    final tags = _nameChips(
+                      labels.tags,
+                      (draft) => draft.tags,
+                      (values) => _draft.copyWith(tags: values),
+                    );
+                    return Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        if (ratings.isNotEmpty) _group('分级', ratings),
+                        if (tags.isNotEmpty) _group('标签', tags),
+                      ],
+                    );
+                  },
+                ),
+              ],
+            ),
           ),
         ),
+        actions: [
+          TextButton(onPressed: _reset, child: const Text('恢复默认')),
+          TextButton(
+            onPressed: () => Navigator.pop(context),
+            child: const Text('取消'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.pop(context, _draft),
+            child: const Text('确定'),
+          ),
+        ],
       ),
-      actions: [
-        TextButton(onPressed: _reset, child: const Text('恢复默认')),
-        TextButton(
-          onPressed: () => Navigator.pop(context),
-          child: const Text('取消'),
-        ),
-        FilledButton(
-          onPressed: () => Navigator.pop(context, _draft),
-          child: const Text('确定'),
-        ),
-      ],
     );
   }
 }

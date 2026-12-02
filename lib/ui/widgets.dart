@@ -222,6 +222,81 @@ void _forgetDirections(FocusNode node) {
   }
 }
 
+/// Directional focus for wrapped groups such as rows of chips: up and down
+/// go to the nearest line of controls, then to the control on it closest
+/// to the focused one horizontally.
+///
+/// Flutter's own policy prefers controls in the focused one's column, so
+/// from a wide button it can skip short rows that sit off to the side. As
+/// there, a control in a scrolling list looks within that list first, and
+/// controls scrolled out of sight count only from within their list.
+class LineTraversalPolicy extends ReadingOrderTraversalPolicy {
+  LineTraversalPolicy({super.requestFocusCallback});
+
+  static ScrollableState? _list(FocusNode node) {
+    final context = node.context;
+    return context == null
+        ? null
+        : Scrollable.maybeOf(context, axis: Axis.vertical);
+  }
+
+  static bool _inSight(FocusNode node, ScrollableState list) {
+    final box = list.context.findRenderObject();
+    if (box is! RenderBox || !box.hasSize) return true;
+    return (box.localToGlobal(Offset.zero) & box.size).overlaps(node.rect);
+  }
+
+  @override
+  bool inDirection(FocusNode currentNode, TraversalDirection direction) {
+    final up = direction == TraversalDirection.up;
+    if (!up && direction != TraversalDirection.down) {
+      return super.inDirection(currentNode, direction);
+    }
+    final scope = currentNode.nearestScope;
+    final focused = scope?.focusedChild;
+    if (scope == null || focused == null) {
+      return super.inDirection(currentNode, direction);
+    }
+    final from = focused.rect;
+    final list = _list(focused);
+    var ahead = <FocusNode>[];
+    for (final node in scope.traversalDescendants) {
+      final center = node.rect.center.dy;
+      if (node == focused ||
+          (up ? center >= from.top : center <= from.bottom)) {
+        continue;
+      }
+      final other = _list(node);
+      if (other != null && other != list && !_inSight(node, other)) continue;
+      ahead.add(node);
+    }
+    if (list != null) {
+      final inside = [
+        for (final node in ahead)
+          if (_list(node) == list) node,
+      ];
+      if (inside.isNotEmpty) ahead = inside;
+    }
+    if (ahead.isEmpty) return super.inDirection(currentNode, direction);
+    double gap(FocusNode node) =>
+        up ? from.top - node.rect.bottom : node.rect.top - from.bottom;
+    final nearest = ahead.reduce((a, b) => gap(b) < gap(a) ? b : a);
+    double offset(FocusNode node) =>
+        (node.rect.center.dx - from.center.dx).abs();
+    final target = ahead
+        .where((node) => ControlRow._sameLine(node.rect, nearest.rect))
+        .reduce((a, b) => offset(b) < offset(a) ? b : a);
+    invalidateScopeData(scope);
+    requestFocusCallback(
+      target,
+      alignmentPolicy: up
+          ? ScrollPositionAlignmentPolicy.keepVisibleAtStart
+          : ScrollPositionAlignmentPolicy.keepVisibleAtEnd,
+    );
+    return true;
+  }
+}
+
 class EmbyArtwork extends StatefulWidget {
   const EmbyArtwork({
     super.key,

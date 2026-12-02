@@ -149,18 +149,39 @@ void main() {
           .selected,
       isTrue,
     );
-    await reach(find.widgetWithText(FilterChip, 'R'));
+    // Down goes line by line, to the chip nearest the focused one.
+    bool onLine(List<String> labels) => labels.any(
+      (label) => isFocused(find.widgetWithText(FilterChip, label)),
+    );
+    const ratings = ['PG-13', 'R'];
+    const tags = ['漫威', '4K修复', '经典'];
+    for (var i = 0; i < 8 && !onLine(ratings); i++) {
+      await press(LogicalKeyboardKey.arrowDown);
+    }
     await reach(
       find.widgetWithText(FilterChip, 'PG-13'),
       LogicalKeyboardKey.arrowLeft,
     );
     await press(LogicalKeyboardKey.select);
-    await reach(find.widgetWithText(FilterChip, '漫威'));
+    await press(LogicalKeyboardKey.arrowDown);
+    expect(onLine(tags), isTrue);
+    await reach(
+      find.widgetWithText(FilterChip, '漫威'),
+      LogicalKeyboardKey.arrowLeft,
+    );
     await press(LogicalKeyboardKey.select);
     expect(
       tester.widget<FilterChip>(find.widgetWithText(FilterChip, '漫威')).selected,
       isTrue,
     );
+
+    // Up from the buttons comes back the same way, past no row of chips.
+    await press(LogicalKeyboardKey.arrowDown);
+    expect(isFocused(find.widgetWithText(TextButton, '恢复默认')), isTrue);
+    await press(LogicalKeyboardKey.arrowUp);
+    expect(onLine(tags), isTrue);
+    await press(LogicalKeyboardKey.arrowUp);
+    expect(onLine(ratings), isTrue);
 
     await tester.binding.handlePopRoute();
     await tester.pumpAndSettle();
