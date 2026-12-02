@@ -162,40 +162,42 @@ class BrowseControls extends StatelessWidget {
   final List<Widget> trailing;
 
   @override
-  Widget build(BuildContext context) => Wrap(
-    spacing: 8,
-    runSpacing: 8,
-    crossAxisAlignment: WrapCrossAlignment.center,
-    children: [
-      ...leading,
-      OutlinedButton.icon(
-        onPressed: onSort,
-        icon: Icon(
-          random
-              ? Icons.shuffle_rounded
-              : descending
-              ? Icons.arrow_downward_rounded
-              : Icons.arrow_upward_rounded,
-          size: 18,
-        ),
-        label: Text(sortLabel),
-      ),
-      if (onFilter != null)
+  Widget build(BuildContext context) => ControlRow(
+    child: Wrap(
+      spacing: 8,
+      runSpacing: 8,
+      crossAxisAlignment: WrapCrossAlignment.center,
+      children: [
+        ...leading,
         OutlinedButton.icon(
-          onPressed: onFilter,
-          icon: const Icon(Icons.tune_rounded, size: 18),
-          label: Text(narrowing == 0 ? '筛选' : '筛选 · $narrowing'),
-        ),
-      ...trailing,
-      if (total != null)
-        Padding(
-          padding: const EdgeInsets.symmetric(horizontal: 4),
-          child: Text(
-            '共 $total $noun',
-            style: const TextStyle(color: MaokaiColors.muted),
+          onPressed: onSort,
+          icon: Icon(
+            random
+                ? Icons.shuffle_rounded
+                : descending
+                ? Icons.arrow_downward_rounded
+                : Icons.arrow_upward_rounded,
+            size: 18,
           ),
+          label: Text(sortLabel),
         ),
-    ],
+        if (onFilter != null)
+          OutlinedButton.icon(
+            onPressed: onFilter,
+            icon: const Icon(Icons.tune_rounded, size: 18),
+            label: Text(narrowing == 0 ? '筛选' : '筛选 · $narrowing'),
+          ),
+        ...trailing,
+        if (total != null)
+          Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 4),
+            child: Text(
+              '共 $total $noun',
+              style: const TextStyle(color: MaokaiColors.muted),
+            ),
+          ),
+      ],
+    ),
   );
 }
 

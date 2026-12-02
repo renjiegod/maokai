@@ -140,14 +140,16 @@ class DialogOption extends StatelessWidget {
   );
 }
 
-/// Keeps the remote's left and right inside a group of controls and stops
-/// at its first and last one, instead of jumping to whatever lies beside
-/// the group.
+/// Keeps the remote's left and right inside a group of controls, instead
+/// of jumping diagonally to whatever lies beside the group.
 ///
 /// Left and right stay on the visual line of the focused control, so
 /// settings that a narrow layout wraps onto separate lines stay apart.
 /// With [acrossLines], they continue on the next or the previous line in
 /// reading order, so that every action of a wrapped row is reachable.
+///
+/// At either end they leave only sideways and only the page's scrolling
+/// list, such as for the navigation rail beside it; otherwise they stop.
 class ControlRow extends StatelessWidget {
   const ControlRow({super.key, required this.child, this.acrossLines = false});
 
@@ -183,8 +185,10 @@ class ControlRow extends StatelessWidget {
     final index = items.indexOf(focused);
     if (index < 0) return KeyEventResult.ignored;
     final next = index + step;
-    if (next >= 0 && next < items.length) {
-      final target = items[next];
+    final target = next >= 0 && next < items.length
+        ? items[next]
+        : _beside(row, focused, step);
+    if (target != null) {
       _forgetDirections(focused);
       target.requestFocus();
       final context = target.context;
@@ -201,6 +205,36 @@ class ControlRow extends StatelessWidget {
       }
     }
     return KeyEventResult.handled;
+  }
+
+  /// The nearest control on [focused]'s line in the direction of [step]
+  /// outside the row and outside the scrolling list around it, such as an
+  /// item of the navigation rail.
+  static FocusNode? _beside(FocusNode row, FocusNode focused, int step) {
+    final scope = focused.nearestScope;
+    final context = focused.context;
+    if (scope == null || context == null) return null;
+    ScrollableState? list(BuildContext context) =>
+        Scrollable.maybeOf(context, axis: Axis.vertical);
+    final page = list(context);
+    final inRow = row.traversalDescendants.toSet();
+    final from = focused.rect;
+    FocusNode? nearest;
+    double? distance;
+    for (final node in scope.traversalDescendants) {
+      final nodeContext = node.context;
+      if (inRow.contains(node) || nodeContext == null) continue;
+      if (page != null && list(nodeContext) == page) continue;
+      final rect = node.rect;
+      if (!_sameLine(rect, from)) continue;
+      final gap = step > 0 ? rect.left - from.right : from.left - rect.right;
+      if (gap < 0) continue;
+      if (distance == null || gap < distance) {
+        nearest = node;
+        distance = gap;
+      }
+    }
+    return nearest;
   }
 
   @override

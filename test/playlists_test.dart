@@ -218,6 +218,13 @@ void main() {
     expect(isFocused(find.widgetWithText(FilledButton, '播放全部')), isTrue);
     await press(LogicalKeyboardKey.arrowRight);
     expect(isFocused(find.widgetWithText(OutlinedButton, '随机播放')), isTrue);
+    // The ends of a row lead nowhere: not down to a title, not to 返回.
+    await press(LogicalKeyboardKey.arrowRight);
+    expect(isFocused(find.widgetWithText(OutlinedButton, '随机播放')), isTrue);
+    await press(LogicalKeyboardKey.arrowLeft);
+    await press(LogicalKeyboardKey.arrowLeft);
+    expect(isFocused(find.widgetWithText(FilledButton, '播放全部')), isTrue);
+    await press(LogicalKeyboardKey.arrowRight);
     await press(LogicalKeyboardKey.arrowDown);
     expect(isFocused(_row('沙丘')), isTrue);
     await press(LogicalKeyboardKey.arrowDown);
@@ -230,6 +237,8 @@ void main() {
     await press(LogicalKeyboardKey.arrowRight);
     final more = find.byTooltip('更多操作').at(1);
     expect(isFocused(more), isTrue);
+    await press(LogicalKeyboardKey.arrowRight);
+    expect(isFocused(more), isTrue, reason: 'not up to 刷新');
     await press(LogicalKeyboardKey.select);
     expect(find.byType(SimpleDialog), findsOneWidget);
     await tester.binding.handlePopRoute();

@@ -1021,22 +1021,24 @@ class _DownloadSettingsState extends State<DownloadSettings> {
     listenable: _downloads,
     builder: (context, _) => Column(
       children: [
-        ListTile(
-          contentPadding: EdgeInsets.zero,
-          title: const Text('同时下载'),
-          trailing: DropdownButton<int>(
-            value: _downloads.concurrency,
-            onChanged: (value) {
-              if (value != null) unawaited(_downloads.setConcurrency(value));
-            },
-            items: [
-              for (
-                var count = 1;
-                count <= DownloadManager.maxConcurrency;
-                count++
-              )
-                DropdownMenuItem(value: count, child: Text('$count 个')),
-            ],
+        ControlRow(
+          child: ListTile(
+            contentPadding: EdgeInsets.zero,
+            title: const Text('同时下载'),
+            trailing: DropdownButton<int>(
+              value: _downloads.concurrency,
+              onChanged: (value) {
+                if (value != null) unawaited(_downloads.setConcurrency(value));
+              },
+              items: [
+                for (
+                  var count = 1;
+                  count <= DownloadManager.maxConcurrency;
+                  count++
+                )
+                  DropdownMenuItem(value: count, child: Text('$count 个')),
+              ],
+            ),
           ),
         ),
         ListTile(

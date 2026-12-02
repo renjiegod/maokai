@@ -254,56 +254,60 @@ class _SettingsViewState extends State<SettingsView> {
               ),
             ),
             const SeekThumbnailSwitch(),
-            ListTile(
-              contentPadding: EdgeInsets.zero,
-              title: const Text('串流码率上限'),
-              trailing: DropdownButton<int>(
-                value: _bitrates.containsKey(settings.bitrate)
-                    ? settings.bitrate
-                    : 0,
-                onChanged: settings.originalOnly
-                    ? null
-                    : (value) => _action(
-                        '更新串流码率上限',
-                        () => _controller.updatePlayback(
-                          PlaybackPreferences(
-                            originalOnly: settings.originalOnly,
-                            autoplay: settings.autoplay,
-                            bitrate: value == 0 ? null : value,
+            ControlRow(
+              child: ListTile(
+                contentPadding: EdgeInsets.zero,
+                title: const Text('串流码率上限'),
+                trailing: DropdownButton<int>(
+                  value: _bitrates.containsKey(settings.bitrate)
+                      ? settings.bitrate
+                      : 0,
+                  onChanged: settings.originalOnly
+                      ? null
+                      : (value) => _action(
+                          '更新串流码率上限',
+                          () => _controller.updatePlayback(
+                            PlaybackPreferences(
+                              originalOnly: settings.originalOnly,
+                              autoplay: settings.autoplay,
+                              bitrate: value == 0 ? null : value,
+                            ),
                           ),
                         ),
+                  items: [
+                    for (final entry in _bitrates.entries)
+                      DropdownMenuItem(
+                        value: entry.key,
+                        child: Text(entry.value),
                       ),
-                items: [
-                  for (final entry in _bitrates.entries)
-                    DropdownMenuItem(
-                      value: entry.key,
-                      child: Text(entry.value),
-                    ),
-                ],
+                  ],
+                ),
               ),
             ),
             if (PlayerEngines.platform.android)
-              ListTile(
-                contentPadding: EdgeInsets.zero,
-                title: const Text('播放内核'),
-                subtitle: const Text('mpv 能直接播放更多音视频格式和 ASS 特效字幕'),
-                trailing: DropdownButton<PlayerKernel>(
-                  value: _controller.playerKernel,
-                  onChanged: (kernel) => _action(
-                    '更新播放内核',
-                    () => _controller.updatePlayerKernel(kernel!),
-                  ),
-                  items: [
-                    for (final kernel in PlayerKernel.values)
-                      DropdownMenuItem(
-                        value: kernel,
-                        child: Text(
-                          kernel == PlayerKernel.exoplayer
-                              ? '${kernel.label}（默认）'
-                              : kernel.label,
+              ControlRow(
+                child: ListTile(
+                  contentPadding: EdgeInsets.zero,
+                  title: const Text('播放内核'),
+                  subtitle: const Text('mpv 能直接播放更多音视频格式和 ASS 特效字幕'),
+                  trailing: DropdownButton<PlayerKernel>(
+                    value: _controller.playerKernel,
+                    onChanged: (kernel) => _action(
+                      '更新播放内核',
+                      () => _controller.updatePlayerKernel(kernel!),
+                    ),
+                    items: [
+                      for (final kernel in PlayerKernel.values)
+                        DropdownMenuItem(
+                          value: kernel,
+                          child: Text(
+                            kernel == PlayerKernel.exoplayer
+                                ? '${kernel.label}（默认）'
+                                : kernel.label,
+                          ),
                         ),
-                      ),
-                  ],
+                    ],
+                  ),
                 ),
               ),
             Anime4kSettingsEntry(

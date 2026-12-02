@@ -639,37 +639,45 @@ class _UnscrapedPageState extends State<UnscrapedPage> {
             ),
           ],
           const SizedBox(height: 12),
+          // Left and right stay on each line of the page; past its ends
+          // they would jump to the app bar or into the list.
           FocusTraversalGroup(
-            child: Wrap(
-              spacing: 8,
-              runSpacing: 8,
-              children: [
-                ChoiceChip(
-                  autofocus: _television,
-                  label: Text('全部 ${_entries.length}'),
-                  selected: _filter == null,
-                  onSelected: (_) => _change(() => _filter = null),
-                ),
-                for (final missing in MissingMetadata.values)
+            child: ControlRow(
+              child: Wrap(
+                spacing: 8,
+                runSpacing: 8,
+                children: [
                   ChoiceChip(
-                    label: Text(
-                      '${missing.label} '
-                      '${_entries.where((entry) => entry.missing.contains(missing)).length}',
-                    ),
-                    selected: _filter == missing,
-                    onSelected: (_) => _change(() => _filter = missing),
+                    autofocus: _television,
+                    label: Text('全部 ${_entries.length}'),
+                    selected: _filter == null,
+                    onSelected: (_) => _change(() => _filter = null),
                   ),
-              ],
+                  for (final missing in MissingMetadata.values)
+                    ChoiceChip(
+                      label: Text(
+                        '${missing.label} '
+                        '${_entries.where((entry) => entry.missing.contains(missing)).length}',
+                      ),
+                      selected: _filter == missing,
+                      onSelected: (_) => _change(() => _filter = missing),
+                    ),
+                ],
+              ),
             ),
           ),
           const SizedBox(height: 12),
-          FilledButton.icon(
-            focusNode: _batchFocus,
-            onPressed: () => unawaited(_toggleBatch()),
-            icon: Icon(
-              batch == null ? Icons.auto_fix_high_rounded : Icons.stop_rounded,
+          ControlRow(
+            child: FilledButton.icon(
+              focusNode: _batchFocus,
+              onPressed: () => unawaited(_toggleBatch()),
+              icon: Icon(
+                batch == null
+                    ? Icons.auto_fix_high_rounded
+                    : Icons.stop_rounded,
+              ),
+              label: Text(batch == null ? '全部自动刮削' : '停止全部自动刮削'),
             ),
-            label: Text(batch == null ? '全部自动刮削' : '停止全部自动刮削'),
           ),
           if (batch != null) ...[
             const SizedBox(height: 10),
@@ -813,24 +821,26 @@ class _UnscrapedPageState extends State<UnscrapedPage> {
       skipTraversal: true,
       child: Padding(
         padding: const EdgeInsets.only(bottom: 10),
-        child: wide
-            ? Row(
-                children: [
-                  Expanded(child: card),
-                  const SizedBox(width: 12),
-                  actions[0],
-                  const SizedBox(width: 8),
-                  actions[1],
-                ],
-              )
-            : Column(
-                crossAxisAlignment: CrossAxisAlignment.stretch,
-                children: [
-                  card,
-                  const SizedBox(height: 6),
-                  Wrap(spacing: 8, runSpacing: 8, children: actions),
-                ],
-              ),
+        child: ControlRow(
+          child: wide
+              ? Row(
+                  children: [
+                    Expanded(child: card),
+                    const SizedBox(width: 12),
+                    actions[0],
+                    const SizedBox(width: 8),
+                    actions[1],
+                  ],
+                )
+              : Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    card,
+                    const SizedBox(height: 6),
+                    Wrap(spacing: 8, runSpacing: 8, children: actions),
+                  ],
+                ),
+        ),
       ),
     );
   }
@@ -1030,39 +1040,41 @@ class _MatchPageState extends State<_MatchPage> {
                   ],
                   const SizedBox(height: 14),
                   FocusTraversalGroup(
-                    child: Wrap(
-                      spacing: 10,
-                      runSpacing: 10,
-                      crossAxisAlignment: WrapCrossAlignment.center,
-                      children: [
-                        SizedBox(
-                          width: math.min(340, width),
-                          child: _SearchField(
-                            focusNode: _nameFocus,
-                            controller: _name,
-                            label: '名称',
-                            television: _television,
-                            onSubmitted: _search,
+                    child: ControlRow(
+                      child: Wrap(
+                        spacing: 10,
+                        runSpacing: 10,
+                        crossAxisAlignment: WrapCrossAlignment.center,
+                        children: [
+                          SizedBox(
+                            width: math.min(340, width),
+                            child: _SearchField(
+                              focusNode: _nameFocus,
+                              controller: _name,
+                              label: '名称',
+                              television: _television,
+                              onSubmitted: _search,
+                            ),
                           ),
-                        ),
-                        SizedBox(
-                          width: 120,
-                          child: _SearchField(
-                            controller: _year,
-                            label: '年份',
-                            television: _television,
-                            digits: true,
-                            onSubmitted: _search,
+                          SizedBox(
+                            width: 120,
+                            child: _SearchField(
+                              controller: _year,
+                              label: '年份',
+                              television: _television,
+                              digits: true,
+                              onSubmitted: _search,
+                            ),
                           ),
-                        ),
-                        FilledButton.icon(
-                          focusNode: _searchFocus,
-                          autofocus: _television,
-                          onPressed: _search,
-                          icon: const Icon(Icons.search_rounded),
-                          label: const Text('搜索'),
-                        ),
-                      ],
+                          FilledButton.icon(
+                            focusNode: _searchFocus,
+                            autofocus: _television,
+                            onPressed: _search,
+                            icon: const Icon(Icons.search_rounded),
+                            label: const Text('搜索'),
+                          ),
+                        ],
+                      ),
                     ),
                   ),
                   const SizedBox(height: 18),

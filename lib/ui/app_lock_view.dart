@@ -875,24 +875,26 @@ class AppLockSettingsSection extends ConsumerWidget {
                 trailing: const Icon(Icons.chevron_right_rounded),
                 onTap: () => _change(context, lock),
               ),
-              ListTile(
-                contentPadding: EdgeInsets.zero,
-                title: const Text('锁定延时'),
-                subtitle: const Text('离开 Maokai 超过这段时间后重新锁定'),
-                trailing: DropdownButton<Duration>(
-                  key: const ValueKey('app-lock-delay'),
-                  value: settings.delay,
-                  onChanged: (value) {
-                    if (value == null) return;
-                    _save(context, '更新锁定延时', () => lock.setDelay(value));
-                  },
-                  items: [
-                    for (final delay in AppLockSettings.delays)
-                      DropdownMenuItem(
-                        value: delay,
-                        child: Text(_delayLabel(delay)),
-                      ),
-                  ],
+              ControlRow(
+                child: ListTile(
+                  contentPadding: EdgeInsets.zero,
+                  title: const Text('锁定延时'),
+                  subtitle: const Text('离开 Maokai 超过这段时间后重新锁定'),
+                  trailing: DropdownButton<Duration>(
+                    key: const ValueKey('app-lock-delay'),
+                    value: settings.delay,
+                    onChanged: (value) {
+                      if (value == null) return;
+                      _save(context, '更新锁定延时', () => lock.setDelay(value));
+                    },
+                    items: [
+                      for (final delay in AppLockSettings.delays)
+                        DropdownMenuItem(
+                          value: delay,
+                          child: Text(_delayLabel(delay)),
+                        ),
+                    ],
+                  ),
                 ),
               ),
               if (lock.method == LockMethod.pin)
