@@ -197,6 +197,9 @@ class SubtitleLayer extends StatelessWidget {
         return const SizedBox.shrink();
       }
       final height = bounds.maxHeight;
+      // Text follows the height of a 16:9 picture here, so that a portrait
+      // screen does not get huge text.
+      final picture = math.min(height, bounds.maxWidth * 9 / 16);
       return Padding(
         padding: EdgeInsets.fromLTRB(
           bounds.maxWidth * 0.05,
@@ -209,7 +212,7 @@ class SubtitleLayer extends StatelessWidget {
           child: _SubtitleText(
             text: text,
             style: style,
-            fontSize: math.max(6, height * standardSize * style.scale),
+            fontSize: math.max(6, picture * standardSize * style.scale),
           ),
         ),
       );

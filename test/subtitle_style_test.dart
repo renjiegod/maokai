@@ -393,6 +393,15 @@ void main() {
     lines.add(const ['', '']);
     await tester.pump(Duration.zero);
     expect(find.byType(Text), findsNothing);
+
+    // On a portrait screen the text follows the 16:9 picture's height.
+    tester.view.physicalSize = const Size(400, 800);
+    lines.add(const ['竖屏']);
+    await tester.pump(Duration.zero);
+    expect(
+      tester.widgetList<Text>(find.text('竖屏')).last.style!.fontSize,
+      closeTo(400 * 9 / 16 * 0.0533, 0.01),
+    );
   });
 }
 
