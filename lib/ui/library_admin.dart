@@ -5,9 +5,10 @@ import 'package:material_ui/material_ui.dart';
 import '../emby/emby.dart';
 import 'app_controller.dart';
 import 'navigation.dart';
+import 'unscraped_page.dart';
 import 'widgets.dart';
 
-enum _LibraryAction { scan, refresh, scanAll }
+enum _LibraryAction { scan, refresh, unscraped, scanAll }
 
 /// The library page's button for administrators of the server: scans and
 /// metadata refreshes. Others see nothing.
@@ -67,6 +68,13 @@ Future<void> showLibraryAdminMenu(
               label: '刷新元数据',
               detail: '补全缺失或全部替换',
             ),
+          if (scrapableLibrary(library))
+            (
+              action: _LibraryAction.unscraped,
+              icon: Icons.manage_search_rounded,
+              label: '未刮削条目',
+              detail: '找出缺少编号、简介或海报的电影和剧集',
+            ),
           (
             action: _LibraryAction.scanAll,
             icon: Icons.video_library_outlined,
@@ -107,6 +115,12 @@ Future<void> showLibraryAdminMenu(
         operation: '刷新元数据',
         started: refreshStarted(library.name, refresh),
         request: () => api.refreshItem(account, library.id, refresh),
+      );
+    case _LibraryAction.unscraped:
+      await Navigator.of(context).push<void>(
+        MaterialPageRoute(
+          builder: (_) => UnscrapedPage(scope: scope, library: library),
+        ),
       );
     case _LibraryAction.scanAll:
       await _start(

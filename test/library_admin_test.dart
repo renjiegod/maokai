@@ -45,6 +45,13 @@ const _grouped = EmbyItem(
   collectionType: 'movies',
 );
 
+const _music = EmbyItem(
+  id: 'lib-music',
+  name: '音乐',
+  type: 'CollectionFolder',
+  collectionType: 'music',
+);
+
 const _film = EmbyItem(id: 'film', name: '星际旅程', type: 'Movie');
 
 class _Api extends EmbyApi {
@@ -71,8 +78,9 @@ class _Api extends EmbyApi {
   Future<void> refreshItem(
     EmbyAccount account,
     String itemId,
-    EmbyRefresh refresh,
-  ) async {
+    EmbyRefresh refresh, {
+    CancelToken? cancelToken,
+  }) async {
     if (refreshError case final Object error) throw error;
     refreshed.add((itemId, refresh));
   }
@@ -87,7 +95,7 @@ class _Api extends EmbyApi {
   Future<List<EmbyItem>> views(
     EmbyAccount account, {
     CancelToken? cancelToken,
-  }) async => const [_movies, _grouped];
+  }) async => const [_movies, _grouped, _music];
 
   @override
   Future<List<EmbyItem>> resume(
@@ -592,18 +600,28 @@ void main() {
       ),
     );
 
-    // A view grouping several libraries can only start a full scan.
+    // A view grouping several libraries cannot be refreshed itself.
     await tester.longPress(_library('全部影片'));
     await tester.pumpAndSettle();
     expect(find.widgetWithText(SimpleDialog, '全部影片'), findsOneWidget);
     expect(find.text('扫描媒体库文件'), findsNothing);
     expect(find.text('刷新元数据'), findsNothing);
+    expect(find.text('未刮削条目'), findsOneWidget);
     await tester.tap(find.text('扫描所有媒体库'));
     await tester.pumpAndSettle();
     expect(api.libraryScans, 1);
 
+    // Only movie and series libraries list unscraped items.
+    await tester.longPress(_library('音乐'));
+    await tester.pumpAndSettle();
+    expect(find.text('扫描媒体库文件'), findsOneWidget);
+    expect(find.text('未刮削条目'), findsNothing);
+    await _back(tester);
+    expect(find.byType(SimpleDialog), findsNothing);
+
     await tester.longPress(_library('电影'));
     await tester.pumpAndSettle();
+    expect(find.text('未刮削条目'), findsOneWidget);
     await tester.tap(find.text('扫描媒体库文件'));
     await tester.pumpAndSettle();
     expect(api.refreshed, [('lib-movies', EmbyRefresh.scan)]);
@@ -745,6 +763,8 @@ void main() {
     await _press(tester, LogicalKeyboardKey.contextMenu);
     expect(_focused(tester, find.text('扫描媒体库文件')), isTrue);
     await _press(tester, LogicalKeyboardKey.arrowDown);
+    await _press(tester, LogicalKeyboardKey.arrowDown);
+    expect(_focused(tester, find.text('未刮削条目')), isTrue);
     await _press(tester, LogicalKeyboardKey.arrowDown);
     expect(_focused(tester, find.text('扫描所有媒体库')), isTrue);
     await _press(tester, LogicalKeyboardKey.select);
