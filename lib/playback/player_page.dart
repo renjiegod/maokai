@@ -240,14 +240,13 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
     });
   }
 
+  /// Shows the controls; with [focus], puts the remote on play/pause.
   void _reveal({bool focus = false}) {
-    if (!_controls) {
-      setState(() => _controls = true);
-      if (focus) {
-        WidgetsBinding.instance.addPostFrameCallback((_) {
-          if (mounted && _controls) _playFocus.requestFocus();
-        });
-      }
+    if (!_controls) setState(() => _controls = true);
+    if (focus) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted && _controls) _playFocus.requestFocus();
+      });
     }
     _armHide();
   }
@@ -393,7 +392,12 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
       unawaited(_danmaku.setEnabled(!_danmaku.enabled));
       return KeyEventResult.handled;
     }
-    if ((!_controls || _desktop) &&
+    // With the controls up but none of them focused, such as after a skip,
+    // the remote would have nowhere to go: left and right go on seeking,
+    // and the other keys move onto play/pause.
+    final unfocused =
+        _tv && identical(FocusManager.instance.primaryFocus, _shortcutsFocus);
+    if ((!_controls || _desktop || unfocused) &&
         (key == LogicalKeyboardKey.arrowLeft ||
             key == LogicalKeyboardKey.arrowRight)) {
       final seconds = key == LogicalKeyboardKey.arrowRight ? 10 : -10;
@@ -407,7 +411,7 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
       }
       return KeyEventResult.handled;
     }
-    if (!_controls &&
+    if ((!_controls || unfocused) &&
         const [
           LogicalKeyboardKey.select,
           LogicalKeyboardKey.enter,
@@ -868,7 +872,13 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
                     IconButton.filled(
                       focusNode: _playFocus,
                       tooltip: playing ? '暂停' : '播放',
-                      onPressed: _player.plan == null ? null : _player.toggle,
+                      // On TV the remote starts here while the title loads,
+                      // so the button takes focus before it can play.
+                      onPressed: _player.plan != null
+                          ? _player.toggle
+                          : _tv
+                          ? () {}
+                          : null,
                       icon: Icon(
                         playing
                             ? Icons.pause_rounded
@@ -1057,6 +1067,10 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
       body: Focus(
         focusNode: _shortcutsFocus,
         autofocus: true,
+        // Holds the focus while the controls are hidden. The remote never
+        // moves onto it, nor onto the picture, which cover the whole screen
+        // and show no focus.
+        skipTraversal: true,
         onKeyEvent: _keys,
         child: MouseRegion(
           onHover: (_) => _reveal(),
@@ -1338,7 +1352,7 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
                 ),
               );
             },
-            child: _surface,
+            child: ExcludeFocus(child: _surface),
           ),
         ),
       ),

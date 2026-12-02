@@ -188,6 +188,31 @@ void main() {
   });
 
   group('in the player', () {
+    testWidgets('up and down stay on the visible controls', (tester) async {
+      await _openPlayer(
+        tester,
+        _extras(SubtitleStyleStore(MemoryPreferenceStore())),
+      );
+      await tester.pumpAndSettle();
+      final screen = tester.getRect(find.byType(PlayerPage));
+      Focus.of(tester.element(find.byIcon(Icons.play_arrow_rounded)))
+          .requestFocus();
+      await tester.pumpAndSettle();
+      for (final key in [
+        LogicalKeyboardKey.arrowUp,
+        LogicalKeyboardKey.arrowUp,
+        LogicalKeyboardKey.arrowUp,
+        LogicalKeyboardKey.arrowDown,
+      ]) {
+        await tester.sendKeyEvent(key);
+        await tester.pumpAndSettle();
+        // Never the player's key handler or the picture, which cover the
+        // screen and show no focus.
+        final focused = FocusManager.instance.primaryFocus!.rect;
+        expect(focused.size, isNot(screen.size), reason: '$key');
+      }
+    });
+
     testWidgets('Android Back takes one step at a time', (tester) async {
       _screen(tester, const Size(1280, 720));
       final store = SubtitleStyleStore(MemoryPreferenceStore());
