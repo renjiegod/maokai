@@ -419,12 +419,13 @@ void main() {
           );
         }
 
-        await repository.save(_alist, password: 'pw', token: 'tested');
-        expect(await tokens.read(), 'tested');
+        await repository.save(_alist, password: 'pw');
+        await tokens.save('token-2');
+        expect(await tokens.read(), 'token-2');
         await tokens.forget();
         expect(await tokens.read(), isNull);
 
-        await tokens.save('token-2');
+        await tokens.save('token-3');
         await repository.delete(_alist.id);
         expect(secrets.values, isEmpty);
         await tokens.save('late');

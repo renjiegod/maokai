@@ -106,66 +106,57 @@ class StorageRepository {
       );
 
   /// Adds or updates [connection]. An empty [password] removes the stored
-  /// one; null keeps it. [token] is a sign-in token issued for these very
-  /// values, e.g. by a connection test. Without one, the kept token stays
-  /// only while the address, account and password stay the same.
-  Future<void> save(
-    StorageConnection connection, {
-    String? password,
-    String? token,
-  }) => _serial(() async {
-    final stored = await _stored();
-    final index = stored.indexWhere((entry) => entry.id == connection.id);
-    StorageConnection? old;
-    var moved = false;
-    if (index < 0) {
-      stored.add(connection);
-    } else {
-      old = stored[index];
-      moved =
-          old.protocol != connection.protocol ||
-          old.host != connection.host ||
-          old.port != connection.port ||
-          old.https != connection.https ||
-          normalizeStoragePath(old.path) !=
-              normalizeStoragePath(connection.path);
-      stored[index] = connection;
-    }
-    final previous = await _readCredentials(connection.id);
-    final previousPassword = previous == null
-        ? await _secrets.read(passwordKey(connection.id))
-        : previous.password;
-    final savedPassword = password ?? previousPassword;
-    await _writeCredentials(connection.id, (
-      username: connection.username,
-      password: savedPassword?.isEmpty == true ? null : savedPassword,
-    ));
-    try {
-      await _write(stored);
-    } catch (_) {
-      if (previous == null) {
-        await _secrets.delete(_credentialsKey(connection.id));
-      } else {
-        await _writeCredentials(connection.id, previous);
-      }
-      rethrow;
-    }
-    // Folder passwords belong to the server's folders; another address
-    // must not receive them.
-    if (moved) await _secrets.delete(_folderPasswordsKey(connection.id));
-    // A token belongs to the account it signed in as, with that password.
-    final signedOut =
-        old != null &&
-        (!old
-                .copyWith(username: previous?.username ?? old.username)
-                .sameAccount(connection) ||
-            (previousPassword ?? '') != (savedPassword ?? ''));
-    if (token != null) {
-      await _secrets.write(_tokenKey(connection.id), token);
-    } else if (signedOut) {
-      await _secrets.delete(_tokenKey(connection.id));
-    }
-  });
+  /// one; null keeps it. The sign-in token stays only while the address,
+  /// account and password stay the same.
+  Future<void> save(StorageConnection connection, {String? password}) =>
+      _serial(() async {
+        final stored = await _stored();
+        final index = stored.indexWhere((entry) => entry.id == connection.id);
+        final old = index < 0 ? null : stored[index];
+        var moved = false;
+        if (old == null) {
+          stored.add(connection);
+        } else {
+          moved =
+              old.protocol != connection.protocol ||
+              old.host != connection.host ||
+              old.port != connection.port ||
+              old.https != connection.https ||
+              normalizeStoragePath(old.path) !=
+                  normalizeStoragePath(connection.path);
+          stored[index] = connection;
+        }
+        final previous = await _readCredentials(connection.id);
+        final previousPassword = previous == null
+            ? await _secrets.read(passwordKey(connection.id))
+            : previous.password;
+        final savedPassword = password ?? previousPassword;
+        await _writeCredentials(connection.id, (
+          username: connection.username,
+          password: savedPassword?.isEmpty == true ? null : savedPassword,
+        ));
+        try {
+          await _write(stored);
+        } catch (_) {
+          if (previous == null) {
+            await _secrets.delete(_credentialsKey(connection.id));
+          } else {
+            await _writeCredentials(connection.id, previous);
+          }
+          rethrow;
+        }
+        // Folder passwords belong to the server's folders; another address
+        // must not receive them.
+        if (moved) await _secrets.delete(_folderPasswordsKey(connection.id));
+        // A token belongs to the account it signed in as, with that password.
+        if (old != null &&
+            (!old
+                    .copyWith(username: previous?.username ?? old.username)
+                    .sameAccount(connection) ||
+                (previousPassword ?? '') != (savedPassword ?? ''))) {
+          await _secrets.delete(_tokenKey(connection.id));
+        }
+      });
 
   Future<void> delete(String id) => _serial(() async {
     final stored = await _stored();

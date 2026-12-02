@@ -279,19 +279,17 @@ class _StorageConnectionFormState extends State<StorageConnectionForm> {
     final connection = _connection();
     final password = _anonymous ? '' : _password.text;
     final tested = _tested;
+    final repository = widget.storage.repository;
     try {
-      await widget.storage.repository.save(
-        connection,
-        password: password,
-        // The first open goes on with the test's sign-in, e.g. without
-        // asking for another two-step code.
-        token:
-            tested != null &&
-                tested.password == password &&
-                tested.connection.sameAccount(connection)
-            ? tested.tokens.token
-            : null,
-      );
+      await repository.save(connection, password: password);
+      // The first open goes on with the sign-in of a test of these values,
+      // e.g. without asking for another two-step code.
+      final token = tested?.tokens.token;
+      if (token != null &&
+          tested!.password == password &&
+          tested.connection.sameAccount(connection)) {
+        await repository.tokens(connection.id).save(token);
+      }
       if (mounted) Navigator.of(context).pop(true);
     } catch (error, stack) {
       final failure = recordFailure(
