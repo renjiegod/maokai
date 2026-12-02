@@ -55,7 +55,6 @@ class _HomeViewState extends State<HomeView> {
 
   /// 管理 keeps one focus node while the rows around it are rebuilt.
   final _manageFocus = FocusNode(debugLabel: '管理');
-  final _scroll = ScrollController();
 
   BrowseScope get _scope => widget.scope;
   EmbyApi get _api => _scope.api;
@@ -79,7 +78,6 @@ class _HomeViewState extends State<HomeView> {
     _homeLibraries.removeListener(_rearrange);
     _request?.cancel();
     _manageFocus.dispose();
-    _scroll.dispose();
     super.dispose();
   }
 
@@ -102,22 +100,16 @@ class _HomeViewState extends State<HomeView> {
     await settled([_views, _latest]);
     await WidgetsBinding.instance.endOfFrame;
     await settled(_libraryLatest.values);
-    for (var attempt = 0; attempt < 3 && mounted; attempt++) {
-      await WidgetsBinding.instance.endOfFrame;
-      if (!mounted) return;
-      if (!_manageFocus.hasPrimaryFocus) _manageFocus.requestFocus();
-      final button = _manageFocus.context;
-      if (button != null && button.mounted) {
-        await Scrollable.ensureVisible(
-          button,
-          duration: const Duration(milliseconds: 140),
-          alignmentPolicy: ScrollPositionAlignmentPolicy.keepVisibleAtEnd,
-        );
-        return;
-      }
-      // Scrolled so far up that the row is not built: 管理 sits at the
-      // end of the page.
-      if (_scroll.hasClients) _scroll.jumpTo(_scroll.position.maxScrollExtent);
+    await WidgetsBinding.instance.endOfFrame;
+    if (!mounted) return;
+    if (!_manageFocus.hasPrimaryFocus) _manageFocus.requestFocus();
+    final button = _manageFocus.context;
+    if (button != null && button.mounted) {
+      await Scrollable.ensureVisible(
+        button,
+        duration: const Duration(milliseconds: 140),
+        alignmentPolicy: ScrollPositionAlignmentPolicy.keepVisibleAtEnd,
+      );
     }
   }
 
@@ -352,7 +344,13 @@ class _HomeViewState extends State<HomeView> {
           },
           child: ListView(
             key: const PageStorageKey('home-scroll'),
-            controller: _scroll,
+            // A TV lays out every row of the page, which has few of them.
+            // Rows built only near the screen are measured by estimate, so
+            // after rows above change, the page jumped and a remote's focus
+            // on 管理 could end up on a row with no place on the page.
+            scrollCacheExtent: _scope.television
+                ? const ScrollCacheExtent.pixels(100000)
+                : null,
             padding: EdgeInsets.fromLTRB(gutter, 22, gutter, 34),
             physics: const AlwaysScrollableScrollPhysics(),
             children: [

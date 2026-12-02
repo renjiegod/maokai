@@ -8,6 +8,7 @@ import '../storage/storage_models.dart';
 import '../storage/storage_repository.dart';
 import 'network_storage_view.dart';
 import 'theme.dart';
+import 'storage_prompts.dart' show DpadTextField;
 import 'widgets.dart';
 
 /// Adds or edits a network share. Pops `true` once saved.
@@ -638,17 +639,20 @@ class _TvTextEditorState extends State<_TvTextEditor> {
     title: Text(widget.label),
     content: SizedBox(
       width: 440,
-      child: TextField(
-        controller: _input,
-        autofocus: true,
-        obscureText: widget.secret,
-        enableSuggestions: !widget.secret,
-        autocorrect: false,
-        keyboardType: widget.keyboard,
-        inputFormatters: widget.formatters,
-        textInputAction: TextInputAction.done,
-        onSubmitted: (_) => _accept(),
-        decoration: InputDecoration(hintText: widget.hint),
+      // Once Back hides the keyboard, down reaches 取消 and 完成.
+      child: DpadTextField(
+        child: TextField(
+          controller: _input,
+          autofocus: true,
+          obscureText: widget.secret,
+          enableSuggestions: !widget.secret,
+          autocorrect: false,
+          keyboardType: widget.keyboard,
+          inputFormatters: widget.formatters,
+          textInputAction: TextInputAction.done,
+          onSubmitted: (_) => _accept(),
+          decoration: InputDecoration(hintText: widget.hint),
+        ),
       ),
     ),
     actions: [

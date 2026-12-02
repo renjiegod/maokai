@@ -701,6 +701,24 @@ void main() {
       expect(find.text('锁定延时'), findsNothing);
     });
 
+    testWidgets('turning the lock off keeps the remote on its switch', (
+      tester,
+    ) async {
+      final lock = await pumpSettings(tester, _Clock());
+      await lock.enable(LockMethod.pin, '2468');
+      await tester.pumpAndSettle();
+      FocusNode tile() => Focus.of(tester.element(find.text('应用锁')));
+      tile().requestFocus();
+      await tester.pumpAndSettle();
+      await tester.sendKeyEvent(LogicalKeyboardKey.enter);
+      await tester.pumpAndSettle();
+      expect(find.text('关闭应用锁'), findsOneWidget);
+      await _tapPin(tester, '2468');
+      await tester.pumpAndSettle();
+      expect(lock.enabled, isFalse);
+      expect(tile().hasPrimaryFocus, isTrue);
+    });
+
     testWidgets('a pattern is drawn twice and then unlocks the app', (
       tester,
     ) async {

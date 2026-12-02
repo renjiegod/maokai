@@ -1,6 +1,7 @@
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:maokai/ui/theme.dart';
+import 'package:maokai/ui/widgets.dart';
 import 'package:material_ui/material_ui.dart';
 
 void main() {
@@ -93,6 +94,81 @@ void main() {
       outline(tester, find.widgetWithText(TextButton, '取消')),
       BorderSide.none,
     );
+  });
+
+  testWidgets('the ends of a row leave only sideways out of the page list', (
+    tester,
+  ) async {
+    tester.view.physicalSize = const Size(960, 540);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+    Widget button(String label) =>
+        TextButton(onPressed: () {}, child: Text(label));
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: maokaiTheme(television: true),
+        home: Scaffold(
+          appBar: AppBar(
+            actions: [
+              IconButton(
+                tooltip: '刷新',
+                onPressed: () {},
+                icon: const Icon(Icons.refresh),
+              ),
+            ],
+          ),
+          body: Row(
+            children: [
+              // A navigation rail beside the page's list.
+              SizedBox(
+                width: 120,
+                child: ListView(children: [button('首页'), button('设置')]),
+              ),
+              Expanded(
+                child: ListView(
+                  children: [
+                    ControlRow(
+                      child: Row(children: [button('播放全部'), button('随机播放')]),
+                    ),
+                    const SizedBox(height: 40),
+                    button('第一行'),
+                  ],
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+    String? focused() {
+      final element = FocusManager.instance.primaryFocus?.context;
+      String? label;
+      element?.visitChildElements((child) {
+        void visit(Element e) {
+          if (e.widget is Text) label ??= (e.widget as Text).data;
+          e.visitChildElements(visit);
+        }
+
+        visit(child);
+      });
+      return label;
+    }
+
+    Future<void> press(LogicalKeyboardKey key) async {
+      await tester.sendKeyEvent(key);
+      await tester.pumpAndSettle();
+    }
+
+    Focus.of(tester.element(find.text('随机播放'))).requestFocus();
+    await tester.pumpAndSettle();
+    // Nothing else on this line: no jump down to the list or up to 刷新.
+    await press(LogicalKeyboardKey.arrowRight);
+    expect(focused(), '随机播放');
+    await press(LogicalKeyboardKey.arrowLeft);
+    expect(focused(), '播放全部');
+    // The rail beside the list is on the same line.
+    await press(LogicalKeyboardKey.arrowLeft);
+    expect(focused(), '首页');
   });
 
   test('TV focus highlights follow focus alone until restored', () {

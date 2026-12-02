@@ -10,6 +10,7 @@ import 'media_widgets.dart';
 import 'navigation.dart';
 import 'play_queue.dart';
 import 'theme.dart';
+import 'storage_prompts.dart' show DpadTextField;
 import 'widgets.dart';
 
 /// The most titles a playlist page loads, and so plays.
@@ -493,32 +494,34 @@ class _PlaylistPageState extends State<PlaylistPage> {
     final total = _total ?? entries.length;
     return Padding(
       padding: const EdgeInsets.only(bottom: 16),
-      child: Wrap(
-        spacing: 8,
-        runSpacing: 8,
-        crossAxisAlignment: WrapCrossAlignment.center,
-        children: [
-          FilledButton.icon(
-            autofocus: _scope.television,
-            onPressed: _playAll,
-            icon: const Icon(Icons.play_arrow_rounded),
-            label: const Text('播放全部'),
-          ),
-          OutlinedButton.icon(
-            onPressed: _shuffle,
-            icon: const Icon(Icons.shuffle_rounded, size: 18),
-            label: const Text('随机播放'),
-          ),
-          Padding(
-            padding: const EdgeInsets.symmetric(horizontal: 4),
-            child: Text(
-              total > entries.length
-                  ? '共 $total 项，只显示前 ${entries.length} 项'
-                  : '共 $total 项',
-              style: const TextStyle(color: MaokaiColors.muted),
+      child: ControlRow(
+        child: Wrap(
+          spacing: 8,
+          runSpacing: 8,
+          crossAxisAlignment: WrapCrossAlignment.center,
+          children: [
+            FilledButton.icon(
+              autofocus: _scope.television,
+              onPressed: _playAll,
+              icon: const Icon(Icons.play_arrow_rounded),
+              label: const Text('播放全部'),
             ),
-          ),
-        ],
+            OutlinedButton.icon(
+              onPressed: _shuffle,
+              icon: const Icon(Icons.shuffle_rounded, size: 18),
+              label: const Text('随机播放'),
+            ),
+            Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 4),
+              child: Text(
+                total > entries.length
+                    ? '共 $total 项，只显示前 ${entries.length} 项'
+                    : '共 $total 项',
+                style: const TextStyle(color: MaokaiColors.muted),
+              ),
+            ),
+          ],
+        ),
       ),
     );
   }
@@ -623,120 +626,123 @@ class _EntryRow extends StatelessWidget {
     final progress = runtime > 0 && !item.userData.played
         ? (item.userData.positionTicks / runtime).clamp(0.0, 1.0).toDouble()
         : 0.0;
-    return Row(
-      children: [
-        Expanded(
-          child: FocusCard(
-            television: television,
-            focusNode: focusNode,
-            label: _title(item),
-            onTap: onTap,
-            onMenu: onMenu,
-            child: Container(
-              color: MaokaiColors.panel,
-              padding: const EdgeInsets.all(8),
-              child: Row(
-                children: [
-                  SizedBox(
-                    width: compact ? 24 : 34,
-                    child: Text(
-                      '$position',
-                      textAlign: TextAlign.center,
-                      style: const TextStyle(color: MaokaiColors.muted),
+    // Left and right move between the row and 更多操作 only.
+    return ControlRow(
+      child: Row(
+        children: [
+          Expanded(
+            child: FocusCard(
+              television: television,
+              focusNode: focusNode,
+              label: _title(item),
+              onTap: onTap,
+              onMenu: onMenu,
+              child: Container(
+                color: MaokaiColors.panel,
+                padding: const EdgeInsets.all(8),
+                child: Row(
+                  children: [
+                    SizedBox(
+                      width: compact ? 24 : 34,
+                      child: Text(
+                        '$position',
+                        textAlign: TextAlign.center,
+                        style: const TextStyle(color: MaokaiColors.muted),
+                      ),
                     ),
-                  ),
-                  const SizedBox(width: 6),
-                  SizedBox(
-                    width: compact
-                        ? 96
-                        : television
-                        ? 150
-                        : 128,
-                    child: AspectRatio(
-                      aspectRatio: 16 / 9,
-                      child: ClipRRect(
-                        borderRadius: BorderRadius.circular(8),
-                        child: Stack(
-                          fit: StackFit.expand,
-                          children: [
-                            EmbyArtwork(
-                              api: scope.api,
-                              account: scope.account,
-                              item: item,
-                              type: episode && item.primaryImageTag != null
-                                  ? 'Primary'
-                                  : artworkType(item),
-                              width: 320,
-                            ),
-                            if (progress > 0 && progress < 1)
-                              Positioned(
-                                left: 0,
-                                right: 0,
-                                bottom: 0,
-                                child: LinearProgressIndicator(
-                                  value: progress,
-                                  color: MaokaiColors.accent,
-                                  backgroundColor: MaokaiColors.canvas
-                                      .withValues(alpha: 0.7),
-                                  minHeight: 3,
-                                ),
+                    const SizedBox(width: 6),
+                    SizedBox(
+                      width: compact
+                          ? 96
+                          : television
+                          ? 150
+                          : 128,
+                      child: AspectRatio(
+                        aspectRatio: 16 / 9,
+                        child: ClipRRect(
+                          borderRadius: BorderRadius.circular(8),
+                          child: Stack(
+                            fit: StackFit.expand,
+                            children: [
+                              EmbyArtwork(
+                                api: scope.api,
+                                account: scope.account,
+                                item: item,
+                                type: episode && item.primaryImageTag != null
+                                    ? 'Primary'
+                                    : artworkType(item),
+                                width: 320,
                               ),
-                          ],
+                              if (progress > 0 && progress < 1)
+                                Positioned(
+                                  left: 0,
+                                  right: 0,
+                                  bottom: 0,
+                                  child: LinearProgressIndicator(
+                                    value: progress,
+                                    color: MaokaiColors.accent,
+                                    backgroundColor: MaokaiColors.canvas
+                                        .withValues(alpha: 0.7),
+                                    minHeight: 3,
+                                  ),
+                                ),
+                            ],
+                          ),
                         ),
                       ),
                     ),
-                  ),
-                  const SizedBox(width: 12),
-                  Expanded(
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        Text(
-                          _title(item),
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                          style: TextStyle(
-                            fontSize: television ? 17 : 15,
-                            fontWeight: FontWeight.w600,
-                          ),
-                        ),
-                        if (caption.isNotEmpty) ...[
-                          const SizedBox(height: 4),
+                    const SizedBox(width: 12),
+                    Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
                           Text(
-                            caption,
+                            _title(item),
                             maxLines: 1,
                             overflow: TextOverflow.ellipsis,
                             style: TextStyle(
-                              color: MaokaiColors.muted,
-                              fontSize: television ? 14 : 13,
+                              fontSize: television ? 17 : 15,
+                              fontWeight: FontWeight.w600,
                             ),
                           ),
+                          if (caption.isNotEmpty) ...[
+                            const SizedBox(height: 4),
+                            Text(
+                              caption,
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: TextStyle(
+                                color: MaokaiColors.muted,
+                                fontSize: television ? 14 : 13,
+                              ),
+                            ),
+                          ],
                         ],
-                      ],
-                    ),
-                  ),
-                  if (item.userData.played)
-                    const Padding(
-                      padding: EdgeInsets.only(left: 8, right: 4),
-                      child: Icon(
-                        Icons.check_circle_rounded,
-                        color: MaokaiColors.accent,
-                        size: 20,
-                        semanticLabel: '已观看',
                       ),
                     ),
-                ],
+                    if (item.userData.played)
+                      const Padding(
+                        padding: EdgeInsets.only(left: 8, right: 4),
+                        child: Icon(
+                          Icons.check_circle_rounded,
+                          color: MaokaiColors.accent,
+                          size: 20,
+                          semanticLabel: '已观看',
+                        ),
+                      ),
+                  ],
+                ),
               ),
             ),
           ),
-        ),
-        const SizedBox(width: 4),
-        IconButton(
-          tooltip: '更多操作',
-          onPressed: onMenu,
-          icon: const Icon(Icons.more_vert_rounded),
-        ),
-      ],
+          const SizedBox(width: 4),
+          IconButton(
+            tooltip: '更多操作',
+            onPressed: onMenu,
+            icon: const Icon(Icons.more_vert_rounded),
+          ),
+        ],
+      ),
     );
   }
 }
@@ -958,12 +964,14 @@ class _NameDialogState extends State<_NameDialog> {
   @override
   Widget build(BuildContext context) => AlertDialog(
     title: const Text('新建播放列表'),
-    content: TextField(
-      controller: _name,
-      autofocus: true,
-      decoration: const InputDecoration(labelText: '名称'),
-      textInputAction: TextInputAction.done,
-      onSubmitted: (_) => _submit(),
+    content: DpadTextField(
+      child: TextField(
+        controller: _name,
+        autofocus: true,
+        decoration: const InputDecoration(labelText: '名称'),
+        textInputAction: TextInputAction.done,
+        onSubmitted: (_) => _submit(),
+      ),
     ),
     actions: [
       TextButton(

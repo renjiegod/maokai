@@ -342,76 +342,80 @@ class _LibraryRow extends StatelessWidget {
         borderRadius: BorderRadius.circular(13),
       ),
       padding: const EdgeInsets.fromLTRB(14, 8, 6, 8),
-      child: Row(
-        children: [
-          Icon(
-            hidden
-                ? Icons.visibility_off_outlined
-                : Icons.video_library_outlined,
-            color: hidden ? MaokaiColors.muted : MaokaiColors.accent,
-            size: 22,
-          ),
-          const SizedBox(width: 12),
-          Expanded(
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Text(
-                  library.name,
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: TextStyle(
-                    fontSize: 16,
-                    fontWeight: FontWeight.w600,
-                    color: hidden ? MaokaiColors.muted : null,
+      child: ControlRow(
+        child: Row(
+          children: [
+            Icon(
+              hidden
+                  ? Icons.visibility_off_outlined
+                  : Icons.video_library_outlined,
+              color: hidden ? MaokaiColors.muted : MaokaiColors.accent,
+              size: 22,
+            ),
+            const SizedBox(width: 12),
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    library.name,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(
+                      fontSize: 16,
+                      fontWeight: FontWeight.w600,
+                      color: hidden ? MaokaiColors.muted : null,
+                    ),
                   ),
-                ),
-                const SizedBox(height: 2),
-                Text(
-                  status.join(' · '),
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: const TextStyle(
-                    color: MaokaiColors.muted,
-                    fontSize: 13,
+                  const SizedBox(height: 2),
+                  Text(
+                    status.join(' · '),
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: const TextStyle(
+                      color: MaokaiColors.muted,
+                      fontSize: 13,
+                    ),
                   ),
-                ),
-              ],
+                ],
+              ),
             ),
-          ),
-          // At either end the buttons stay enabled and do nothing, so the
-          // remote never loses its place on a button that turned off.
-          IconButton(
-            tooltip: '上移',
-            autofocus: autofocus,
-            style: _controlStyle,
-            onPressed: () => onMove(-1),
-            icon: const Icon(Icons.arrow_upward_rounded),
-          ),
-          IconButton(
-            tooltip: '下移',
-            style: _controlStyle,
-            onPressed: () => onMove(1),
-            icon: const Icon(Icons.arrow_downward_rounded),
-          ),
-          IconButton(
-            tooltip: pinned ? '取消置顶' : '置顶',
-            style: _controlStyle,
-            color: pinned ? MaokaiColors.accent : null,
-            onPressed: onPin,
-            icon: Icon(
-              pinned ? Icons.push_pin_rounded : Icons.push_pin_outlined,
+            // At either end the buttons stay enabled and do nothing, so the
+            // remote never loses its place on a button that turned off.
+            IconButton(
+              tooltip: '上移',
+              autofocus: autofocus,
+              style: _controlStyle,
+              onPressed: () => onMove(-1),
+              icon: const Icon(Icons.arrow_upward_rounded),
             ),
-          ),
-          IconButton(
-            tooltip: hidden ? '在首页显示' : '在首页隐藏',
-            style: _controlStyle,
-            onPressed: onHide,
-            icon: Icon(
-              hidden ? Icons.visibility_off_rounded : Icons.visibility_rounded,
+            IconButton(
+              tooltip: '下移',
+              style: _controlStyle,
+              onPressed: () => onMove(1),
+              icon: const Icon(Icons.arrow_downward_rounded),
             ),
-          ),
-        ],
+            IconButton(
+              tooltip: pinned ? '取消置顶' : '置顶',
+              style: _controlStyle,
+              color: pinned ? MaokaiColors.accent : null,
+              onPressed: onPin,
+              icon: Icon(
+                pinned ? Icons.push_pin_rounded : Icons.push_pin_outlined,
+              ),
+            ),
+            IconButton(
+              tooltip: hidden ? '在首页显示' : '在首页隐藏',
+              style: _controlStyle,
+              onPressed: onHide,
+              icon: Icon(
+                hidden
+                    ? Icons.visibility_off_rounded
+                    : Icons.visibility_rounded,
+              ),
+            ),
+          ],
+        ),
       ),
     );
   }

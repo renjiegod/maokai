@@ -301,6 +301,13 @@ void main() {
       await press(LogicalKeyboardKey.arrowDown);
       await enter('Emby 密码', 'example');
       await press(LogicalKeyboardKey.arrowDown);
+      bool focused(String label) =>
+          Focus.of(tester.element(find.text(label))).hasPrimaryFocus;
+      // Down from the proxy switch goes to 登录, the first button.
+      await press(LogicalKeyboardKey.arrowDown);
+      expect(focused('登录'), isTrue);
+      await press(LogicalKeyboardKey.arrowUp);
+      expect(focused('使用 HTTP 代理'), isTrue);
       await press(LogicalKeyboardKey.select);
       await press(LogicalKeyboardKey.arrowDown);
       await enter('电脑局域网 IP', '192.168.50.20');
