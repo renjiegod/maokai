@@ -404,14 +404,15 @@ class _PlaylistPageState extends State<PlaylistPage> {
       builder: (context) => SimpleDialog(
         title: Text(_title(item)),
         children: [
-          for (final (action, icon, label) in [
+          for (final (index, (action, icon, label)) in [
             if (canQueue(item))
               (_EntryAction.play, Icons.play_arrow_rounded, '从这里播放'),
             (_EntryAction.open, Icons.info_outline_rounded, '查看详情'),
             if (entry.entryId.isNotEmpty)
               (_EntryAction.remove, Icons.playlist_remove_rounded, '移出播放列表'),
-          ])
-            SimpleDialogOption(
+          ].indexed)
+            DialogOption(
+              autofocus: _scope.television && index == 0,
               onPressed: () => Navigator.of(context).pop(action),
               child: Row(
                 children: [

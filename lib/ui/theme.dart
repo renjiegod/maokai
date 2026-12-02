@@ -35,8 +35,17 @@ ThemeData maokaiTheme({required bool television}) {
     visualDensity: television
         ? VisualDensity.standard
         : VisualDensity.adaptivePlatformDensity,
+    // A remote has no pointer, so the control it is on must stand out.
+    // Material's own focus overlay is too faint for a TV across the room.
+    focusColor: television ? tvFocusOverlay : null,
   );
   final shape = RoundedRectangleBorder(borderRadius: BorderRadius.circular(12));
+  // On TV every button and chip is outlined while it has focus. The ring
+  // follows the focused state, which Material sets whatever the focus
+  // highlight mode; widgets drawn without a ring, such as list tiles and
+  // menu entries, get the overlay above (see useTelevisionFocusHighlights).
+  final ring = television ? focusRing(MaokaiColors.accent) : null;
+  final ringStyle = ButtonStyle(side: ring);
   return base.copyWith(
     appBarTheme: const AppBarTheme(
       backgroundColor: MaokaiColors.canvas,
@@ -111,7 +120,62 @@ ThemeData maokaiTheme({required bool television}) {
       backgroundColor: MaokaiColors.raised,
       contentTextStyle: TextStyle(color: MaokaiColors.foreground),
     ),
+    textButtonTheme: television ? TextButtonThemeData(style: ringStyle) : null,
+    // Filled icon buttons are accent-coloured, so their ring is white.
+    iconButtonTheme: television
+        ? IconButtonThemeData(
+            style: ButtonStyle(side: focusRing(MaokaiColors.foreground)),
+          )
+        : null,
+    elevatedButtonTheme: television
+        ? ElevatedButtonThemeData(style: ringStyle)
+        : null,
+    menuButtonTheme: television ? MenuButtonThemeData(style: ringStyle) : null,
+    chipTheme: television ? ChipThemeData(side: _chipRing) : null,
+    switchTheme: television ? SwitchThemeData(overlayColor: _toggle) : null,
+    checkboxTheme: television ? CheckboxThemeData(overlayColor: _toggle) : null,
+    radioTheme: television ? RadioThemeData(overlayColor: _toggle) : null,
   );
+}
+
+/// The overlay on a focused list tile, menu entry or card on TV.
+final tvFocusOverlay = MaokaiColors.accent.withValues(alpha: 0.28);
+
+/// A 2-pixel [color] outline while focused, and the control's own border
+/// otherwise.
+WidgetStateProperty<BorderSide?> focusRing(Color color) =>
+    WidgetStateProperty.resolveWith(
+      (states) => states.contains(WidgetState.focused)
+          ? BorderSide(color: color, width: 2)
+          : null,
+    );
+
+final _chipRing = WidgetStateBorderSide.resolveWith(
+  (states) => states.contains(WidgetState.focused)
+      ? const BorderSide(color: MaokaiColors.accent, width: 2)
+      : null,
+);
+
+final _toggle = WidgetStateProperty.resolveWith<Color?>(
+  (states) => states.contains(WidgetState.focused) ? tvFocusOverlay : null,
+);
+
+/// Shows Material's focus highlights whenever a widget has focus on TV.
+///
+/// Material draws them only in [FocusHighlightMode.traditional], and
+/// Flutter keeps touch mode for keys it takes for a virtual keyboard's, such
+/// as remote keys some TVs and the emulator inject. A TV has nothing to
+/// touch, so the highlight follows focus alone. Returns a callback that
+/// restores the automatic strategy.
+VoidCallback useTelevisionFocusHighlights() {
+  final focus = FocusManager.instance;
+  final previous = focus.highlightStrategy;
+  focus.highlightStrategy = FocusHighlightStrategy.alwaysTraditional;
+  return () {
+    if (focus.highlightStrategy == FocusHighlightStrategy.alwaysTraditional) {
+      focus.highlightStrategy = previous;
+    }
+  };
 }
 
 class MaokaiMark extends StatelessWidget {

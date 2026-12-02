@@ -53,6 +53,10 @@ class _HomeViewState extends State<HomeView> {
   bool _hiding = false;
   late final _homeLibraries = _scope.controller.preferences.homeLibraryChanges;
 
+  /// 管理 keeps one focus node while the rows around it are rebuilt.
+  final _manageFocus = FocusNode(debugLabel: '管理');
+  final _scroll = ScrollController();
+
   BrowseScope get _scope => widget.scope;
   EmbyApi get _api => _scope.api;
   EmbyAccount get _account => _scope.account;
@@ -74,7 +78,47 @@ class _HomeViewState extends State<HomeView> {
   void dispose() {
     _homeLibraries.removeListener(_rearrange);
     _request?.cancel();
+    _manageFocus.dispose();
+    _scroll.dispose();
     super.dispose();
+  }
+
+  /// Opens 首页媒体库, then shows the remote back on 管理. Hiding a
+  /// library there reloads the rows above the button; while they load the
+  /// page is shorter and scrolls up, which leaves the focused button out of
+  /// sight once they are back.
+  Future<void> _manage() async {
+    await openHomeLibraries(
+      context,
+      controller: _scope.controller,
+      account: _account,
+      television: _scope.television,
+    );
+    if (!mounted || !_scope.television) return;
+    // Waits for the rows: first the libraries, then the 最近添加 rows they
+    // bring. The rows show their own failures.
+    Future<void> settled(Iterable<Future<Object?>> rows) =>
+        Future.wait(rows).then<void>((_) {}, onError: (_) {});
+    await settled([_views, _latest]);
+    await WidgetsBinding.instance.endOfFrame;
+    await settled(_libraryLatest.values);
+    for (var attempt = 0; attempt < 3 && mounted; attempt++) {
+      await WidgetsBinding.instance.endOfFrame;
+      if (!mounted) return;
+      if (!_manageFocus.hasPrimaryFocus) _manageFocus.requestFocus();
+      final button = _manageFocus.context;
+      if (button != null && button.mounted) {
+        await Scrollable.ensureVisible(
+          button,
+          duration: const Duration(milliseconds: 140),
+          alignmentPolicy: ScrollPositionAlignmentPolicy.keepVisibleAtEnd,
+        );
+        return;
+      }
+      // Scrolled so far up that the row is not built: 管理 sits at the
+      // end of the page.
+      if (_scroll.hasClients) _scroll.jumpTo(_scroll.position.maxScrollExtent);
+    }
   }
 
   CancelToken get _token => _request ??= CancelToken();
@@ -196,19 +240,20 @@ class _HomeViewState extends State<HomeView> {
       builder: (context) => SimpleDialog(
         title: Text(item.seriesName ?? item.name),
         children: [
-          SimpleDialogOption(
+          DialogOption(
+            autofocus: _scope.television,
             onPressed: () => Navigator.pop(context, 'play'),
             child: const _MenuRow(Icons.play_arrow_rounded, '继续播放'),
           ),
-          SimpleDialogOption(
+          DialogOption(
             onPressed: () => Navigator.pop(context, 'open'),
             child: const _MenuRow(Icons.info_outline_rounded, '查看详情'),
           ),
-          SimpleDialogOption(
+          DialogOption(
             onPressed: () => Navigator.pop(context, 'played'),
             child: const _MenuRow(Icons.check_circle_outline_rounded, '标为已看'),
           ),
-          SimpleDialogOption(
+          DialogOption(
             onPressed: () => Navigator.pop(context, 'hide'),
             child: const _MenuRow(Icons.visibility_off_outlined, '从继续观看中移除'),
           ),
@@ -307,6 +352,7 @@ class _HomeViewState extends State<HomeView> {
           },
           child: ListView(
             key: const PageStorageKey('home-scroll'),
+            controller: _scroll,
             padding: EdgeInsets.fromLTRB(gutter, 22, gutter, 34),
             physics: const AlwaysScrollableScrollPhysics(),
             children: [
@@ -444,6 +490,8 @@ class _HomeViewState extends State<HomeView> {
                       scope: _scope,
                       libraries: views,
                       onOpen: widget.onLibrary,
+                      onManage: _manage,
+                      manageFocus: _manageFocus,
                       onMenu: administrators.allows(_account)
                           ? (library) =>
                                 showLibraryAdminMenu(context, _scope, library)

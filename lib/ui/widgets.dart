@@ -1,6 +1,7 @@
 import 'dart:async';
 
 import 'package:dio/dio.dart';
+import 'package:flutter/foundation.dart' show mergeSort;
 import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
@@ -111,6 +112,188 @@ class _FocusCardState extends State<FocusCard> {
       );
     }
     return card;
+  }
+}
+
+/// A [SimpleDialogOption] that can take the focus as its dialog opens, so
+/// a remote starts on the current or the first choice.
+class DialogOption extends StatelessWidget {
+  const DialogOption({
+    super.key,
+    required this.onPressed,
+    required this.child,
+    this.autofocus = false,
+  });
+
+  final VoidCallback? onPressed;
+  final Widget child;
+  final bool autofocus;
+
+  @override
+  Widget build(BuildContext context) => InkWell(
+    autofocus: autofocus,
+    onTap: onPressed,
+    child: Padding(
+      padding: const EdgeInsets.symmetric(vertical: 8, horizontal: 24),
+      child: child,
+    ),
+  );
+}
+
+/// Keeps the remote's left and right inside a group of controls and stops
+/// at its first and last one, instead of jumping to whatever lies beside
+/// the group.
+///
+/// Left and right stay on the visual line of the focused control, so
+/// settings that a narrow layout wraps onto separate lines stay apart.
+/// With [acrossLines], they continue on the next or the previous line in
+/// reading order, so that every action of a wrapped row is reachable.
+class ControlRow extends StatelessWidget {
+  const ControlRow({super.key, required this.child, this.acrossLines = false});
+
+  final Widget child;
+  final bool acrossLines;
+
+  /// Whether [a] and [b] share a line. Controls overlapping vertically do,
+  /// even when a focus border shifts one by a pixel.
+  static bool _sameLine(Rect a, Rect b) =>
+      a.bottom > b.top + 1 && b.bottom > a.top + 1;
+
+  KeyEventResult _key(FocusNode row, KeyEvent event) {
+    final step = switch (event.logicalKey) {
+      LogicalKeyboardKey.arrowLeft => -1,
+      LogicalKeyboardKey.arrowRight => 1,
+      _ => 0,
+    };
+    final focused = FocusManager.instance.primaryFocus;
+    if (step == 0 || event is KeyUpEvent || focused == null) {
+      return KeyEventResult.ignored;
+    }
+    final items = [
+      for (final node in row.traversalDescendants)
+        if (acrossLines || _sameLine(node.rect, focused.rect)) node,
+    ];
+    // Reading order: line by line, then from left to right.
+    mergeSort(
+      items,
+      compare: (a, b) => _sameLine(a.rect, b.rect)
+          ? a.rect.left.compareTo(b.rect.left)
+          : a.rect.top.compareTo(b.rect.top),
+    );
+    final index = items.indexOf(focused);
+    if (index < 0) return KeyEventResult.ignored;
+    final next = index + step;
+    if (next >= 0 && next < items.length) {
+      final target = items[next];
+      _forgetDirections(focused);
+      target.requestFocus();
+      final context = target.context;
+      if (context != null) {
+        unawaited(
+          Scrollable.ensureVisible(
+            context,
+            duration: const Duration(milliseconds: 140),
+            alignmentPolicy: step > 0
+                ? ScrollPositionAlignmentPolicy.keepVisibleAtEnd
+                : ScrollPositionAlignmentPolicy.keepVisibleAtStart,
+          ),
+        );
+      }
+    }
+    return KeyEventResult.handled;
+  }
+
+  @override
+  Widget build(BuildContext context) => Focus(
+    canRequestFocus: false,
+    skipTraversal: true,
+    onKeyEvent: _key,
+    child: child,
+  );
+}
+
+/// Clears the moves Flutter's directional focus remembers around [node].
+/// It sends a key back to where the opposite key came from, which is wrong
+/// once focus moved without it.
+void _forgetDirections(FocusNode node) {
+  final scope = node.nearestScope;
+  if (scope != null) {
+    FocusTraversalGroup.maybeOfNode(node)?.invalidateScopeData(scope);
+  }
+}
+
+/// Directional focus for wrapped groups such as rows of chips: up and down
+/// go to the nearest line of controls, then to the control on it closest
+/// to the focused one horizontally.
+///
+/// Flutter's own policy prefers controls in the focused one's column, so
+/// from a wide button it can skip short rows that sit off to the side. As
+/// there, a control in a scrolling list looks within that list first, and
+/// controls scrolled out of sight count only from within their list.
+class LineTraversalPolicy extends ReadingOrderTraversalPolicy {
+  LineTraversalPolicy({super.requestFocusCallback});
+
+  static ScrollableState? _list(FocusNode node) {
+    final context = node.context;
+    return context == null
+        ? null
+        : Scrollable.maybeOf(context, axis: Axis.vertical);
+  }
+
+  static bool _inSight(FocusNode node, ScrollableState list) {
+    final box = list.context.findRenderObject();
+    if (box is! RenderBox || !box.hasSize) return true;
+    return (box.localToGlobal(Offset.zero) & box.size).overlaps(node.rect);
+  }
+
+  @override
+  bool inDirection(FocusNode currentNode, TraversalDirection direction) {
+    final up = direction == TraversalDirection.up;
+    if (!up && direction != TraversalDirection.down) {
+      return super.inDirection(currentNode, direction);
+    }
+    final scope = currentNode.nearestScope;
+    final focused = scope?.focusedChild;
+    if (scope == null || focused == null) {
+      return super.inDirection(currentNode, direction);
+    }
+    final from = focused.rect;
+    final list = _list(focused);
+    var ahead = <FocusNode>[];
+    for (final node in scope.traversalDescendants) {
+      final center = node.rect.center.dy;
+      if (node == focused ||
+          (up ? center >= from.top : center <= from.bottom)) {
+        continue;
+      }
+      final other = _list(node);
+      if (other != null && other != list && !_inSight(node, other)) continue;
+      ahead.add(node);
+    }
+    if (list != null) {
+      final inside = [
+        for (final node in ahead)
+          if (_list(node) == list) node,
+      ];
+      if (inside.isNotEmpty) ahead = inside;
+    }
+    if (ahead.isEmpty) return super.inDirection(currentNode, direction);
+    double gap(FocusNode node) =>
+        up ? from.top - node.rect.bottom : node.rect.top - from.bottom;
+    final nearest = ahead.reduce((a, b) => gap(b) < gap(a) ? b : a);
+    double offset(FocusNode node) =>
+        (node.rect.center.dx - from.center.dx).abs();
+    final target = ahead
+        .where((node) => ControlRow._sameLine(node.rect, nearest.rect))
+        .reduce((a, b) => offset(b) < offset(a) ? b : a);
+    invalidateScopeData(scope);
+    requestFocusCallback(
+      target,
+      alignmentPolicy: up
+          ? ScrollPositionAlignmentPolicy.keepVisibleAtStart
+          : ScrollPositionAlignmentPolicy.keepVisibleAtEnd,
+    );
+    return true;
   }
 }
 

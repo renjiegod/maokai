@@ -460,83 +460,87 @@ class _DisplayDialogState extends State<_DisplayDialog> {
   Widget build(BuildContext context) {
     final draft = _draft;
     final compact = widget.compact;
-    return AlertDialog(
-      title: const Text('显示方式'),
-      scrollable: true,
-      content: SizedBox(
-        width: 460,
-        child: FocusTraversalGroup(
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              _group('布局', [
-                for (final (list, label) in [(false, '网格'), (true, '列表')])
-                  _choice(
-                    label,
-                    autofocus: widget.television && draft.list == list,
-                    selected: draft.list == list,
-                    pick: () => _draft.copyWith(list: list),
-                  ),
-              ]),
-              if (compact && !draft.list)
-                _group('每行显示', [
-                  for (
-                    var columns = LibraryDisplay.minColumns;
-                    columns <= LibraryDisplay.maxColumns;
-                    columns++
-                  )
-                    _choice(
-                      // What the grid shows, also for landscape cards.
-                      '${phoneColumns(draft.copyWith(columns: columns))} 个',
-                      selected: draft.columns == columns,
-                      pick: () => _draft.copyWith(columns: columns),
-                    ),
-                ])
-              else if (!compact)
-                _group('大小', [
-                  for (final size in CardSize.values)
-                    _choice(
-                      size.label,
-                      selected: draft.size == size,
-                      pick: () => _draft.copyWith(size: size),
-                    ),
-                ]),
-              _group('图片', [
-                for (final (wide, label) in [(false, '海报'), (true, '横图')])
-                  _choice(
-                    label,
-                    selected: draft.wide == wide,
-                    pick: () => _draft.copyWith(wide: wide),
-                  ),
-              ]),
-              if (!draft.list)
-                _group('标题', [
-                  for (final (titles, label) in [(true, '显示'), (false, '隐藏')])
+    return FocusTraversalGroup(
+      policy: LineTraversalPolicy(),
+      child: AlertDialog(
+        title: const Text('显示方式'),
+        scrollable: true,
+        content: SizedBox(
+          width: 460,
+          child: FocusTraversalGroup(
+            policy: LineTraversalPolicy(),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                _group('布局', [
+                  for (final (list, label) in [(false, '网格'), (true, '列表')])
                     _choice(
                       label,
-                      selected: draft.titles == titles,
-                      pick: () => _draft.copyWith(titles: titles),
+                      autofocus: widget.television && draft.list == list,
+                      selected: draft.list == list,
+                      pick: () => _draft.copyWith(list: list),
                     ),
                 ]),
-            ],
+                if (compact && !draft.list)
+                  _group('每行显示', [
+                    for (
+                      var columns = LibraryDisplay.minColumns;
+                      columns <= LibraryDisplay.maxColumns;
+                      columns++
+                    )
+                      _choice(
+                        // What the grid shows, also for landscape cards.
+                        '${phoneColumns(draft.copyWith(columns: columns))} 个',
+                        selected: draft.columns == columns,
+                        pick: () => _draft.copyWith(columns: columns),
+                      ),
+                  ])
+                else if (!compact)
+                  _group('大小', [
+                    for (final size in CardSize.values)
+                      _choice(
+                        size.label,
+                        selected: draft.size == size,
+                        pick: () => _draft.copyWith(size: size),
+                      ),
+                  ]),
+                _group('图片', [
+                  for (final (wide, label) in [(false, '海报'), (true, '横图')])
+                    _choice(
+                      label,
+                      selected: draft.wide == wide,
+                      pick: () => _draft.copyWith(wide: wide),
+                    ),
+                ]),
+                if (!draft.list)
+                  _group('标题', [
+                    for (final (titles, label) in [(true, '显示'), (false, '隐藏')])
+                      _choice(
+                        label,
+                        selected: draft.titles == titles,
+                        pick: () => _draft.copyWith(titles: titles),
+                      ),
+                  ]),
+              ],
+            ),
           ),
         ),
+        actions: [
+          TextButton(
+            onPressed: () => setState(() => _draft = const LibraryDisplay()),
+            child: const Text('恢复默认'),
+          ),
+          TextButton(
+            onPressed: () => Navigator.pop(context),
+            child: const Text('取消'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.pop(context, _draft),
+            child: const Text('确定'),
+          ),
+        ],
       ),
-      actions: [
-        TextButton(
-          onPressed: () => setState(() => _draft = const LibraryDisplay()),
-          child: const Text('恢复默认'),
-        ),
-        TextButton(
-          onPressed: () => Navigator.pop(context),
-          child: const Text('取消'),
-        ),
-        FilledButton(
-          onPressed: () => Navigator.pop(context, _draft),
-          child: const Text('确定'),
-        ),
-      ],
     );
   }
 }

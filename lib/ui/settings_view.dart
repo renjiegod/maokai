@@ -50,6 +50,9 @@ class _SettingsViewState extends State<SettingsView> {
   EmbyAccount get _account => widget.account;
   AppController get _controller => widget.controller;
 
+  /// Runs one change at a time. Switches and menus stay enabled meanwhile,
+  /// so that a TV remote keeps its place on them; changes made while one
+  /// runs are dropped.
   Future<void> _action(String operation, Future<void> Function() task) async {
     if (_working) return;
     setState(() => _working = true);
@@ -224,35 +227,31 @@ class _SettingsViewState extends State<SettingsView> {
               title: const Text('仅使用原画'),
               subtitle: const Text('按原文件播放，保留原始视频画质'),
               value: settings.originalOnly,
-              onChanged: _working
-                  ? null
-                  : (enabled) => _action(
-                      '更新原画播放设置',
-                      () => _controller.updatePlayback(
-                        PlaybackPreferences(
-                          originalOnly: enabled,
-                          autoplay: settings.autoplay,
-                          bitrate: settings.bitrate,
-                        ),
-                      ),
-                    ),
+              onChanged: (enabled) => _action(
+                '更新原画播放设置',
+                () => _controller.updatePlayback(
+                  PlaybackPreferences(
+                    originalOnly: enabled,
+                    autoplay: settings.autoplay,
+                    bitrate: settings.bitrate,
+                  ),
+                ),
+              ),
             ),
             SwitchListTile(
               contentPadding: EdgeInsets.zero,
               title: const Text('自动播放下一集'),
               value: settings.autoplay,
-              onChanged: _working
-                  ? null
-                  : (enabled) => _action(
-                      '更新自动播放设置',
-                      () => _controller.updatePlayback(
-                        PlaybackPreferences(
-                          originalOnly: settings.originalOnly,
-                          autoplay: enabled,
-                          bitrate: settings.bitrate,
-                        ),
-                      ),
-                    ),
+              onChanged: (enabled) => _action(
+                '更新自动播放设置',
+                () => _controller.updatePlayback(
+                  PlaybackPreferences(
+                    originalOnly: settings.originalOnly,
+                    autoplay: enabled,
+                    bitrate: settings.bitrate,
+                  ),
+                ),
+              ),
             ),
             const SeekThumbnailSwitch(),
             ListTile(
@@ -262,7 +261,7 @@ class _SettingsViewState extends State<SettingsView> {
                 value: _bitrates.containsKey(settings.bitrate)
                     ? settings.bitrate
                     : 0,
-                onChanged: _working || settings.originalOnly
+                onChanged: settings.originalOnly
                     ? null
                     : (value) => _action(
                         '更新串流码率上限',
@@ -290,12 +289,10 @@ class _SettingsViewState extends State<SettingsView> {
                 subtitle: const Text('mpv 能直接播放更多音视频格式和 ASS 特效字幕'),
                 trailing: DropdownButton<PlayerKernel>(
                   value: _controller.playerKernel,
-                  onChanged: _working
-                      ? null
-                      : (kernel) => _action(
-                          '更新播放内核',
-                          () => _controller.updatePlayerKernel(kernel!),
-                        ),
+                  onChanged: (kernel) => _action(
+                    '更新播放内核',
+                    () => _controller.updatePlayerKernel(kernel!),
+                  ),
                   items: [
                     for (final kernel in PlayerKernel.values)
                       DropdownMenuItem(
@@ -336,12 +333,10 @@ class _SettingsViewState extends State<SettingsView> {
               title: const Text('显示豆瓣和 IMDb 评分'),
               subtitle: const Text('按影片的 IMDb 编号或片名向豆瓣和 IMDb 查询，结果在本机保留几天'),
               value: _controller.externalRatings,
-              onChanged: _working
-                  ? null
-                  : (enabled) => _action(
-                      '更新豆瓣和 IMDb 评分设置',
-                      () => _controller.updateExternalRatings(enabled),
-                    ),
+              onChanged: (enabled) => _action(
+                '更新豆瓣和 IMDb 评分设置',
+                () => _controller.updateExternalRatings(enabled),
+              ),
             ),
           ],
         ),

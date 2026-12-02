@@ -370,7 +370,7 @@ class _NetworkStoragePageState extends State<NetworkStoragePage> {
       builder: (context) => SimpleDialog(
         title: Text(connection.title),
         children: [
-          for (final (action, icon, label) in [
+          for (final (position, (action, icon, label)) in [
             (_Action.open, Icons.folder_open_outlined, '打开'),
             (_Action.edit, Icons.edit_outlined, '编辑'),
             (_Action.test, Icons.network_check_rounded, '测试连接'),
@@ -385,8 +385,9 @@ class _NetworkStoragePageState extends State<NetworkStoragePage> {
             if (index < count - 1)
               (_Action.down, Icons.arrow_downward_rounded, '下移'),
             (_Action.delete, Icons.delete_outline_rounded, '删除'),
-          ])
-            SimpleDialogOption(
+          ].indexed)
+            DialogOption(
+              autofocus: position == 0,
               onPressed: () => Navigator.of(context).pop(action),
               child: Row(
                 children: [

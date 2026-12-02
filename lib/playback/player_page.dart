@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:io';
+import 'dart:math' as math;
 
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter/services.dart';
@@ -239,14 +240,13 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
     });
   }
 
+  /// Shows the controls; with [focus], puts the remote on play/pause.
   void _reveal({bool focus = false}) {
-    if (!_controls) {
-      setState(() => _controls = true);
-      if (focus) {
-        WidgetsBinding.instance.addPostFrameCallback((_) {
-          if (mounted && _controls) _playFocus.requestFocus();
-        });
-      }
+    if (!_controls) setState(() => _controls = true);
+    if (focus) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted && _controls) _playFocus.requestFocus();
+      });
     }
     _armHide();
   }
@@ -320,50 +320,60 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
     if (mounted) setState(() {});
   }
 
+  /// The next-episode card, while it shows.
+  ({EmbyItem item, int? secondsLeft})? get _shownNext =>
+      _player.error == null && !_player.loading ? _player.nextPrompt : null;
+
+  /// What Back undoes before it leaves the player, one step per press:
+  /// closes a panel, drops a previewed seek, dismisses the next-episode
+  /// card on TV, where it cannot be clicked, leaves full screen, then hides
+  /// the TV controls. Null when Back leaves.
+  VoidCallback? get _backStep {
+    if (_panel != null) return _closePanel;
+    if (_tv && _scrub != null) {
+      return () {
+        // The controls stay, so the remote can pick another point.
+        _seekCommit?.cancel();
+        setState(() => _scrub = null);
+      };
+    }
+    if (_tv && _shownNext != null) return _player.dismissNext;
+    if (_fullscreen) return () => unawaited(_toggleFullscreen());
+    if (_tv &&
+        _controls &&
+        _player.error == null &&
+        _player.snapshot.state == EngineState.playing) {
+      return () {
+        setState(() => _controls = false);
+        _shortcutsFocus.requestFocus();
+      };
+    }
+    return null;
+  }
+
   KeyEventResult _keys(FocusNode node, KeyEvent event) {
     if (event is! KeyDownEvent && event is! KeyRepeatEvent) {
       return KeyEventResult.ignored;
     }
     final key = event.logicalKey;
-    final back =
-        key == LogicalKeyboardKey.escape || key == LogicalKeyboardKey.goBack;
+    // Android hands its Back key to the navigator as well, and the PopScope
+    // in build answers it there. Acting on the key too would take two steps
+    // at once, such as closing the player and the page below it.
+    if (key == LogicalKeyboardKey.goBack) return KeyEventResult.ignored;
+    if (key == LogicalKeyboardKey.escape) {
+      // A computer's Escape takes the same way.
+      if (event is KeyDownEvent) unawaited(Navigator.of(context).maybePop());
+      return KeyEventResult.handled;
+    }
     if (_panel != null) {
-      // Lists in the panel use the arrow keys; Back closes the panel.
-      if (back) {
-        _closePanel();
-        return KeyEventResult.handled;
-      }
+      // Lists in the panel use the arrow keys.
       return KeyEventResult.ignored;
-    }
-    if (_tv && back && _scrub != null) {
-      // Back leaves a previewed seek without seeking.
-      _seekCommit?.cancel();
-      setState(() => _scrub = null);
-      return KeyEventResult.handled;
-    }
-    if (_tv && back && _player.nextPrompt != null) {
-      // On TV the card cannot be clicked, so Back dismisses it first.
-      _player.dismissNext();
-      return KeyEventResult.handled;
     }
     if (_tv &&
         !_controls &&
         _player.nextPrompt != null &&
         (key == LogicalKeyboardKey.select || key == LogicalKeyboardKey.enter)) {
       unawaited(_player.playNext());
-      return KeyEventResult.handled;
-    }
-    if (key == LogicalKeyboardKey.escape || key == LogicalKeyboardKey.goBack) {
-      if (_fullscreen) {
-        unawaited(_toggleFullscreen());
-      } else if (_controls &&
-          _tv &&
-          _player.snapshot.state == EngineState.playing) {
-        setState(() => _controls = false);
-        _shortcutsFocus.requestFocus();
-      } else {
-        unawaited(Navigator.of(context).maybePop());
-      }
       return KeyEventResult.handled;
     }
     if (key == LogicalKeyboardKey.mediaPlayPause ||
@@ -382,7 +392,12 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
       unawaited(_danmaku.setEnabled(!_danmaku.enabled));
       return KeyEventResult.handled;
     }
-    if ((!_controls || _desktop) &&
+    // With the controls up but none of them focused, such as after a skip,
+    // the remote would have nowhere to go: left and right go on seeking,
+    // and the other keys move onto play/pause.
+    final unfocused =
+        _tv && identical(FocusManager.instance.primaryFocus, _shortcutsFocus);
+    if ((!_controls || _desktop || unfocused) &&
         (key == LogicalKeyboardKey.arrowLeft ||
             key == LogicalKeyboardKey.arrowRight)) {
       final seconds = key == LogicalKeyboardKey.arrowRight ? 10 : -10;
@@ -396,7 +411,7 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
       }
       return KeyEventResult.handled;
     }
-    if (!_controls &&
+    if ((!_controls || unfocused) &&
         const [
           LogicalKeyboardKey.select,
           LogicalKeyboardKey.enter,
@@ -416,13 +431,16 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
   ) async {
     _dialogOpen = true;
     _reveal();
+    // The remote starts on the current choice, or on the first.
+    final current = math.max(0, items.indexWhere((item) => item.selected));
     final result = await showDialog<String>(
       context: context,
       builder: (context) => SimpleDialog(
         title: Text(title),
         children: [
-          for (final item in items)
-            SimpleDialogOption(
+          for (final (index, item) in items.indexed)
+            DialogOption(
+              autofocus: index == current,
               onPressed: () => Navigator.pop(context, item.id),
               child: Row(
                 children: [
@@ -854,7 +872,13 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
                     IconButton.filled(
                       focusNode: _playFocus,
                       tooltip: playing ? '暂停' : '播放',
-                      onPressed: _player.plan == null ? null : _player.toggle,
+                      // On TV the remote starts here while the title loads,
+                      // so the button takes focus before it can play.
+                      onPressed: _player.plan != null
+                          ? _player.toggle
+                          : _tv
+                          ? () {}
+                          : null,
                       icon: Icon(
                         playing
                             ? Icons.pause_rounded
@@ -1043,6 +1067,10 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
       body: Focus(
         focusNode: _shortcutsFocus,
         autofocus: true,
+        // Holds the focus while the controls are hidden. The remote never
+        // moves onto it, nor onto the picture, which cover the whole screen
+        // and show no focus.
+        skipTraversal: true,
         onKeyEvent: _keys,
         child: MouseRegion(
           onHover: (_) => _reveal(),
@@ -1061,35 +1089,21 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
                           _kernel,
                           _player.originalMediaFailure,
                         );
-              final hideOnBack =
-                  _tv &&
-                  _controls &&
-                  failure == null &&
-                  _player.snapshot.state == EngineState.playing;
-              final next = failure == null && !_player.loading
-                  ? _player.nextPrompt
-                  : null;
+              final next = _shownNext;
               // Keeps cards above the controls, which wrap on narrow phones.
               final overControls = MediaQuery.sizeOf(context).width < 600
                   ? 270.0
                   : 200.0;
               return PopScope<void>(
-                canPop:
-                    !hideOnBack &&
-                    !_fullscreen &&
-                    _panel == null &&
-                    !(_tv && next != null),
+                canPop: _backStep == null,
                 onPopInvokedWithResult: (popped, _) {
                   if (popped) return;
-                  if (_panel != null) {
-                    _closePanel();
-                  } else if (_tv && next != null) {
-                    _player.dismissNext();
-                  } else if (_fullscreen) {
-                    unawaited(_toggleFullscreen());
-                  } else if (hideOnBack) {
-                    setState(() => _controls = false);
-                    _shortcutsFocus.requestFocus();
+                  final step = _backStep;
+                  if (step != null) {
+                    step();
+                  } else if (Navigator.of(context).canPop()) {
+                    // Nothing is left to undo since the last build.
+                    Navigator.of(context).pop();
                   }
                 },
                 child: Stack(
@@ -1338,7 +1352,7 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
                 ),
               );
             },
-            child: _surface,
+            child: ExcludeFocus(child: _surface),
           ),
         ),
       ),

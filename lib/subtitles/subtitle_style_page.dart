@@ -1,9 +1,9 @@
 import 'dart:async';
 import 'dart:io';
 
-import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
+import '../ui/widgets.dart' show ControlRow;
 import 'subtitle_style.dart';
 
 /// The preview: one Chinese and one English line.
@@ -131,16 +131,22 @@ class _SubtitleStylePageState extends State<SubtitleStylePage> {
             ),
           ),
           const SizedBox(height: 8),
-          SwitchListTile(
-            title: const Text('粗体'),
-            value: style.bold,
-            onChanged: (value) =>
-                _change((style) => style.copyWith(bold: value)),
+          // Alone on their lines: left and right go nowhere, rather than to
+          // the app bar's back button.
+          ControlRow(
+            child: SwitchListTile(
+              title: const Text('粗体'),
+              value: style.bold,
+              onChanged: (value) =>
+                  _change((style) => style.copyWith(bold: value)),
+            ),
           ),
-          ListTile(
-            leading: const Icon(Icons.restart_alt_rounded),
-            title: const Text('恢复默认'),
-            onTap: () => unawaited(_store.reset()),
+          ControlRow(
+            child: ListTile(
+              leading: const Icon(Icons.restart_alt_rounded),
+              title: const Text('恢复默认'),
+              onTap: () => unawaited(_store.reset()),
+            ),
           ),
           Padding(
             padding: const EdgeInsets.fromLTRB(16, 8, 16, 0),
@@ -236,46 +242,6 @@ class _SwatchState extends State<_Swatch> {
       ),
     );
   }
-}
-
-/// Keeps the remote's left and right on one row of controls, in reading
-/// order. Without it they can jump to a control in another row once the
-/// row ends.
-class ControlRow extends StatelessWidget {
-  const ControlRow({super.key, required this.child});
-
-  final Widget child;
-
-  KeyEventResult _key(FocusNode row, KeyEvent event) {
-    final step = switch (event.logicalKey) {
-      LogicalKeyboardKey.arrowLeft => -1,
-      LogicalKeyboardKey.arrowRight => 1,
-      _ => 0,
-    };
-    if (step == 0 || event is KeyUpEvent) return KeyEventResult.ignored;
-    // Controls overlapping vertically share a line, even when the focus
-    // border shifts one by a pixel.
-    final items = row.traversalDescendants.toList()
-      ..sort(
-        (a, b) => a.rect.bottom > b.rect.top && b.rect.bottom > a.rect.top
-            ? a.rect.left.compareTo(b.rect.left)
-            : a.rect.top.compareTo(b.rect.top),
-      );
-    final index = items.indexOf(FocusManager.instance.primaryFocus!);
-    if (index < 0) return KeyEventResult.ignored;
-    if (index + step >= 0 && index + step < items.length) {
-      items[index + step].requestFocus();
-    }
-    return KeyEventResult.handled;
-  }
-
-  @override
-  Widget build(BuildContext context) => Focus(
-    canRequestFocus: false,
-    skipTraversal: true,
-    onKeyEvent: _key,
-    child: child,
-  );
 }
 
 /// [style] on one Chinese and one English line over a dark frame.

@@ -9,6 +9,7 @@ import 'package:material_ui/material_ui.dart';
 import '../diagnostics.dart';
 import '../emby/emby.dart';
 import 'navigation.dart';
+import 'storage_prompts.dart' show DpadTextField;
 import 'theme.dart';
 import 'widgets.dart';
 
@@ -869,6 +870,7 @@ class _MatchPageState extends State<_MatchPage> {
     text: widget.item.productionYear?.toString() ?? '',
   );
   final _searchFocus = FocusNode();
+  final _nameFocus = FocusNode();
   final _firstResult = FocusNode();
 
   /// Has focus while anything on the page does.
@@ -890,6 +892,7 @@ class _MatchPageState extends State<_MatchPage> {
     _name.dispose();
     _year.dispose();
     _searchFocus.dispose();
+    _nameFocus.dispose();
     _firstResult.dispose();
     _body.dispose();
     super.dispose();
@@ -923,6 +926,18 @@ class _MatchPageState extends State<_MatchPage> {
       }, onError: (Object _) {}),
     );
     return results;
+  }
+
+  /// Up from the first result goes to 名称, the start of the search line,
+  /// rather than to whichever field sits nearest its middle.
+  KeyEventResult _upToName(FocusNode _, KeyEvent event) {
+    if (event is KeyUpEvent ||
+        event.logicalKey != LogicalKeyboardKey.arrowUp ||
+        !_firstResult.hasPrimaryFocus) {
+      return KeyEventResult.ignored;
+    }
+    _nameFocus.requestFocus();
+    return KeyEventResult.handled;
   }
 
   void _search() {
@@ -1023,6 +1038,7 @@ class _MatchPageState extends State<_MatchPage> {
                         SizedBox(
                           width: math.min(340, width),
                           child: _SearchField(
+                            focusNode: _nameFocus,
                             controller: _name,
                             label: '名称',
                             television: _television,
@@ -1080,11 +1096,16 @@ class _MatchPageState extends State<_MatchPage> {
                     for (final (index, match) in results.indexed)
                       Padding(
                         padding: const EdgeInsets.only(bottom: 10),
-                        child: _Candidate(
-                          scope: widget.scope,
-                          match: match,
-                          focusNode: index == 0 ? _firstResult : null,
-                          onTap: () => unawaited(_choose(match)),
+                        child: Focus(
+                          canRequestFocus: false,
+                          skipTraversal: true,
+                          onKeyEvent: index == 0 ? _upToName : null,
+                          child: _Candidate(
+                            scope: widget.scope,
+                            match: match,
+                            focusNode: index == 0 ? _firstResult : null,
+                            onTap: () => unawaited(_choose(match)),
+                          ),
                         ),
                       ),
                   ],
@@ -1107,8 +1128,10 @@ class _SearchField extends StatelessWidget {
     required this.television,
     required this.onSubmitted,
     this.digits = false,
+    this.focusNode,
   });
 
+  final FocusNode? focusNode;
   final TextEditingController controller;
   final String label;
   final bool television;
@@ -1126,6 +1149,7 @@ class _SearchField extends StatelessWidget {
   Widget build(BuildContext context) {
     if (!television) {
       return TextField(
+        focusNode: focusNode,
         controller: controller,
         keyboardType: digits ? TextInputType.number : TextInputType.text,
         inputFormatters: _formatters,
@@ -1135,6 +1159,7 @@ class _SearchField extends StatelessWidget {
       );
     }
     return FocusCard(
+      focusNode: focusNode,
       television: true,
       label: label,
       onTap: () async {
@@ -1205,13 +1230,18 @@ class _FieldEditorState extends State<_FieldEditor> {
     title: Text(widget.label),
     content: SizedBox(
       width: 440,
-      child: TextField(
-        controller: _input,
-        autofocus: true,
-        keyboardType: widget.digits ? TextInputType.number : TextInputType.text,
-        inputFormatters: widget.formatters,
-        textInputAction: TextInputAction.done,
-        onSubmitted: (_) => _accept(),
+      // Once Back hides the keyboard, down reaches 取消 and 完成.
+      child: DpadTextField(
+        child: TextField(
+          controller: _input,
+          autofocus: true,
+          keyboardType: widget.digits
+              ? TextInputType.number
+              : TextInputType.text,
+          inputFormatters: widget.formatters,
+          textInputAction: TextInputAction.done,
+          onSubmitted: (_) => _accept(),
+        ),
       ),
     ),
     actions: [

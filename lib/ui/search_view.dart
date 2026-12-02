@@ -824,10 +824,10 @@ class _AggregateSearchState extends State<_AggregateSearch> {
           title: Text('${entry.item.name} · ${entry.copies.length} 个服务器'),
           children: [
             for (final (index, option) in entry.copies.indexed)
-              SimpleDialogOption(
+              DialogOption(
+                autofocus: widget.scope.television && index == 0,
                 onPressed: () => Navigator.pop(context, option),
                 child: ListTile(
-                  autofocus: widget.scope.television && index == 0,
                   contentPadding: EdgeInsets.zero,
                   leading: const Icon(Icons.dns_outlined),
                   title: Text(serverLabel(option.account, widget.accounts)),

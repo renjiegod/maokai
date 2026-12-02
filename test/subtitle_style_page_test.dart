@@ -119,20 +119,21 @@ void main() {
       expect(_focused(), '放大字幕');
       await remote.select();
       expect(store.style.size, 110);
-      // Left and right stay on a row and step through it in reading order.
-      await remote.go(LogicalKeyboardKey.arrowRight, '字幕下移');
+      // Left and right stay on a line and stop at its ends. 字号 and 位置
+      // wrap onto lines of their own here, so right does not reach 位置.
+      await remote.go(LogicalKeyboardKey.arrowRight, '放大字幕');
+      await remote.go(LogicalKeyboardKey.arrowLeft, '缩小字幕');
+      await remote.select();
+      expect(store.style.size, 100);
+      await remote.go(LogicalKeyboardKey.arrowLeft, '缩小字幕');
+      await remote.go(LogicalKeyboardKey.arrowDown, '字幕下移');
       await remote.go(LogicalKeyboardKey.arrowRight, '字幕上移');
       await remote.select();
       expect(store.style.lift, 2);
       await remote.go(LogicalKeyboardKey.arrowRight, '字幕上移');
       await remote.go(LogicalKeyboardKey.arrowLeft, '字幕下移');
-      await remote.go(LogicalKeyboardKey.arrowLeft, '放大字幕');
-      await remote.go(LogicalKeyboardKey.arrowLeft, '缩小字幕');
-      await remote.select();
-      expect(store.style.size, 100);
-      await remote.go(LogicalKeyboardKey.arrowLeft, '缩小字幕');
+      await remote.go(LogicalKeyboardKey.arrowLeft, '字幕下移');
 
-      await remote.go(LogicalKeyboardKey.arrowDown, '字幕下移');
       await remote.go(LogicalKeyboardKey.arrowDown, '黄色');
       await remote.select();
       expect(store.style.color, SubtitleColor.yellow);
@@ -167,7 +168,12 @@ void main() {
       await remote.go(LogicalKeyboardKey.arrowDown, '粗体');
       await remote.select();
       expect(store.style.bold, isTrue);
+      // Nothing sits beside these rows; the app bar's back button is not
+      // to their left.
+      await remote.go(LogicalKeyboardKey.arrowLeft, '粗体');
+      await remote.go(LogicalKeyboardKey.arrowRight, '粗体');
       await remote.go(LogicalKeyboardKey.arrowDown, '恢复默认');
+      await remote.go(LogicalKeyboardKey.arrowLeft, '恢复默认');
       await remote.select();
       expect(store.style, const SubtitleStyle());
       // Focus stays put after resetting.
@@ -182,6 +188,105 @@ void main() {
   });
 
   group('in the player', () {
+    testWidgets('up and down stay on the visible controls', (tester) async {
+      await _openPlayer(
+        tester,
+        _extras(SubtitleStyleStore(MemoryPreferenceStore())),
+      );
+      await tester.pumpAndSettle();
+      final screen = tester.getRect(find.byType(PlayerPage));
+      Focus.of(tester.element(find.byIcon(Icons.play_arrow_rounded)))
+          .requestFocus();
+      await tester.pumpAndSettle();
+      for (final key in [
+        LogicalKeyboardKey.arrowUp,
+        LogicalKeyboardKey.arrowUp,
+        LogicalKeyboardKey.arrowUp,
+        LogicalKeyboardKey.arrowDown,
+      ]) {
+        await tester.sendKeyEvent(key);
+        await tester.pumpAndSettle();
+        // Never the player's key handler or the picture, which cover the
+        // screen and show no focus.
+        final focused = FocusManager.instance.primaryFocus!.rect;
+        expect(focused.size, isNot(screen.size), reason: '$key');
+      }
+    });
+
+    testWidgets('Android Back takes one step at a time', (tester) async {
+      _screen(tester, const Size(1280, 720));
+      final store = SubtitleStyleStore(MemoryPreferenceStore());
+      final engine = _Engine();
+      final app = AppController(EmbyApi(transport: _Transport()), _Store())
+        ..account = _account
+        ..accounts = [_account];
+      addTearDown(app.dispose);
+      // The player opens from a page that is not the first one, as from a
+      // detail page, so that a second pop would show.
+      Widget page(String name, Widget Function() next) => Builder(
+        builder: (context) => Scaffold(
+          body: Center(
+            child: TextButton(
+              onPressed: () =>
+                  Navigator.of(context)
+                      .push(MaterialPageRoute<void>(builder: (_) => next())),
+              child: Text(name),
+            ),
+          ),
+        ),
+      );
+      await tester.pumpWidget(
+        MaterialApp(
+          home: page(
+            '首页',
+            () => page(
+              '影片详情',
+              () => PlayerPage(
+                controller: app,
+                account: _account,
+                item: _episode,
+                queue: [_episode],
+                originalOnly: true,
+                resume: false,
+                engine: engine,
+                extras: _extras(store),
+              ),
+            ),
+          ),
+        ),
+      );
+      await tester.tap(find.text('首页'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('影片详情'));
+      await tester.pump();
+      engine.emit(EngineState.paused);
+      await tester.pumpAndSettle();
+      await tester.tap(find.byTooltip('字幕'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('字幕样式…'));
+      await tester.pumpAndSettle();
+      expect(find.byType(SubtitleStylePanel), findsOneWidget);
+
+      // Android delivers the key and also asks the navigator to pop.
+      Future<void> back() async {
+        // Android's key map has no physical Back key; any key will do.
+        await tester.sendKeyEvent(
+          LogicalKeyboardKey.goBack,
+          platform: 'android',
+          physicalKey: PhysicalKeyboardKey.escape,
+        );
+        await tester.binding.handlePopRoute();
+        await tester.pumpAndSettle();
+      }
+
+      await back();
+      expect(find.byType(SubtitleStylePanel), findsNothing);
+      expect(find.byType(PlayerPage), findsOneWidget);
+      await back();
+      expect(find.byType(PlayerPage), findsNothing);
+      expect(find.text('影片详情'), findsOneWidget, reason: 'one page back');
+    });
+
     testWidgets('the subtitle menu adjusts size and position at once', (
       tester,
     ) async {

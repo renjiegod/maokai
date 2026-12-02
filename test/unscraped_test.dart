@@ -803,16 +803,21 @@ void main() {
     expect(find.text('确认匹配'), findsNothing);
     expect(_focused(tester, find.text('Inception（2010）')), isTrue);
 
+    // Up from the first result goes to 名称, where the search line starts.
     // The search fields open an editor instead of the keyboard.
     final name = find.text('名称');
     await _press(tester, LogicalKeyboardKey.arrowUp);
-    for (var presses = 0; presses < 2; presses++) {
-      if (_focused(tester, name)) break;
-      await _press(tester, LogicalKeyboardKey.arrowLeft);
-    }
     expect(_focused(tester, name), isTrue);
     await _press(tester, LogicalKeyboardKey.select);
     expect(find.widgetWithText(AlertDialog, '名称'), findsOneWidget);
+    // Down leaves the text field for the dialog's buttons, up goes back.
+    await _press(tester, LogicalKeyboardKey.arrowDown);
+    expect(_focused(tester, find.text('取消')), isTrue);
+    await _press(tester, LogicalKeyboardKey.arrowUp);
+    expect(
+      tester.widget<EditableText>(find.byType(EditableText)).focusNode.hasFocus,
+      isTrue,
+    );
     await tester.enterText(find.byType(TextField), '盗梦空间');
     await tester.testTextInput.receiveAction(TextInputAction.done);
     await tester.pumpAndSettle();

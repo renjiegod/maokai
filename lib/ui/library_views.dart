@@ -588,7 +588,8 @@ class _ItemBrowserPageState extends State<ItemBrowserPage> {
               child: Text('已经是最上层目录。'),
             ),
           for (final (depth, folder) in path.indexed)
-            SimpleDialogOption(
+            DialogOption(
+              autofocus: depth == 0,
               onPressed: () => Navigator.pop(context, folder),
               child: Padding(
                 padding: EdgeInsets.only(left: depth * 14.0),

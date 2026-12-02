@@ -213,6 +213,54 @@ void main() {
     await harness.close(tester);
   });
 
+  testWidgets('a remote moves right from a download onto its buttons', (
+    tester,
+  ) async {
+    _size(tester, const Size(960, 1600));
+    final harness = _Harness(_Transport()..offline = true);
+    await _library(harness);
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: maokaiTheme(television: true),
+        home: DownloadsPage(controller: harness.controller, account: _home),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    /// The tooltip of the focused button, and whether it sits on [row]'s
+    /// line.
+    (String?, bool) focused(Finder row) {
+      final node = FocusManager.instance.primaryFocus!;
+      String? tooltip;
+      node.context!.visitAncestorElements((element) {
+        final widget = element.widget;
+        if (widget is Tooltip) tooltip = widget.message;
+        return tooltip == null;
+      });
+      final line = tester.getRect(row);
+      return (
+        tooltip,
+        node.rect.top < line.bottom && node.rect.bottom > line.top,
+      );
+    }
+
+    Future<void> right() async {
+      await tester.sendKeyEvent(LogicalKeyboardKey.arrowRight);
+      await tester.pumpAndSettle();
+    }
+
+    for (final title in ['沙丘', 'S1E1 · 第一集']) {
+      final row = find.text(title);
+      Focus.of(tester.element(row)).requestFocus();
+      await tester.pumpAndSettle();
+      await right();
+      expect(focused(row), ('播放', true), reason: title);
+      await right();
+      expect(focused(row), ('删除', true), reason: title);
+    }
+    await harness.close(tester);
+  });
+
   testWidgets('the 已下载 entry stays usable when libraries fail to load', (
     tester,
   ) async {
