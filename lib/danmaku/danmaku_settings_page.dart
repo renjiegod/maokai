@@ -4,6 +4,7 @@ import 'package:material_ui/material_ui.dart';
 
 import '../playback/player_extras.dart';
 import '../subtitles/subtitle_settings_page.dart';
+import '../subtitles/subtitle_style_page.dart';
 import 'dandanplay_client.dart';
 import 'danmaku_comment.dart';
 import 'danmaku_panel.dart';
@@ -40,6 +41,17 @@ class DanmakuSubtitleEntries extends StatelessWidget {
             MaterialPageRoute<void>(
               builder: (_) =>
                   OnlineSubtitleSettingsPage(store: services.subtitleSettings),
+            ),
+          ),
+        ),
+        ListTile(
+          leading: const Icon(Icons.format_size_rounded),
+          title: const Text('字幕样式'),
+          subtitle: const Text('字号、位置、颜色和边框'),
+          trailing: const Icon(Icons.chevron_right_rounded),
+          onTap: () => Navigator.of(context).push(
+            MaterialPageRoute<void>(
+              builder: (_) => SubtitleStylePage(store: services.subtitleStyle),
             ),
           ),
         ),
