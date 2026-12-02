@@ -16,7 +16,14 @@ import 'player_engine.dart';
 import 'subtitle_cues.dart';
 
 /// Lists the player can show over the video.
-enum PlayerPanel { chapters, episodes, timeline, danmaku, onlineSubtitles }
+enum PlayerPanel {
+  chapters,
+  episodes,
+  timeline,
+  danmaku,
+  onlineSubtitles,
+  subtitleStyle,
+}
 
 String playerClock(Duration value) {
   final negative = value.isNegative;
