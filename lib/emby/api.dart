@@ -637,6 +637,25 @@ class EmbyApi {
     );
   }
 
+  /// One of several images of [type] that [itemId] has, such as its third
+  /// backdrop. [tag] is the tag of that image.
+  Future<Uint8List?> indexedImage(
+    EmbyAccount account,
+    String itemId, {
+    required String type,
+    required int index,
+    required String tag,
+    int width = 640,
+    CancelToken? cancelToken,
+  }) => _image(
+    account,
+    itemId,
+    '$type/$index',
+    tag: tag,
+    width: width,
+    cancelToken: cancelToken,
+  );
+
   Future<Uint8List?> _image(
     EmbyAccount account,
     String imageId,

@@ -15,6 +15,7 @@ import 'external_ratings_view.dart';
 import 'media_info.dart';
 import 'media_widgets.dart';
 import 'navigation.dart';
+import 'stills_view.dart';
 import 'theme.dart';
 import 'widgets.dart';
 
@@ -593,6 +594,9 @@ class _MediaDetailPageState extends State<MediaDetailPage> {
         sources.where((source) => source.id == _version).firstOrNull ??
         sources.firstOrNull;
     final credits = mergeCredits(item.people).take(40).toList();
+    final stills = const {'Movie', 'Series', 'Episode'}.contains(item.type)
+        ? itemStills(item)
+        : const <EmbyStill>[];
     final douban = _doubanFor(item);
     final imdb = _imdbFor(item);
     final sections = <Widget>[
@@ -606,6 +610,13 @@ class _MediaDetailPageState extends State<MediaDetailPage> {
           account: _account,
           television: widget.television,
           onOpen: _open,
+        ),
+      if (stills.isNotEmpty)
+        StillsShelf(
+          api: _api,
+          account: _account,
+          stills: stills,
+          television: widget.television,
         ),
     ];
     return ListView(

@@ -363,6 +363,8 @@ class EmbyItem {
     this.episodeNumber,
     this.primaryImageTag,
     this.backdropImageTag,
+    this.backdropImageTags = const [],
+    this.screenshotImageTags = const [],
     this.seriesPrimaryImageTag,
     this.parentBackdropImageTag,
     this.parentBackdropItemId,
@@ -421,6 +423,8 @@ class EmbyItem {
       episodeNumber: type == 'Episode' ? embyInt(json['IndexNumber']) : null,
       primaryImageTag: embyString(images['Primary']),
       backdropImageTag: _firstString(json['BackdropImageTags']),
+      backdropImageTags: embyStrings(json['BackdropImageTags']),
+      screenshotImageTags: embyStrings(json['ScreenshotImageTags']),
       seriesPrimaryImageTag: embyString(json['SeriesPrimaryImageTag']),
       parentBackdropImageTag: _firstString(json['ParentBackdropImageTags']),
       parentBackdropItemId: embyString(json['ParentBackdropItemId']),
@@ -495,6 +499,13 @@ class EmbyItem {
   final int? episodeNumber;
   final String? primaryImageTag;
   final String? backdropImageTag;
+
+  /// Tags of all the item's own backdrops in the server's order. The first
+  /// is [backdropImageTag].
+  final List<String> backdropImageTags;
+
+  /// Tags of screenshots, which some servers still list for videos.
+  final List<String> screenshotImageTags;
   final String? seriesPrimaryImageTag;
   final String? parentBackdropImageTag;
   final String? parentBackdropItemId;
