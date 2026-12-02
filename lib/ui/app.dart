@@ -48,8 +48,8 @@ class _MaokaiAppState extends ConsumerState<MaokaiApp> {
   void initState() {
     super.initState();
     // Created before the navigator, so the lock sees back presses first.
-    ref.read(appLockProvider);
-    startHomeWidget(ref.read(appControllerProvider));
+    final lock = ref.read(appLockProvider);
+    startHomeWidget(ref.read(appControllerProvider), lock);
     // Signs in to maokai-server and keeps the remote-control link open.
     ref.read(cloudControllerProvider);
     DlnaRendererService.instance.launcher = _playDlna;
