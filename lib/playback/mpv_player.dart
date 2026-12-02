@@ -9,13 +9,19 @@ import 'package:path_provider/path_provider.dart';
 import 'package:xml/xml.dart';
 
 import '../emby/models.dart' show recordFailure;
+import 'audio_focus.dart';
 import 'desktop_player.dart';
 
 /// The mpv kernel on Android. libmpv decodes with MediaCodec where the device
 /// can and falls back to FFmpeg software decoding, so it plays audio, video
-/// and subtitle formats that ExoPlayer cannot.
-class MpvPlayer extends MediaKitPlayer {
-  MpvPlayer() : super(setup: _setup());
+/// and subtitle formats that ExoPlayer cannot. Unlike ExoPlayer it does not
+/// request audio focus itself; [AudioFocusControl] does.
+class MpvPlayer extends MediaKitPlayer with AudioFocusControl {
+  MpvPlayer({this.audioFocus = const MethodChannelAudioFocusHost()})
+    : super(setup: _setup());
+
+  @override
+  final AudioFocusHost audioFocus;
 
   static MediaKitSetup _setup() {
     MediaKit.ensureInitialized();

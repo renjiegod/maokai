@@ -17,6 +17,7 @@ class MainActivity : FlutterActivity() {
     private var downloads: DownloadBridge? = null
     private var smb: SmbBridge? = null
     private var homeWidgets: HomeWidgetBridge? = null
+    private var playerSystem: PlayerSystemBridge? = null
 
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
@@ -32,6 +33,7 @@ class MainActivity : FlutterActivity() {
         val bridge = PlayerBridge(this, messenger, pool)
         player = bridge
         flutterEngine.platformViewsController.registry.registerViewFactory("maokai/player", bridge.viewFactory)
+        playerSystem = PlayerSystemBridge(this, messenger)
     }
 
     override fun cleanUpFlutterEngine(flutterEngine: FlutterEngine) {
@@ -47,6 +49,8 @@ class MainActivity : FlutterActivity() {
         homeWidgets = null
         player?.dispose()
         player = null
+        playerSystem?.dispose()
+        playerSystem = null
         network?.dispose()
         network = null
         clients?.clear()
@@ -60,7 +64,10 @@ class MainActivity : FlutterActivity() {
     }
 
     override fun onStop() {
-        if (!isInPictureInPictureMode) player?.pauseInBackground()
+        if (!isInPictureInPictureMode) {
+            player?.pauseInBackground()
+            playerSystem?.pauseInBackground()
+        }
         super.onStop()
     }
 
