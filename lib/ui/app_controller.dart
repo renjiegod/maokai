@@ -10,12 +10,14 @@ import '../downloads/download_repository.dart';
 import '../emby/emby.dart';
 import '../metadata/ratings.dart';
 import '../playback/engine_factory.dart';
+import 'admin_access.dart';
 import 'client_preferences.dart';
 
 final appControllerProvider = Provider<AppController>((ref) {
   final controller = AppController(EmbyApi(), EmbyStore());
   ref.onDispose(controller.dispose);
   unawaited(controller.load());
+  controller.administrators.follow(controller, () => controller.account);
   return controller;
 });
 
@@ -51,6 +53,9 @@ class AppController extends ChangeNotifier {
   final ExternalRatings ratings;
   late final _prefs = SharedPreferencesAsync();
   DownloadManager? _downloads;
+
+  /// Which signed-in accounts may scan libraries and change metadata.
+  late final administrators = AdminAccess(api);
 
   /// Titles downloaded for offline playback, set up on first use.
   DownloadManager get downloads => _downloads ??= DownloadManager(
@@ -188,6 +193,7 @@ class AppController extends ChangeNotifier {
   void dispose() {
     _disposed = true;
     _downloads?.dispose();
+    administrators.dispose();
     api.close();
     unawaited(
       store.close().catchError((Object error, StackTrace stack) {

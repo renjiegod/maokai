@@ -5,6 +5,7 @@ import 'dart:typed_data';
 import 'package:dio/dio.dart';
 
 import '../diagnostics.dart';
+import 'maintenance.dart';
 import 'models.dart';
 import 'query.dart';
 import 'transport.dart';
@@ -557,6 +558,45 @@ class EmbyApi {
         )
         .toList();
   }
+
+  /// Whether the signed-in user manages the server. Library scans and
+  /// metadata changes need such an account.
+  Future<bool> isAdministrator(
+    EmbyAccount account, {
+    CancelToken? cancelToken,
+  }) => _call(
+    account,
+    _user(account),
+    (response) =>
+        embyObject(_jsonObject(response)['Policy'])['IsAdministrator'] == true,
+    endpoint: 'Users/{userId}',
+    cancelToken: cancelToken,
+  );
+
+  /// Has the server look at [itemId] and everything below it again, as
+  /// [refresh] says. Emby queues the work and answers at once.
+  Future<void> refreshItem(
+    EmbyAccount account,
+    String itemId,
+    EmbyRefresh refresh,
+  ) => _call(
+    account,
+    'Items/${_id(itemId)}/Refresh',
+    _ignore,
+    endpoint: 'Items/{itemId}/Refresh',
+    method: 'POST',
+    query: {
+      'Recursive': true,
+      'MetadataRefreshMode': refresh.mode,
+      'ImageRefreshMode': refresh.mode,
+      'ReplaceAllMetadata': refresh.replaceMetadata,
+      'ReplaceAllImages': refresh.replaceImages,
+    },
+  );
+
+  /// Has the server scan every library for new, changed and removed files.
+  Future<void> refreshLibraries(EmbyAccount account) =>
+      _call(account, 'Library/Refresh', _ignore, method: 'POST');
 
   Future<Uint8List?> image(
     EmbyAccount account,

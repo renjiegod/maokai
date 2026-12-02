@@ -12,6 +12,7 @@ import 'cloud_view.dart';
 import 'detail_widgets.dart';
 import 'downloads_view.dart';
 import 'external_ratings_view.dart';
+import 'library_admin.dart';
 import 'media_info.dart';
 import 'media_widgets.dart';
 import 'navigation.dart';
@@ -1062,6 +1063,12 @@ class _MediaDetailPageState extends State<MediaDetailPage> {
                   icon: const Icon(Icons.layers_outlined),
                   label: const Text('选择版本'),
                 ),
+              MetadataRefreshButton(
+                controller: widget.controller,
+                account: _account,
+                item: item,
+                television: widget.television,
+              ),
             ],
           ),
         ),

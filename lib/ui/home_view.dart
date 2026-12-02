@@ -6,6 +6,7 @@ import 'package:material_ui/material_ui.dart';
 import '../emby/emby.dart';
 import '../home_widget/continue_watching.dart';
 import 'browse_controls.dart';
+import 'library_admin.dart';
 import 'library_views.dart';
 import 'media_widgets.dart';
 import 'navigation.dart';
@@ -390,10 +391,18 @@ class _HomeViewState extends State<HomeView> {
                 builder: (context, snapshot) {
                   final views = snapshot.data ?? const <EmbyItem>[];
                   if (views.isEmpty) return const SizedBox.shrink();
-                  return LibraryStrip(
-                    libraries: views,
-                    television: _scope.television,
-                    onOpen: widget.onLibrary,
+                  final administrators = _scope.controller.administrators;
+                  return ListenableBuilder(
+                    listenable: administrators,
+                    builder: (context, _) => LibraryStrip(
+                      libraries: views,
+                      television: _scope.television,
+                      onOpen: widget.onLibrary,
+                      onMenu: administrators.allows(_account)
+                          ? (library) =>
+                                showLibraryAdminMenu(context, _scope, library)
+                          : null,
+                    ),
                   );
                 },
               ),
