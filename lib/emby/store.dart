@@ -7,19 +7,16 @@ import 'package:path/path.dart' as p;
 import 'package:path_provider/path_provider.dart';
 import 'package:uuid/uuid.dart';
 
+import '../security/credential_store.dart';
 import 'models.dart';
 
 class EmbyStore {
   EmbyStore({QueryExecutor? executor, FlutterSecureStorage? secureStorage})
     : _database = _EmbyDatabase(executor ?? _openLocalDatabase()),
-      _secrets =
-          secureStorage ??
-          const FlutterSecureStorage(
-            mOptions: MacOsOptions(usesDataProtectionKeychain: false),
-          );
+      _secrets = CredentialStore(secureStorage);
 
   final _EmbyDatabase _database;
-  final FlutterSecureStorage _secrets;
+  final CredentialStore _secrets;
   Future<void> _lastOperation = Future.value();
 
   Future<T> _queued<T>(Future<T> Function() task) {

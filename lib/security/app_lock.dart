@@ -13,6 +13,7 @@ import '../diagnostics.dart';
 import '../emby/emby.dart';
 import '../playback/playback_remote.dart';
 import '../ui/client_preferences.dart';
+import 'credential_store.dart';
 import 'lock_credential.dart';
 
 final appLockProvider = Provider<AppLockController>((ref) {
@@ -36,16 +37,11 @@ Future<void> pauseLocalPlayback() async {
   if (active is PlaybackRemote) await active.pause();
 }
 
-/// Keeps the lock credential in the platform keystore or keychain.
 class SecurePreferenceStore implements PreferenceStore {
   SecurePreferenceStore([FlutterSecureStorage? storage])
-    : _storage =
-          storage ??
-          const FlutterSecureStorage(
-            mOptions: MacOsOptions(usesDataProtectionKeychain: false),
-          );
+    : _storage = CredentialStore(storage);
 
-  final FlutterSecureStorage _storage;
+  final CredentialStore _storage;
 
   @override
   Future<String?> read(String key) => _storage.read(key: key);
@@ -243,12 +239,21 @@ class AppLockController extends ChangeNotifier with WidgetsBindingObserver {
             ? null
             : LockCredential.fromJson(jsonDecode(stored));
         _readAttempts(await _secrets.read(_attemptsKey));
-        if (_credential == null) {
+        if (_credential != null) {
+          _locked = true;
+        } else if (CredentialStore.usesMacOSFiles) {
+          // A lock from an older build may still have its PIN in Keychain.
+          _loadFailure = recordFailure(
+            StateError('本机应用锁凭据缺失'),
+            StackTrace.current,
+            operation: '读取应用锁',
+            message: '找不到本机应用锁凭据。若刚升级，请在旧版关闭应用锁后再升级。',
+          );
+          _locked = true;
+        } else {
           // Nothing to check a PIN against, so the lock cannot stay on.
           _settings = _settings.copyWith(enabled: false);
           unawaited(_writeSettings(_settings).catchError((Object _) {}));
-        } else {
-          _locked = true;
         }
       } catch (error, stack) {
         // Fails closed: the lock stays on until the credential can be read.

@@ -11,6 +11,7 @@ import 'package:uuid/uuid.dart';
 
 import '../diagnostics.dart';
 import '../emby/emby.dart';
+import '../security/credential_store.dart';
 import '../ui/app_controller.dart';
 import '../updates/update_controller.dart';
 import 'cloud_api.dart';
@@ -43,11 +44,9 @@ class CloudController extends ChangeNotifier {
     this._preferences,
     RemotePlayback? playback,
     this.appVersion,
-  }) : _secrets =
-           secureStorage ??
-           const FlutterSecureStorage(
-             mOptions: MacOsOptions(usesDataProtectionKeychain: false),
-           ),
+  }) : _secrets = CredentialStore(
+         secureStorage ?? const FlutterSecureStorage(),
+       ),
        playback = playback ?? RemotePlayback.instance;
 
   static const _tokenKey = 'maokai_cloud_token';
@@ -60,7 +59,7 @@ class CloudController extends ChangeNotifier {
   final AppController app;
   final RemotePlayback playback;
   final Future<String?> Function()? appVersion;
-  final FlutterSecureStorage _secrets;
+  final CredentialStore _secrets;
   final SharedPreferencesAsync? _preferences;
   late final _prefs = _preferences ?? SharedPreferencesAsync();
 

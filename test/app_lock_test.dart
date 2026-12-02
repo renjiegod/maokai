@@ -1,5 +1,6 @@
 import 'dart:convert';
 
+import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -398,6 +399,27 @@ void main() {
         expect(await unreadable.unlock('2468'), UnlockOutcome.rejected);
         expect(unreadable.locked, isTrue);
       },
+    );
+  });
+
+  test('macOS does not disable an older app lock with no local PIN', () async {
+    debugDefaultTargetPlatformOverride = TargetPlatform.macOS;
+    addTearDown(() => debugDefaultTargetPlatformOverride = null);
+    final settings = MemoryPreferenceStore()
+      ..values['app_lock.settings'] = jsonEncode(
+        const AppLockSettings(enabled: true).toJson(),
+      );
+    final lock = _controller(_Clock(), settings: settings);
+    addTearDown(lock.dispose);
+
+    await lock.load();
+
+    expect(lock.locked, isTrue);
+    expect(lock.loadFailure?.message, contains('旧版关闭应用锁后再升级'));
+    expect(lock.settings.enabled, isTrue);
+    expect(
+      jsonDecode(settings.values['app_lock.settings']!)['enabled'],
+      isTrue,
     );
   });
 

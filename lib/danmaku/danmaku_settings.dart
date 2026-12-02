@@ -2,8 +2,8 @@ import 'dart:async';
 import 'dart:convert';
 
 import 'package:flutter/foundation.dart';
-import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 
+import '../security/credential_store.dart';
 import '../ui/client_preferences.dart';
 import 'dandanplay_client.dart';
 
@@ -186,9 +186,7 @@ abstract interface class SecretStore {
 class SecureSecretStore implements SecretStore {
   const SecureSecretStore();
 
-  static const _storage = FlutterSecureStorage(
-    mOptions: MacOsOptions(usesDataProtectionKeychain: false),
-  );
+  static const _storage = CredentialStore();
 
   @override
   Future<String?> read(String key) => _storage.read(key: key);
