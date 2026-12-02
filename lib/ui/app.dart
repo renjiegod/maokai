@@ -42,11 +42,13 @@ class MaokaiApp extends ConsumerStatefulWidget {
 class _MaokaiAppState extends ConsumerState<MaokaiApp> {
   AppLifecycleListener? _lifecycle;
   Timer? _updateTimer;
+  VoidCallback? _restoreHighlights;
   final _navigator = GlobalKey<NavigatorState>();
 
   @override
   void initState() {
     super.initState();
+    if (widget.television) _restoreHighlights = useTelevisionFocusHighlights();
     // Created before the navigator, so the lock sees back presses first.
     final lock = ref.read(appLockProvider);
     startHomeWidget(ref.read(appControllerProvider), lock);
@@ -75,6 +77,7 @@ class _MaokaiAppState extends ConsumerState<MaokaiApp> {
     }
     _updateTimer?.cancel();
     _lifecycle?.dispose();
+    _restoreHighlights?.call();
     super.dispose();
   }
 
