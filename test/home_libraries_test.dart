@@ -169,6 +169,56 @@ void main() {
     expect(find.text('首页已隐藏'), findsNWidgets(4));
   });
 
+  testWidgets('on TV Back from 首页媒体库 returns to 管理', (tester) async {
+    final preferences = ClientPreferences(MemoryPreferenceStore());
+    await pumpScope(
+      tester,
+      (scope) => Scaffold(
+        body: HomeView(
+          scope: scope,
+          revision: 0,
+          onPlay: (_) async {},
+          onLibrary: (_) async {},
+        ),
+      ),
+      television: true,
+      setup: _setup,
+      preferences: preferences,
+    );
+    final manage = find.widgetWithText(TextButton, '管理');
+    await tester.scrollUntilVisible(
+      find.text('管理'),
+      300,
+      scrollable: find.byType(Scrollable).first,
+    );
+    Focus.of(tester.element(find.text('管理'))).requestFocus();
+    await tester.pumpAndSettle();
+    expect(isFocused(manage), isTrue);
+
+    for (final library in ['纪录片', '电影']) {
+      await pressKey(tester, LogicalKeyboardKey.select);
+      expect(find.text('首页媒体库'), findsOneWidget);
+      // Hiding a library rebuilds the home rows behind this page.
+      await tester.tap(
+        find
+            .descendant(
+              of: find.ancestor(
+                of: find.text(library),
+                matching: find.byType(Row),
+              ),
+              matching: find.byTooltip('在首页隐藏'),
+            )
+            .first,
+      );
+      await tester.pumpAndSettle();
+      await tester.binding.handlePopRoute();
+      await tester.pumpAndSettle();
+      expect(find.text('首页媒体库'), findsNothing);
+      expect(isFocused(manage), isTrue, reason: 'after hiding $library');
+    }
+    expect(_strip(tester), ['电视剧', '音乐']);
+  });
+
   testWidgets('the 媒体库 tab still lists hidden libraries, marked', (
     tester,
   ) async {

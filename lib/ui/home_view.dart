@@ -53,6 +53,9 @@ class _HomeViewState extends State<HomeView> {
   bool _hiding = false;
   late final _homeLibraries = _scope.controller.preferences.homeLibraryChanges;
 
+  /// 管理 keeps one focus node while the rows around it are rebuilt.
+  final _manageFocus = FocusNode(debugLabel: '管理');
+
   BrowseScope get _scope => widget.scope;
   EmbyApi get _api => _scope.api;
   EmbyAccount get _account => _scope.account;
@@ -74,7 +77,39 @@ class _HomeViewState extends State<HomeView> {
   void dispose() {
     _homeLibraries.removeListener(_rearrange);
     _request?.cancel();
+    _manageFocus.dispose();
     super.dispose();
+  }
+
+  /// Opens 首页媒体库, then shows the remote back on 管理. Hiding a
+  /// library there reloads the rows above the button; while they load the
+  /// page is shorter and scrolls up, which leaves the focused button out of
+  /// sight once they are back.
+  Future<void> _manage() async {
+    await openHomeLibraries(
+      context,
+      controller: _scope.controller,
+      account: _account,
+      television: _scope.television,
+    );
+    if (!mounted || !_scope.television) return;
+    // The rows show their own failures.
+    await Future.wait([_views, _latest]).then<void>((_) {}, onError: (_) {});
+    if (!mounted) return;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted) return;
+      if (!_manageFocus.hasPrimaryFocus) _manageFocus.requestFocus();
+      final button = _manageFocus.context;
+      if (button != null) {
+        unawaited(
+          Scrollable.ensureVisible(
+            button,
+            duration: const Duration(milliseconds: 140),
+            alignmentPolicy: ScrollPositionAlignmentPolicy.keepVisibleAtEnd,
+          ),
+        );
+      }
+    });
   }
 
   CancelToken get _token => _request ??= CancelToken();
@@ -445,6 +480,8 @@ class _HomeViewState extends State<HomeView> {
                       scope: _scope,
                       libraries: views,
                       onOpen: widget.onLibrary,
+                      onManage: _manage,
+                      manageFocus: _manageFocus,
                       onMenu: administrators.allows(_account)
                           ? (library) =>
                                 showLibraryAdminMenu(context, _scope, library)

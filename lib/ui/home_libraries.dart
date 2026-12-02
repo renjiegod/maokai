@@ -87,6 +87,8 @@ class HomeLibraryStrip extends StatelessWidget {
     required this.libraries,
     required this.onOpen,
     this.onMenu,
+    this.onManage,
+    this.manageFocus,
   });
 
   final BrowseScope scope;
@@ -99,6 +101,12 @@ class HomeLibraryStrip extends StatelessWidget {
   /// administrator's library menu; null when there is none.
   final MediaSelection? onMenu;
 
+  /// Opens 首页媒体库 instead of the plain page, e.g. to restore the focus.
+  final Future<void> Function()? onManage;
+
+  /// The focus of 管理, kept by the home page across its rebuilds.
+  final FocusNode? manageFocus;
+
   @override
   Widget build(BuildContext context) => Column(
     crossAxisAlignment: CrossAxisAlignment.start,
@@ -107,13 +115,15 @@ class HomeLibraryStrip extends StatelessWidget {
         title: '媒体库',
         television: scope.television,
         trailing: TextButton.icon(
+          focusNode: manageFocus,
           onPressed: () => unawaited(
-            openHomeLibraries(
-              context,
-              controller: scope.controller,
-              account: scope.account,
-              television: scope.television,
-            ),
+            onManage?.call() ??
+                openHomeLibraries(
+                  context,
+                  controller: scope.controller,
+                  account: scope.account,
+                  television: scope.television,
+                ),
           ),
           icon: const Icon(Icons.tune_rounded, size: 18),
           label: const Text('管理'),
