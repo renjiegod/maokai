@@ -11,6 +11,8 @@ import 'package:maokai/playback/bif.dart';
 import 'package:maokai/playback/direct_media.dart';
 import 'package:maokai/playback/playback_controller.dart';
 import 'package:maokai/playback/player_engine.dart';
+import 'package:maokai/playback/player_panels.dart';
+import 'package:maokai/playback/seek_preview.dart';
 import 'package:maokai/playback/seek_thumbnails.dart';
 import 'package:maokai/ui/client_preferences.dart';
 import 'package:material_ui/material_ui.dart';
@@ -335,6 +337,275 @@ void main() {
       await pending;
       expect(h.thumbnails.available, isFalse);
       await h.close(disposed: true);
+    });
+  });
+
+  group('seek preview', () {
+    /// Thumbnails at 0, 10 and 20 seconds of a playing title, loaded and
+    /// decoded in real time since widget tests run in fake time.
+    Future<_Harness> playing(WidgetTester tester, _Server server) async =>
+        (await tester.runAsync(() async {
+          final h = _Harness(
+            server,
+            log: DiagnosticLog(),
+            delay: const Duration(minutes: 1),
+          );
+          await h.player.begin(resume: false);
+          h.emit(EngineState.playing);
+          await pumpEventQueue();
+          await h.thumbnails.prepare();
+          for (var i = 0; i < 3; i++) {
+            (await h.thumbnails.image(i))?.dispose();
+          }
+          return h;
+        }))!;
+
+    Widget seekBar(
+      SeekThumbnails thumbnails, {
+      Duration? target,
+      bool television = false,
+    }) => MaterialApp(
+      home: Scaffold(
+        body: Align(
+          alignment: Alignment.bottomCenter,
+          child: SizedBox(
+            width: 600,
+            child: SeekBarPreview(
+              thumbnails: thumbnails,
+              target: target,
+              duration: const Duration(seconds: 30),
+              television: television,
+              child: Slider(value: 0, max: 30000, onChanged: (_) {}),
+            ),
+          ),
+        ),
+      ),
+    );
+
+    testWidgets(
+      'shows the nearest thumbnail and the time above the seek position',
+      (tester) async {
+        tester.view.physicalSize = const Size(800, 600);
+        tester.view.devicePixelRatio = 1;
+        addTearDown(tester.view.reset);
+        final h = await playing(tester, _Server(bif([red, blue, red])));
+
+        await tester.pumpWidget(seekBar(h.thumbnails));
+        expect(find.byType(SeekPreviewCard), findsNothing);
+
+        await tester.pumpWidget(
+          seekBar(h.thumbnails, target: const Duration(seconds: 15)),
+        );
+        await tester.pump();
+        final card = find.byType(SeekPreviewCard);
+        expect(card, findsOneWidget);
+        expect(
+          find.descendant(of: card, matching: find.text('00:15')),
+          findsOneWidget,
+        );
+        final image = tester.widget<RawImage>(find.byType(RawImage)).image;
+        expect(image?.width, 16);
+        expect(image?.height, 9);
+        final bar = tester.getRect(find.byType(Slider));
+        final shown = tester.getRect(card);
+        // Centered over the thumb: the track starts 24 px into the bar.
+        expect(shown.center.dx, closeTo(bar.left + 24 + 0.5 * 552, 0.5));
+        expect(shown.width, 216);
+        expect(shown.bottom, lessThanOrEqualTo(bar.top));
+
+        // Near the end it stays within the bar.
+        await tester.pumpWidget(
+          seekBar(h.thumbnails, target: const Duration(seconds: 29)),
+        );
+        await tester.pump();
+        expect(tester.getRect(card).right, closeTo(bar.right, 0.5));
+        expect(find.text('00:29'), findsOneWidget);
+
+        await tester.pumpWidget(
+          seekBar(
+            h.thumbnails,
+            target: const Duration(seconds: 3),
+            television: true,
+          ),
+        );
+        await tester.pump();
+        expect(tester.getRect(card).width, 256);
+
+        await tester.pumpWidget(seekBar(h.thumbnails));
+        expect(find.byType(SeekPreviewCard), findsNothing);
+        expect(find.byType(Slider), findsOneWidget);
+        await tester.pumpWidget(const SizedBox());
+        await tester.runAsync(h.close);
+      },
+    );
+
+    testWidgets('a drag on the seek bar goes on when the preview appears', (
+      tester,
+    ) async {
+      final h = await playing(tester, _Server(bif([red, blue, red])));
+      Duration? target;
+      var changes = 0;
+      double? ended;
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: Center(
+              child: SizedBox(
+                width: 600,
+                child: StatefulBuilder(
+                  builder: (context, setState) => SeekBarPreview(
+                    thumbnails: h.thumbnails,
+                    target: target,
+                    duration: const Duration(seconds: 30),
+                    child: Slider(
+                      value: (target?.inMilliseconds ?? 0).toDouble(),
+                      max: 30000,
+                      onChanged: (value) {
+                        changes++;
+                        setState(
+                          () => target = Duration(milliseconds: value.round()),
+                        );
+                      },
+                      onChangeEnd: (value) {
+                        ended = value;
+                        setState(() => target = null);
+                      },
+                    ),
+                  ),
+                ),
+              ),
+            ),
+          ),
+        ),
+      );
+      final bar = tester.getRect(find.byType(Slider));
+      final drag = await tester.startGesture(
+        Offset(bar.left + 24, bar.center.dy),
+      );
+      await tester.pump();
+      await drag.moveBy(const Offset(138, 0));
+      await tester.pump();
+      expect(find.byType(SeekPreviewCard), findsOneWidget);
+      final midway = changes;
+      await drag.moveBy(const Offset(138, 0));
+      await tester.pump();
+      expect(changes, greaterThan(midway));
+      await drag.up();
+      await tester.pump();
+      // The same drag ends halfway along the 552 px track.
+      expect(ended, closeTo(15000, 300));
+      expect(find.byType(SeekPreviewCard), findsNothing);
+      await tester.pumpWidget(const SizedBox());
+      await tester.runAsync(h.close);
+    });
+
+    testWidgets('a phone swipe shows the thumbnail above the time', (
+      tester,
+    ) async {
+      final h = await playing(tester, _Server(bif([red, blue, red])));
+      final seeks = <Duration>[];
+      await tester.pumpWidget(
+        MaterialApp(
+          home: SizedBox(
+            width: 900,
+            height: 400,
+            child: PlayerGestureLayer(
+              scrubPreview: (target) =>
+                  SwipeSeekPreview(thumbnails: h.thumbnails, position: target),
+              onTap: () {},
+              position: () => Duration.zero,
+              duration: () => const Duration(seconds: 30),
+              canSeek: () => true,
+              volume: () => 0.5,
+              onSeek: seeks.add,
+              onTogglePlay: () {},
+              onBoost: (_) {},
+              onVolume: (_) {},
+            ),
+          ),
+        ),
+      );
+      final layer = tester.getRect(find.byType(PlayerGestureLayer));
+      final swipe = await tester.startGesture(layer.center);
+      // 90 px of 900 move 10 seconds; the touch slop is not counted.
+      await swipe.moveBy(const Offset(30, 0));
+      await swipe.moveBy(const Offset(90, 0));
+      await tester.pump();
+      await tester.pump();
+      final card = find.byType(SeekPreviewCard);
+      expect(card, findsOneWidget);
+      final pill = find.textContaining(RegExp(r'^00:1\d / 00:30$'));
+      expect(pill, findsOneWidget);
+      // The time is in the pill below, not repeated on the thumbnail.
+      expect(
+        find.descendant(of: card, matching: find.byType(Text)),
+        findsNothing,
+      );
+      expect(tester.getRect(card).bottom, lessThan(tester.getRect(pill).top));
+      await swipe.up();
+      await tester.pump();
+      expect(seeks.single.inSeconds, closeTo(10, 2));
+      expect(card, findsNothing);
+      // Lets the double-tap recognizer give up on the touch.
+      await tester.pump(const Duration(milliseconds: 500));
+      await tester.pumpWidget(const SizedBox());
+      await tester.runAsync(h.close);
+    });
+
+    testWidgets('without thumbnails the seek bar and swipe show none', (
+      tester,
+    ) async {
+      final h = await playing(tester, _Server(null));
+      expect(h.thumbnails.available, isFalse);
+      await tester.pumpWidget(
+        seekBar(h.thumbnails, target: const Duration(seconds: 15)),
+      );
+      await tester.pump();
+      expect(find.byType(SeekPreviewCard), findsNothing);
+      await tester.pumpWidget(
+        MaterialApp(
+          home: SwipeSeekPreview(
+            thumbnails: h.thumbnails,
+            position: const Duration(seconds: 15),
+          ),
+        ),
+      );
+      await tester.pump();
+      expect(find.byType(SeekPreviewCard), findsNothing);
+      await tester.pumpWidget(const SizedBox());
+      await tester.runAsync(h.close);
+    });
+
+    testWidgets('the playback setting switches thumbnails off and on', (
+      tester,
+    ) async {
+      final preferences = MemoryPreferenceStore();
+      final settings = SeekThumbnailSettings(preferences);
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(body: SeekThumbnailSwitch(settings: settings)),
+        ),
+      );
+      await tester.pump();
+      expect(find.text('进度条缩略图'), findsOneWidget);
+      expect(
+        tester.widget<SwitchListTile>(find.byType(SwitchListTile)).value,
+        isTrue,
+      );
+
+      await tester.tap(find.text('进度条缩略图'));
+      await tester.pump();
+      expect(settings.enabled, isFalse);
+      expect(
+        tester.widget<SwitchListTile>(find.byType(SwitchListTile)).value,
+        isFalse,
+      );
+      expect(preferences.values['seek_thumbnails'], 'false');
+
+      // A new start of the app reads the choice back.
+      final reloaded = SeekThumbnailSettings(preferences);
+      await reloaded.load();
+      expect(reloaded.enabled, isFalse);
     });
   });
 }

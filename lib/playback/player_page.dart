@@ -24,6 +24,8 @@ import 'player_engine.dart';
 import 'player_extras.dart';
 import 'player_panels.dart';
 import 'playback_remote.dart';
+import 'seek_preview.dart';
+import 'seek_thumbnails.dart';
 import 'sleep_timer.dart';
 
 class PlayerPage extends StatefulWidget {
@@ -103,10 +105,15 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
   late final PlaybackController _player;
   late final DanmakuSession _danmaku;
   late final OnlineSubtitleSession _online;
+  late final SeekThumbnails _thumbnails;
   late final PlaybackRemote _remote;
   late final Widget _surface;
   final _shortcutsFocus = FocusNode();
   final _playFocus = FocusNode();
+  final _seekFocus = FocusNode();
+
+  /// Seeks once the remote's keys rest while a thumbnail shows the target.
+  Timer? _seekCommit;
   Timer? _hideTimer;
   bool _controls = true;
   bool _fullscreen = false;
@@ -156,6 +163,7 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
       web: extras.web,
     )..start();
     _online = OnlineSubtitleSession(player: _player, extras: extras)..start();
+    _thumbnails = SeekThumbnails(player: _player)..start();
     _remote = PlaybackRemote(_player, close: _closeFromRemote);
     RemotePlayback.instance.attach(_remote);
     WidgetsBinding.instance.addPostFrameCallback((_) {
@@ -316,6 +324,12 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
       }
       return KeyEventResult.ignored;
     }
+    if (_tv && back && _scrub != null) {
+      // Back leaves a previewed seek without seeking.
+      _seekCommit?.cancel();
+      setState(() => _scrub = null);
+      return KeyEventResult.handled;
+    }
     if (_tv && back && _player.nextPrompt != null) {
       // On TV the card cannot be clicked, so Back dismisses it first.
       _player.dismissNext();
@@ -360,7 +374,15 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
     if ((!_controls || _desktop) &&
         (key == LogicalKeyboardKey.arrowLeft ||
             key == LogicalKeyboardKey.arrowRight)) {
-      _skip(key == LogicalKeyboardKey.arrowRight ? 10 : -10);
+      final seconds = key == LogicalKeyboardKey.arrowRight ? 10 : -10;
+      if (_tv &&
+          _thumbnails.available &&
+          _player.duration > Duration.zero &&
+          (_player.snapshot.seekable || _player.plan?.hls == true)) {
+        _remoteScrub(seconds);
+      } else {
+        _skip(seconds);
+      }
       return KeyEventResult.handled;
     }
     if (!_controls &&
@@ -641,40 +663,84 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
   }
 
   void _commitSeek(double value) {
+    _seekCommit?.cancel();
     setState(() => _scrub = null);
     unawaited(_player.seek(Duration(milliseconds: value.round())));
   }
 
+  /// Seeks to [value] from the remote: at once, or while a thumbnail shows
+  /// the target, once the keys rest so the viewer can look at it.
+  void _settleSeek(double value) {
+    _seekCommit?.cancel();
+    if (!_thumbnails.available) {
+      _commitSeek(value);
+      return;
+    }
+    _seekCommit = Timer(const Duration(milliseconds: 900), () {
+      final target = _scrub;
+      if (mounted && target != null) _commitSeek(target);
+    });
+  }
+
+  /// Left or Right on the TV remote with the controls hidden: shows the seek
+  /// bar with the thumbnail of the target and moves the focus to it.
+  void _remoteScrub(int seconds) {
+    final limit = _player.duration.inMilliseconds.toDouble();
+    final from = _scrub ?? _player.position.inMilliseconds.toDouble();
+    _reveal();
+    setState(() => _scrub = (from + seconds * 1000).clamp(0.0, limit));
+    _settleSeek(_scrub!);
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted && _controls) _seekFocus.requestFocus();
+    });
+  }
+
   Widget _progress(double value, double limit, bool canSeek) {
-    final slider = Slider(
-      value: value,
-      max: limit > 0 ? limit : 1,
-      secondaryTrackValue: _player.snapshot.buffered.inMilliseconds
-          .toDouble()
-          .clamp(0, limit),
-      onChanged: canSeek
-          ? (position) {
-              _armHide();
-              setState(() => _scrub = position);
-            }
-          : null,
-      onChangeEnd: canSeek ? _commitSeek : null,
+    final slider = SeekBarPreview(
+      thumbnails: _thumbnails,
+      target: _scrub == null ? null : Duration(milliseconds: _scrub!.round()),
+      duration: Duration(milliseconds: limit.round()),
+      television: _tv,
+      child: Slider(
+        value: value,
+        max: limit > 0 ? limit : 1,
+        secondaryTrackValue: _player.snapshot.buffered.inMilliseconds
+            .toDouble()
+            .clamp(0, limit),
+        onChanged: canSeek
+            ? (position) {
+                _armHide();
+                setState(() => _scrub = position);
+              }
+            : null,
+        onChangeEnd: canSeek ? _commitSeek : null,
+      ),
     );
     if (!_tv || !canSeek) return slider;
     return Focus(
+      focusNode: _seekFocus,
       onFocusChange: (focused) {
         if (mounted && !focused && _scrub != null) _commitSeek(_scrub!);
       },
       onKeyEvent: (_, event) {
         final key = event.logicalKey;
+        final scrub = _scrub;
+        if (scrub != null &&
+            event is KeyDownEvent &&
+            (key == LogicalKeyboardKey.select ||
+                key == LogicalKeyboardKey.enter)) {
+          _commitSeek(scrub);
+          return KeyEventResult.handled;
+        }
         if (key != LogicalKeyboardKey.arrowLeft &&
             key != LogicalKeyboardKey.arrowRight) {
           return KeyEventResult.ignored;
         }
         if (event is KeyUpEvent) {
           final position = _scrub;
-          if (position != null) _commitSeek(position);
+          if (position != null) _settleSeek(position);
         } else if (event is KeyDownEvent || event is KeyRepeatEvent) {
+          _seekCommit?.cancel();
           _armHide();
           final step = key == LogicalKeyboardKey.arrowRight ? 10000 : -10000;
           setState(() => _scrub = ((_scrub ?? value) + step).clamp(0, limit));
@@ -1004,6 +1070,10 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
                       ),
                     if (_touchGestures)
                       PlayerGestureLayer(
+                        scrubPreview: (target) => SwipeSeekPreview(
+                          thumbnails: _thumbnails,
+                          position: target,
+                        ),
                         onTap: _toggleControls,
                         position: () => _player.position,
                         duration: () => _player.duration,
@@ -1270,8 +1340,10 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
     RemotePlayback.instance.detach(_remote);
     WidgetsBinding.instance.removeObserver(this);
     _hideTimer?.cancel();
+    _seekCommit?.cancel();
     _shortcutsFocus.dispose();
     _playFocus.dispose();
+    _seekFocus.dispose();
     if (_touchGestures && (_fullscreen || _changingFullscreen)) {
       unawaited(_setAndroidFullscreen(false));
     } else if (_fullscreen) {
@@ -1279,6 +1351,7 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
     }
     _danmaku.dispose();
     _online.dispose();
+    _thumbnails.dispose();
     _player.dispose();
     super.dispose();
   }
