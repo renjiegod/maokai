@@ -3,6 +3,8 @@ import 'dart:convert';
 
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:maokai/dlna/dlna_player_page.dart';
+import 'package:maokai/dlna/renderer_service.dart';
 import 'package:maokai/emby/emby.dart';
 import 'package:maokai/playback/android_player.dart';
 import 'package:maokai/playback/player_engine.dart';
@@ -301,6 +303,35 @@ void main() {
     );
   });
 
+  testWidgets('the DLNA player shows cast videos in the style', (tester) async {
+    final store = SubtitleStyleStore(
+      MemoryPreferenceStore()..values[_key] = jsonEncode(_styled.toJson()),
+    );
+    final engine = _Engine();
+    await tester.pumpWidget(
+      MaterialApp(
+        home: DlnaPlayerPage(
+          media: DlnaMedia(
+            uri: Uri.parse('http://192.168.1.20:8080/video.mp4'),
+            metadata: '',
+          ),
+          engine: engine,
+          subtitleStyle: store,
+        ),
+      ),
+    );
+    await tester.pump();
+    expect(engine.opened, isTrue);
+    expect(engine.styles, [_styled]);
+
+    await store.update(_styled.lowered());
+    expect(engine.styles.last, _styled.lowered());
+
+    await tester.pumpWidget(const SizedBox());
+    await store.reset();
+    expect(engine.styles, hasLength(2));
+  });
+
   testWidgets('without libass, Flutter draws mpv text in the style', (
     tester,
   ) async {
@@ -367,6 +398,7 @@ void main() {
 
 class _Engine extends PlayerEngine {
   final styles = <SubtitleStyle>[];
+  var opened = false;
 
   @override
   Future<void> subtitleStyle(SubtitleStyle style) async => styles.add(style);
@@ -377,7 +409,7 @@ class _Engine extends PlayerEngine {
   @override
   Future<Map<String, Object?>> capabilities() async => const {};
   @override
-  Future<void> open(PlayerOpen request) async {}
+  Future<void> open(PlayerOpen request) async => opened = true;
   @override
   Future<void> play() async {}
   @override

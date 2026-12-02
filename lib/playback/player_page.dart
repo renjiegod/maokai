@@ -25,6 +25,7 @@ import 'player_extras.dart';
 import 'player_panels.dart';
 import 'playback_remote.dart';
 import 'sleep_timer.dart';
+import 'subtitle_rendering.dart';
 
 class PlayerPage extends StatefulWidget {
   const PlayerPage({
@@ -103,6 +104,7 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
   late final PlaybackController _player;
   late final DanmakuSession _danmaku;
   late final OnlineSubtitleSession _online;
+  late final SubtitleStyleBinding _subtitleStyle;
   late final PlaybackRemote _remote;
   late final Widget _surface;
   final _shortcutsFocus = FocusNode();
@@ -156,6 +158,7 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
       web: extras.web,
     )..start();
     _online = OnlineSubtitleSession(player: _player, extras: extras)..start();
+    _subtitleStyle = SubtitleStyleBinding(engine, extras.subtitleStyle);
     _remote = PlaybackRemote(_player, close: _closeFromRemote);
     RemotePlayback.instance.attach(_remote);
     WidgetsBinding.instance.addPostFrameCallback((_) {
@@ -1279,6 +1282,7 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
     }
     _danmaku.dispose();
     _online.dispose();
+    _subtitleStyle.dispose();
     _player.dispose();
     super.dispose();
   }
