@@ -1118,7 +1118,7 @@ class PlaybackController extends ChangeNotifier {
 
   Future<void> toggle() async {
     if (_finished) {
-      await _load(item, Duration.zero, sourceId: plan?.source.id);
+      await _reopen(Duration.zero, play: true);
     } else {
       final playing = snapshot.state == EngineState.playing;
       _playWhenReady = !playing;
@@ -1129,14 +1129,32 @@ class PlaybackController extends ChangeNotifier {
     }
   }
 
+  /// Opens the title that played to its end again at [start]. Its session
+  /// with Emby ended with it, so it starts a new one.
+  Future<void> _reopen(Duration start, {required bool play}) => _load(
+    item,
+    start,
+    sourceId: plan?.source.id,
+    forceTranscode: _forced,
+    playWhenReady: play,
+  );
+
   Future<void> seek(Duration target) async {
-    if (plan == null || _finished) return;
+    if (plan == null) return;
     final bound = duration;
     final ms = target.inMilliseconds.clamp(
       0,
       bound > Duration.zero ? bound.inMilliseconds : 1 << 52,
     );
     final desired = Duration(milliseconds: ms);
+    if (_finished) {
+      // After the end the player waits like a paused one, and a seek while
+      // paused stays paused: the title opens at [desired] until play.
+      if (bound <= Duration.zero || desired < bound) {
+        await _reopen(desired, play: false);
+      }
+      return;
+    }
     final relative = desired - _resumeOffset;
     if (snapshot.seekable && relative >= Duration.zero) {
       _pendingSeek = desired;
