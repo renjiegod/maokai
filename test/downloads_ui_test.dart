@@ -222,10 +222,22 @@ void main() {
     await tester.pumpWidget(
       MaterialApp(
         theme: maokaiTheme(television: true),
-        home: DownloadsPage(controller: harness.controller, account: _home),
+        home: DownloadsPage(
+          controller: harness.controller,
+          account: _home,
+          television: true,
+        ),
       ),
     );
     await tester.pumpAndSettle();
+    // The page opens on its first title rather than on nothing.
+    final first = find
+        .descendant(of: find.byType(TabBarView), matching: find.byType(InkWell))
+        .first;
+    expect(
+      FocusManager.instance.primaryFocus?.context,
+      find.descendant(of: first, matching: find.byType(Focus)).evaluate().first,
+    );
 
     /// The tooltip of the focused button, and whether it sits on [row]'s
     /// line.

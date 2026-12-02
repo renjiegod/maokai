@@ -201,7 +201,7 @@ class _LibrariesViewState extends State<LibrariesView> {
         const SizedBox(height: 22),
         // Downloads and network shares need no Emby library, so they stay
         // reachable when the libraries fail to load.
-        DownloadsEntry(account: widget.account),
+        DownloadsEntry(account: widget.account, television: widget.television),
         const SizedBox(height: 18),
         NetworkStorageEntry(
           account: widget.account,

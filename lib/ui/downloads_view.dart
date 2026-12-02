@@ -123,9 +123,14 @@ Future<void> _attempt(
 
 /// The 已下载 entry on the 媒体库 page. It works without a connection.
 class DownloadsEntry extends ConsumerStatefulWidget {
-  const DownloadsEntry({super.key, required this.account});
+  const DownloadsEntry({
+    super.key,
+    required this.account,
+    this.television = false,
+  });
 
   final EmbyAccount account;
+  final bool television;
 
   @override
   ConsumerState<DownloadsEntry> createState() => _DownloadsEntryState();
@@ -160,6 +165,7 @@ class _DownloadsEntryState extends ConsumerState<DownloadsEntry> {
               builder: (_) => DownloadsPage(
                 controller: controller,
                 account: widget.account,
+                television: widget.television,
               ),
             ),
           ),
@@ -214,6 +220,7 @@ class DownloadsPage extends StatefulWidget {
     required this.controller,
     required this.account,
     this.initialTab = 0,
+    this.television = false,
   });
 
   final AppController controller;
@@ -221,6 +228,9 @@ class DownloadsPage extends StatefulWidget {
 
   /// 0 for 已下载, 1 for 下载管理.
   final int initialTab;
+
+  /// Puts the remote on the first title or task as the page opens.
+  final bool television;
 
   @override
   State<DownloadsPage> createState() => _DownloadsPageState();
@@ -268,10 +278,12 @@ class _DownloadsPageState extends State<DownloadsPage> {
                       _OfflineLibrary(
                         controller: widget.controller,
                         account: widget.account,
+                        autofocus: widget.television && widget.initialTab == 0,
                       ),
                       _DownloadQueue(
                         controller: widget.controller,
                         account: widget.account,
+                        autofocus: widget.television && widget.initialTab == 1,
                       ),
                     ],
                   ),
@@ -283,10 +295,15 @@ class _DownloadsPageState extends State<DownloadsPage> {
 }
 
 class _OfflineLibrary extends StatelessWidget {
-  const _OfflineLibrary({required this.controller, required this.account});
+  const _OfflineLibrary({
+    required this.controller,
+    required this.account,
+    required this.autofocus,
+  });
 
   final AppController controller;
   final EmbyAccount account;
+  final bool autofocus;
 
   @override
   Widget build(BuildContext context) {
@@ -321,11 +338,12 @@ class _OfflineLibrary extends StatelessWidget {
           style: const TextStyle(color: MaokaiColors.muted),
         ),
         const SizedBox(height: 12),
-        for (final group in ordered) ...[
+        for (final (index, group) in ordered.indexed) ...[
           _OfflineGroup(
             controller: controller,
             account: account,
             tasks: group..sort(OfflinePlayback.compareEpisodes),
+            autofocus: autofocus && index == 0,
           ),
           const SizedBox(height: 12),
         ],
@@ -340,11 +358,15 @@ class _OfflineGroup extends StatelessWidget {
     required this.controller,
     required this.account,
     required this.tasks,
+    required this.autofocus,
   });
 
   final AppController controller;
   final EmbyAccount account;
   final List<DownloadTask> tasks;
+
+  /// Focuses the movie, or the first episode.
+  final bool autofocus;
 
   @override
   Widget build(BuildContext context) {
@@ -412,6 +434,7 @@ class _OfflineGroup extends StatelessWidget {
                 children: [
                   Expanded(
                     child: InkWell(
+                      autofocus: autofocus,
                       onTap: () => _play(context, first),
                       child: heading,
                     ),
@@ -421,11 +444,12 @@ class _OfflineGroup extends StatelessWidget {
               ),
             if (series) ...[
               const SizedBox(height: 8),
-              for (final task in tasks)
+              for (final (index, task) in tasks.indexed)
                 Row(
                   children: [
                     Expanded(
                       child: InkWell(
+                        autofocus: autofocus && index == 0,
                         onTap: () => _play(context, task),
                         borderRadius: BorderRadius.circular(9),
                         child: Padding(
@@ -513,10 +537,17 @@ class _OfflineGroup extends StatelessWidget {
 }
 
 class _DownloadQueue extends StatelessWidget {
-  const _DownloadQueue({required this.controller, required this.account});
+  const _DownloadQueue({
+    required this.controller,
+    required this.account,
+    required this.autofocus,
+  });
 
   final AppController controller;
   final EmbyAccount account;
+
+  /// Focuses the first task's first button.
+  final bool autofocus;
 
   @override
   Widget build(BuildContext context) {
@@ -567,6 +598,7 @@ class _DownloadQueue extends StatelessWidget {
             account: account,
             task: task,
             first: index == 0,
+            autofocus: autofocus && index == 0,
           ),
           const SizedBox(height: 10),
         ],
@@ -581,12 +613,14 @@ class _QueueRow extends StatelessWidget {
     required this.account,
     required this.task,
     required this.first,
+    this.autofocus = false,
   });
 
   final AppController controller;
   final EmbyAccount account;
   final DownloadTask task;
   final bool first;
+  final bool autofocus;
 
   @override
   Widget build(BuildContext context) {
@@ -651,24 +685,28 @@ class _QueueRow extends StatelessWidget {
             ),
             if (task.active)
               IconButton(
+                autofocus: autofocus,
                 tooltip: '暂停',
                 onPressed: () => downloads.pause(task),
                 icon: const Icon(Icons.pause_rounded),
               )
             else if (state == DownloadState.paused)
               IconButton(
+                autofocus: autofocus,
                 tooltip: '继续',
                 onPressed: () => downloads.resume(task),
                 icon: const Icon(Icons.play_arrow_rounded),
               )
             else if (failed)
               IconButton(
+                autofocus: autofocus,
                 tooltip: '重试',
                 onPressed: () => downloads.resume(task),
                 icon: const Icon(Icons.refresh_rounded),
               )
             else if (task.accountKey == account.key)
               IconButton(
+                autofocus: autofocus,
                 tooltip: '播放',
                 onPressed: () => openOfflinePlayer(
                   context,
@@ -752,6 +790,7 @@ class DownloadButton extends StatefulWidget {
     required this.account,
     required this.item,
     this.mediaSourceId,
+    this.television = false,
   });
 
   final AppController controller;
@@ -760,6 +799,7 @@ class DownloadButton extends StatefulWidget {
 
   /// The version shown on the page; the first one when null.
   final String? mediaSourceId;
+  final bool television;
 
   @override
   State<DownloadButton> createState() => _DownloadButtonState();
@@ -901,6 +941,7 @@ class _DownloadButtonState extends State<DownloadButton> {
               controller: widget.controller,
               account: widget.account,
               initialTab: 1,
+              television: widget.television,
             ),
           ),
         );

@@ -1033,6 +1033,7 @@ class _MediaDetailPageState extends State<MediaDetailPage> {
                       account: _account,
                       item: item,
                       mediaSourceId: source?.id,
+                      television: widget.television,
                     ),
                 ] else if (_seriesId != null)
                   _seriesPlayButton(),
