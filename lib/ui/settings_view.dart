@@ -3,6 +3,7 @@ import 'package:material_ui/material_ui.dart';
 import '../danmaku/danmaku_settings_page.dart';
 import '../emby/emby.dart';
 import '../playback/engine_factory.dart';
+import '../playback/seek_preview.dart';
 import 'app_controller.dart';
 import 'app_lock_view.dart';
 import 'cloud_view.dart';
@@ -251,6 +252,7 @@ class _SettingsViewState extends State<SettingsView> {
                       ),
                     ),
             ),
+            const SeekThumbnailSwitch(),
             ListTile(
               contentPadding: EdgeInsets.zero,
               title: const Text('串流码率上限'),

@@ -637,6 +637,25 @@ class EmbyApi {
     );
   }
 
+  /// The video preview thumbnails Emby extracted for one version of an item,
+  /// as a BIF file. Emby answers with a BIF without frames, or 404, when it
+  /// has none; 320 is the width its thumbnail extraction produces.
+  Future<Uint8List> thumbnailBif(
+    EmbyAccount account,
+    String itemId, {
+    required String mediaSourceId,
+    int width = 320,
+    CancelToken? cancelToken,
+  }) => _call(
+    account,
+    'Videos/${_id(itemId)}/index.bif',
+    (response) => response.body,
+    endpoint: 'Videos/{itemId}/index.bif',
+    query: {'Width': width, 'MediaSourceId': mediaSourceId},
+    accept: 'application/octet-stream, */*',
+    cancelToken: cancelToken,
+  );
+
   Future<Uint8List?> _image(
     EmbyAccount account,
     String imageId,

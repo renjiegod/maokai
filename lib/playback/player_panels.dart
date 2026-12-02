@@ -1036,6 +1036,7 @@ class PlayerGestureLayer extends StatefulWidget {
     required this.onBoost,
     required this.onVolume,
     this.boostRate = PlaybackController.boostRate,
+    this.scrubPreview,
   });
 
   final VoidCallback onTap;
@@ -1048,6 +1049,10 @@ class PlayerGestureLayer extends StatefulWidget {
   final void Function(bool active) onBoost;
   final void Function(double value) onVolume;
   final double boostRate;
+
+  /// Shown above the time while a horizontal drag scrubs, e.g. a thumbnail
+  /// of the target.
+  final Widget Function(Duration target)? scrubPreview;
 
   /// Seconds one full-width horizontal drag moves.
   static const scrubSpan = 100;
@@ -1216,14 +1221,20 @@ class _PlayerGestureLayerState extends State<PlayerGestureLayer> {
                 ),
               if (scrub != null && origin != null)
                 Center(
-                  child: _GesturePill(
-                    icon: scrub >= origin
-                        ? Icons.fast_forward_rounded
-                        : Icons.fast_rewind_rounded,
-                    label:
-                        '${playerClock(scrub)} / ${playerClock(widget.duration())}',
-                    detail:
-                        '${scrub >= origin ? '+' : '−'}${(scrub - origin).abs().inSeconds} 秒',
+                  child: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      ?widget.scrubPreview?.call(scrub),
+                      _GesturePill(
+                        icon: scrub >= origin
+                            ? Icons.fast_forward_rounded
+                            : Icons.fast_rewind_rounded,
+                        label:
+                            '${playerClock(scrub)} / ${playerClock(widget.duration())}',
+                        detail:
+                            '${scrub >= origin ? '+' : '−'}${(scrub - origin).abs().inSeconds} 秒',
+                      ),
+                    ],
                   ),
                 ),
               if (volume != null)
