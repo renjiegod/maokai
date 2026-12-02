@@ -388,7 +388,6 @@ class _OfflineGroup extends StatelessWidget {
             ],
           ),
         ),
-        if (!series) ..._actions(context, first),
       ],
     );
     return Material(
@@ -403,53 +402,72 @@ class _OfflineGroup extends StatelessWidget {
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
+            // The buttons sit beside the row's tap target rather than in
+            // it, so a remote can move right onto them.
             if (series)
               heading
             else
-              InkWell(onTap: () => _play(context, first), child: heading),
+              Row(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Expanded(
+                    child: InkWell(
+                      onTap: () => _play(context, first),
+                      child: heading,
+                    ),
+                  ),
+                  ..._actions(context, first),
+                ],
+              ),
             if (series) ...[
               const SizedBox(height: 8),
               for (final task in tasks)
-                InkWell(
-                  onTap: () => _play(context, task),
-                  borderRadius: BorderRadius.circular(9),
-                  child: Padding(
-                    padding: const EdgeInsets.symmetric(vertical: 6),
-                    child: Row(
-                      children: [
-                        _LocalArtwork(
-                          path: task.thumbPath ?? task.posterPath,
-                          width: 96,
-                          height: 54,
-                        ),
-                        const SizedBox(width: 12),
-                        Expanded(
-                          child: Column(
-                            crossAxisAlignment: CrossAxisAlignment.start,
+                Row(
+                  children: [
+                    Expanded(
+                      child: InkWell(
+                        onTap: () => _play(context, task),
+                        borderRadius: BorderRadius.circular(9),
+                        child: Padding(
+                          padding: const EdgeInsets.symmetric(vertical: 6),
+                          child: Row(
                             children: [
-                              Text(
-                                episodeLabel(task.item, withName: true),
-                                maxLines: 2,
-                                overflow: TextOverflow.ellipsis,
+                              _LocalArtwork(
+                                path: task.thumbPath ?? task.posterPath,
+                                width: 96,
+                                height: 54,
                               ),
-                              const SizedBox(height: 3),
-                              Text(
-                                [
-                                  formatBytes(task.storedBytes),
-                                  ?_watched(task),
-                                ].join(' · '),
-                                style: const TextStyle(
-                                  color: MaokaiColors.muted,
-                                  fontSize: 12.5,
+                              const SizedBox(width: 12),
+                              Expanded(
+                                child: Column(
+                                  crossAxisAlignment: CrossAxisAlignment.start,
+                                  children: [
+                                    Text(
+                                      episodeLabel(task.item, withName: true),
+                                      maxLines: 2,
+                                      overflow: TextOverflow.ellipsis,
+                                    ),
+                                    const SizedBox(height: 3),
+                                    Text(
+                                      [
+                                        formatBytes(task.storedBytes),
+                                        ?_watched(task),
+                                      ].join(' · '),
+                                      style: const TextStyle(
+                                        color: MaokaiColors.muted,
+                                        fontSize: 12.5,
+                                      ),
+                                    ),
+                                  ],
                                 ),
                               ),
                             ],
                           ),
                         ),
-                        ..._actions(context, task),
-                      ],
+                      ),
                     ),
-                  ),
+                    ..._actions(context, task),
+                  ],
                 ),
             ],
           ],
