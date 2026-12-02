@@ -2,6 +2,7 @@ import 'package:material_ui/material_ui.dart';
 
 import '../danmaku/danmaku_settings_page.dart';
 import '../emby/emby.dart';
+import '../playback/anime4k_view.dart';
 import '../playback/engine_factory.dart';
 import '../playback/seek_preview.dart';
 import 'app_controller.dart';
@@ -307,6 +308,11 @@ class _SettingsViewState extends State<SettingsView> {
                   ],
                 ),
               ),
+            Anime4kSettingsEntry(
+              needsMpv:
+                  PlayerEngines.platform.android &&
+                  _controller.playerKernel == PlayerKernel.exoplayer,
+            ),
           ],
         ),
         const SizedBox(height: 17),

@@ -10,6 +10,7 @@ import '../storage/storage_models.dart';
 import '../storage/storage_playback.dart';
 import 'app_controller.dart';
 import 'media_detail.dart';
+import 'storage_prompts.dart';
 import 'theme.dart';
 import 'widgets.dart';
 
@@ -45,9 +46,13 @@ class StorageBrowserPage extends StatefulWidget {
   State<StorageBrowserPage> createState() => _StorageBrowserPageState();
 }
 
-class _StorageBrowserPageState extends State<StorageBrowserPage> {
+class _StorageBrowserPageState extends State<StorageBrowserPage>
+    with StoragePromptDialogs {
+  // Folder passwords are asked for over this page, also while the player is
+  // open on top of it.
   late final Future<StorageClient> _client = widget.storage.open(
     widget.connection,
+    prompts: this,
   );
   final _cache = <String, List<StorageEntry>>{};
   String _path = '/';

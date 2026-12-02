@@ -4,6 +4,7 @@ import 'package:flutter/widgets.dart';
 
 import '../emby/emby.dart';
 import '../subtitles/subtitle_style.dart';
+import 'anime4k.dart';
 
 enum EngineState { idle, buffering, playing, paused, ended, error }
 
@@ -195,6 +196,13 @@ abstract class PlayerEngine {
   /// Draws text subtitles in [style] from now on, also for titles opened
   /// later. Engines without a way to style subtitles ignore it.
   Future<void> subtitleStyle(SubtitleStyle style) async {}
+
+  /// Whether [anime4k] can run Anime4K shaders, which needs mpv.
+  bool get supportsAnime4k => false;
+
+  /// Runs the Anime4K shaders of [preset] on the video, or none when null.
+  Future<void> anime4k(Anime4kPreset? preset) async {}
+
   Future<bool> pictureInPicture() async => false;
   Future<void> selectAudio(String id);
   Future<void> selectSubtitle(String? id);

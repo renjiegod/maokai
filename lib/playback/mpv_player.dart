@@ -58,6 +58,8 @@ MediaKitSetup androidMpvSetup({SubtitleFont? subtitleFont}) => MediaKitSetup(
   capabilities: () async =>
       mpvCapabilities(await _deviceFacts(), libass: subtitleFont != null),
   unresponsiveMessage: 'mpv 内核暂时没有响应。可以稍后重试或改用 ExoPlayer。',
+  // Anime4K's shaders get every frame as an ordinary texture.
+  shaderHwdec: 'mediacodec-copy',
 );
 
 Future<Map<String, Object?>> _deviceFacts() async =>

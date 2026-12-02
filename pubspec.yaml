@@ -43,3 +43,6 @@ flutter:
   config:
     enable-swift-package-manager: false
   uses-material-design: true
+  assets:
+    # Anime4K v4.0.1 shaders for mpv (MIT, bloc97); see the LICENSE there.
+    - assets/anime4k/

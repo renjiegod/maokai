@@ -8,6 +8,7 @@ import 'package:maokai/emby/emby.dart';
 import 'package:maokai/storage/alist_client.dart';
 import 'package:maokai/storage/ftp_client.dart';
 import 'package:maokai/storage/natural_sort.dart';
+import 'package:maokai/storage/storage_client.dart';
 import 'package:maokai/storage/storage_models.dart';
 import 'package:maokai/storage/stream_server.dart';
 import 'package:maokai/storage/webdav_client.dart';
@@ -30,6 +31,32 @@ StorageConnection _connection(
   username: username,
   anonymous: anonymous,
 );
+
+/// Answers prompts from lists and records what was asked.
+class _Prompts implements StoragePrompts {
+  _Prompts({List<String?> folders = const [], List<String?> codes = const []})
+    : _folders = [...folders],
+      _codes = [...codes];
+
+  final List<String?> _folders;
+  final List<String?> _codes;
+  final folders = <({String folder, bool wrong})>[];
+
+  /// Whether each code asked for followed a refused one.
+  final codes = <bool>[];
+
+  @override
+  Future<String?> folderPassword(String folder, {required bool wrong}) async {
+    folders.add((folder: folder, wrong: wrong));
+    return _folders.removeAt(0);
+  }
+
+  @override
+  Future<String?> otpCode({required bool wrong}) async {
+    codes.add(wrong);
+    return _codes.removeAt(0);
+  }
+}
 
 void main() {
   group('natural sort', () {
@@ -248,12 +275,14 @@ void main() {
     late List<({String path, String? auth, Map<String, dynamic> body})> calls;
     late int logins;
     late bool expireOnce;
+    late bool lockedOut;
     final media = patternBytes(2048);
 
     setUp(() async {
       calls = [];
       logins = 0;
       expireOnce = false;
+      lockedOut = false;
       server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
       server.listen((request) async {
         final response = request.response;
@@ -280,18 +309,69 @@ void main() {
         calls.add((path: request.uri.path, auth: auth, body: body));
         Object reply;
         if (request.uri.path == '/api/auth/login') {
-          reply = body['password'] == 'secret'
-              ? {
-                  'code': 200,
-                  'message': 'success',
-                  'data': {'token': 'token-${++logins}'},
-                }
-              : {'code': 400, 'message': 'password is incorrect'};
+          if (lockedOut) {
+            reply = {
+              'code': 429,
+              'message':
+                  'Too many unsuccessful sign-in attempts have been made '
+                  'using an incorrect username or password, Try again later.',
+            };
+          } else if (body['password'] != 'secret') {
+            reply = {
+              'code': 400,
+              'message': 'username or password is incorrect',
+            };
+          } else if (body['username'] == 'otp-viewer' &&
+              body['otp_code'] != '123456') {
+            // AList answers a missing and a wrong code alike.
+            reply = {'code': 402, 'message': 'Invalid 2FA code'};
+          } else {
+            reply = {
+              'code': 200,
+              'message': 'success',
+              'data': {'token': 'token-${++logins}'},
+            };
+          }
         } else if (auth != 'token-$logins' && auth != null) {
           reply = {'code': 401, 'message': 'token is invalidated'};
         } else if (expireOnce) {
           expireOnce = false;
           reply = {'code': 401, 'message': 'token is expired'};
+        } else if ('${body['path']}'.startsWith('/加密')) {
+          // A folder whose password also covers its subfolders.
+          if (body['password'] != 'open-sesame') {
+            reply = {
+              'code': 403,
+              'message': 'password is incorrect or you have no permission',
+              'data': null,
+            };
+          } else if (request.uri.path == '/api/fs/list') {
+            reply = {
+              'code': 200,
+              'data': {
+                'total': 2,
+                'content': [
+                  {'name': '子目录', 'is_dir': true, 'size': 0, 'sign': ''},
+                  {
+                    'name': 'secret.mkv',
+                    'is_dir': false,
+                    'size': 2048,
+                    'sign': 'locked-sign',
+                  },
+                ],
+              },
+            };
+          } else {
+            reply = {
+              'code': 200,
+              'data': {
+                'name': 'secret.mkv',
+                'size': 2048,
+                'is_dir': false,
+                'sign': 'fresh-locked-sign',
+              },
+            };
+          }
         } else if (request.uri.path == '/api/fs/list') {
           final page = body['page'] as int;
           final perPage = body['per_page'] as int;
@@ -422,6 +502,222 @@ void main() {
       expect(logins, 0);
       expect(calls.map((call) => call.path), everyElement('/api/fs/list'));
       expect(calls.map((call) => call.auth), everyElement(isNull));
+    });
+
+    test(
+      'asks for a folder password, saves it and plays signed files inside',
+      () async {
+        final store = MemoryFolderPasswordStore();
+        final prompts = _Prompts(folders: ['open-sesame']);
+        final client = AListClient(
+          _connection(StorageProtocol.alist, server.port),
+          password: 'secret',
+          folderPasswords: store,
+          prompts: prompts,
+        );
+        addTearDown(client.close);
+
+        final entries = await client.list('/加密/');
+        expect(entries.map((entry) => entry.name), ['子目录', 'secret.mkv']);
+        expect(entries.last.sign, 'locked-sign');
+        expect(prompts.folders, [(folder: '/加密', wrong: false)]);
+        expect(store.passwords, {'/加密': 'open-sesame'});
+        expect(
+          calls
+              .where((call) => call.path == '/api/fs/list')
+              .map((call) => call.body['password']),
+          ['', 'open-sesame'],
+        );
+
+        // The password covers subfolders without asking again.
+        await client.list('/加密/子目录');
+        expect(prompts.folders, hasLength(1));
+        expect(calls.last.body['password'], 'open-sesame');
+
+        final published = await client.stream(entries.last);
+        expect(calls.lastWhere((call) => call.path == '/api/fs/get').body, {
+          'path': '/加密/secret.mkv',
+          'password': 'open-sesame',
+        });
+        final part = await fetch(published.url, range: 'bytes=0-9');
+        expect(part.status, 206);
+        expect(part.body, media.sublist(0, 10));
+        final download = Uri.parse(calls.last.path);
+        expect(download.pathSegments, ['d', '加密', 'secret.mkv']);
+        expect(download.queryParameters['sign'], 'fresh-locked-sign');
+        expect(calls.last.auth, isNull);
+
+        // A new client reads the saved password instead of asking.
+        final again = AListClient(
+          _connection(StorageProtocol.alist, server.port),
+          password: 'secret',
+          folderPasswords: store,
+          prompts: _Prompts(),
+        );
+        addTearDown(again.close);
+        expect(await again.list('/加密'), hasLength(2));
+      },
+    );
+
+    test('forgets a refused saved password and asks until one works', () async {
+      final store = MemoryFolderPasswordStore()..passwords['/加密'] = 'old';
+      final prompts = _Prompts(folders: ['typo', 'open-sesame']);
+      final client = AListClient(
+        _connection(StorageProtocol.alist, server.port),
+        password: 'secret',
+        folderPasswords: store,
+        prompts: prompts,
+      );
+      addTearDown(client.close);
+
+      expect(await client.list('/加密'), hasLength(2));
+      expect(prompts.folders, [
+        (folder: '/加密', wrong: true),
+        (folder: '/加密', wrong: true),
+      ]);
+      expect(
+        calls
+            .where((call) => call.path == '/api/fs/list')
+            .map((call) => call.body['password']),
+        ['old', 'typo', 'open-sesame'],
+      );
+      expect(store.passwords, {'/加密': 'open-sesame'});
+    });
+
+    test('a folder stays locked when nobody answers', () async {
+      final store = MemoryFolderPasswordStore();
+      final cancelled = AListClient(
+        _connection(StorageProtocol.alist, server.port),
+        password: 'secret',
+        folderPasswords: store,
+        prompts: _Prompts(folders: [null]),
+      );
+      addTearDown(cancelled.close);
+      await expectLater(
+        cancelled.list('/加密'),
+        throwsA(
+          isA<StorageFolderLocked>()
+              .having((error) => error.folder, 'folder', '/加密')
+              .having((error) => error.kind, 'kind', EmbyErrorKind.forbidden),
+        ),
+      );
+      expect(store.passwords, isEmpty);
+
+      final silent = AListClient(
+        _connection(StorageProtocol.alist, server.port),
+        password: 'secret',
+      );
+      addTearDown(silent.close);
+      await expectLater(
+        silent.list('/加密/子目录'),
+        throwsA(
+          isA<StorageFolderLocked>().having(
+            (error) => error.folder,
+            'folder',
+            '/加密/子目录',
+          ),
+        ),
+      );
+    });
+
+    test(
+      'signs in with a two-step code, asking again when the token expires',
+      () async {
+        final store = MemoryFolderPasswordStore();
+        final prompts = _Prompts(codes: ['123456', ' 123456 ']);
+        final client = AListClient(
+          _connection(
+            StorageProtocol.alist,
+            server.port,
+            username: 'otp-viewer',
+          ),
+          password: 'secret',
+          folderPasswords: store,
+          prompts: prompts,
+        );
+        addTearDown(client.close);
+
+        expect(await client.list('/影视'), hasLength(750));
+        final logins = calls
+            .where((call) => call.path == '/api/auth/login')
+            .map((call) => call.body['otp_code']);
+        expect(logins, ['', '123456']);
+        expect(prompts.codes, [false]);
+        expect(calls.last.auth, 'token-1');
+
+        // Renewing the token asks first instead of failing a sign-in.
+        expireOnce = true;
+        await client.list('/');
+        expect(
+          calls
+              .where((call) => call.path == '/api/auth/login')
+              .map((call) => call.body['otp_code']),
+          ['', '123456', '123456'],
+        );
+        expect(prompts.codes, [false, false]);
+        expect(calls.last.auth, 'token-2');
+        expect(store.passwords, isEmpty, reason: 'codes are never saved');
+      },
+    );
+
+    test('a refused two-step code asks again until cancelled', () async {
+      final prompts = _Prompts(codes: ['000000', null]);
+      final client = AListClient(
+        _connection(StorageProtocol.alist, server.port, username: 'otp-viewer'),
+        password: 'secret',
+        prompts: prompts,
+      );
+      addTearDown(client.close);
+      await expectLater(
+        client.list('/'),
+        throwsA(
+          isA<StorageException>()
+              .having((error) => error.kind, 'kind', EmbyErrorKind.unauthorized)
+              .having((error) => error.message, 'message', contains('两步验证')),
+        ),
+      );
+      expect(prompts.codes, [false, true]);
+      expect(
+        calls
+            .where((call) => call.path == '/api/auth/login')
+            .map((call) => call.body['otp_code']),
+        ['', '000000'],
+      );
+
+      final silent = AListClient(
+        _connection(StorageProtocol.alist, server.port, username: 'otp-viewer'),
+        password: 'secret',
+      );
+      addTearDown(silent.close);
+      await expectLater(
+        silent.list('/'),
+        throwsA(
+          isA<StorageException>().having(
+            (error) => error.message,
+            'message',
+            contains('两步验证'),
+          ),
+        ),
+      );
+    });
+
+    test('too many failed sign-ins ask to wait', () async {
+      lockedOut = true;
+      final client = AListClient(
+        _connection(StorageProtocol.alist, server.port),
+        password: 'secret',
+      );
+      addTearDown(client.close);
+      await expectLater(
+        client.list('/'),
+        throwsA(
+          isA<StorageException>().having(
+            (error) => error.message,
+            'message',
+            'AList 登录失败次数太多，请过几分钟再试。',
+          ),
+        ),
+      );
     });
 
     test('a wrong password reads as a sign-in failure', () async {

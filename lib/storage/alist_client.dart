@@ -11,11 +11,26 @@ import 'stream_server.dart';
 /// signed `/d/` download route.
 ///
 /// Without a username AList is used as a guest. Tokens last about two days;
-/// a 401 code signs in again once.
+/// a 401 code signs in again once. Accounts with two-step verification sign
+/// in with a code from [prompts], asked for again whenever the token has to
+/// be renewed; AList answers a missing or wrong code with 402.
+///
+/// Folders can have access passwords. AList refuses a missing or wrong one
+/// with code 403 and the same message it uses for folders the account may
+/// not see, so a refused folder is treated as locked: the client sends the
+/// password saved for the folder or the closest folder above it, asks
+/// [prompts] when there is none or it is refused, and saves the one AList
+/// accepts. Files in such folders come with signed download links.
 class AListClient extends ProxiedStorageClient {
-  AListClient(this.connection, {String? password, Dio? dio})
-    : _password = password ?? '',
-      _dio = dio ?? storageDio();
+  AListClient(
+    this.connection, {
+    String? password,
+    Dio? dio,
+    FolderPasswordStore? folderPasswords,
+    this.prompts,
+  }) : _password = password ?? '',
+       _dio = dio ?? storageDio(),
+       _folderStore = folderPasswords ?? MemoryFolderPasswordStore();
 
   static const pageSize = 500;
   static const _maxPages = 200;
@@ -23,9 +38,20 @@ class AListClient extends ProxiedStorageClient {
   final StorageConnection connection;
   final String _password;
   final Dio _dio;
+  final FolderPasswordStore _folderStore;
+
+  /// Asks for folder passwords and two-step codes; without it locked
+  /// folders fail with [StorageFolderLocked].
+  final StoragePrompts? prompts;
   HttpClient? _http;
   String? _token;
   Future<String>? _signingIn;
+  Map<String, String>? _folderPasswords;
+
+  /// Whether the account wants a two-step code. Once known, the code is
+  /// asked for before signing in, since AList counts each refused sign-in
+  /// towards locking the address out for a few minutes.
+  bool _needsOtp = false;
 
   bool get guest => connection.anonymous || connection.username.isEmpty;
 
@@ -47,13 +73,17 @@ class AListClient extends ProxiedStorageClient {
   );
 
   @override
-  Future<List<StorageEntry>> list(String path) async {
+  Future<List<StorageEntry>> list(String path) {
     final folder = normalizeStoragePath(path);
+    return _unlocked(folder, (password) => _list(folder, password));
+  }
+
+  Future<List<StorageEntry>> _list(String folder, String password) async {
     final entries = <StorageEntry>[];
     for (var page = 1; page <= _maxPages; page++) {
       final data = await _call('api/fs/list', {
         'path': folder,
-        'password': '',
+        'password': password,
         'page': page,
         'per_page': pageSize,
         'refresh': false,
@@ -88,7 +118,11 @@ class AListClient extends ProxiedStorageClient {
     final http = _http ??= HttpClient()
       ..connectionTimeout = const Duration(seconds: 12);
     // A fresh look-up gives the current signature and size.
-    final info = await _call('api/fs/get', {'path': file.path, 'password': ''});
+    final info = await _unlocked(
+      parentStoragePath(file.path),
+      (password) =>
+          _call('api/fs/get', {'path': file.path, 'password': password}),
+    );
     if (info['is_dir'] == true) {
       throw const StorageException(EmbyErrorKind.invalidInput, '这是一个文件夹。');
     }
@@ -120,6 +154,67 @@ class AListClient extends ProxiedStorageClient {
     _dio.close(force: true);
   }
 
+  /// Runs [request] with the access password for [folder]: the saved one
+  /// that covers it, else none. When AList refuses, a saved password for
+  /// this very folder is forgotten and [prompts] is asked until AList
+  /// accepts an answer, which is then saved, or the user cancels.
+  Future<T> _unlocked<T>(
+    String folder,
+    Future<T> Function(String password) request,
+  ) async {
+    final passwords = _folderPasswords ??= await _readFolderPasswords();
+    final saved = folderPasswordFor(passwords, folder);
+    var password = saved?.password ?? '';
+    var typed = false;
+    while (true) {
+      try {
+        final result = await request(password);
+        if (typed) {
+          passwords[folder] = password;
+          await _keep(() => _folderStore.save(folder, password));
+        }
+        return result;
+      } on _PasswordRefused {
+        final stale = !typed && saved?.folder == folder;
+        if (stale) {
+          passwords.remove(folder);
+          await _keep(() => _folderStore.forget(folder));
+        }
+        final answer = await prompts?.folderPassword(
+          folder,
+          wrong: typed || stale,
+        );
+        if (answer == null) {
+          throw StorageFolderLocked(
+            folder,
+            folder == '/'
+                ? 'AList 的根目录设置了访问密码，或这个账号无权访问。'
+                : '这个文件夹设置了访问密码，或这个账号无权访问。',
+          );
+        }
+        password = answer;
+        typed = true;
+      }
+    }
+  }
+
+  Future<Map<String, String>> _readFolderPasswords() async {
+    try {
+      return {...await _folderStore.read()};
+    } catch (_) {
+      // Unreadable secure storage only means asking again.
+      return {};
+    }
+  }
+
+  /// Saving or forgetting a folder password must not fail the request that
+  /// AList already answered; at worst the password is asked for again.
+  static Future<void> _keep(Future<void> Function() change) async {
+    try {
+      await change();
+    } catch (_) {}
+  }
+
   /// Calls an API that needs the user's token and returns its `data`.
   Future<Map<String, dynamic>> _call(
     String api,
@@ -140,33 +235,59 @@ class AListClient extends ProxiedStorageClient {
 
   Future<String> _signIn() => _signingIn ??= () async {
     try {
-      final reply = await _post('api/auth/login', {
-        'username': connection.username,
-        'password': _password,
-        'otp_code': '',
-      });
-      final code = _code(reply);
-      if (code != 200) {
-        throw switch (code) {
-          400 || 401 || 403 => const StorageException(
-            EmbyErrorKind.unauthorized,
-            'AList 用户名或密码错误。开启了两步验证的账号无法登录。',
-          ),
-          _ => _failure(code, reply['message']),
-        };
+      var wrong = false;
+      while (true) {
+        final otp = _needsOtp ? await _askOtp(wrong: wrong) : '';
+        final reply = await _post('api/auth/login', {
+          'username': connection.username,
+          'password': _password,
+          'otp_code': otp,
+        });
+        final code = _code(reply);
+        if (code == 402) {
+          // The code is missing or wrong; AList says the same for both.
+          wrong = _needsOtp;
+          _needsOtp = true;
+          continue;
+        }
+        if (code != 200) {
+          throw switch (code) {
+            400 || 401 || 403 => const StorageException(
+              EmbyErrorKind.unauthorized,
+              'AList 用户名或密码错误。',
+            ),
+            429 => const StorageException(
+              EmbyErrorKind.unauthorized,
+              'AList 登录失败次数太多，请过几分钟再试。',
+              statusCode: 429,
+            ),
+            _ => _failure(code, reply['message']),
+          };
+        }
+        final token = embyString(embyObject(reply['data'])['token']);
+        if (token == null) {
+          throw const StorageException(
+            EmbyErrorKind.invalidResponse,
+            'AList 没有返回登录令牌。',
+          );
+        }
+        return _token = token;
       }
-      final token = embyString(embyObject(reply['data'])['token']);
-      if (token == null) {
-        throw const StorageException(
-          EmbyErrorKind.invalidResponse,
-          'AList 没有返回登录令牌。',
-        );
-      }
-      return _token = token;
     } finally {
       _signingIn = null;
     }
   }();
+
+  Future<String> _askOtp({required bool wrong}) async {
+    final code = (await prompts?.otpCode(wrong: wrong))?.trim();
+    if (code == null || code.isEmpty) {
+      throw const StorageException(
+        EmbyErrorKind.unauthorized,
+        '这个 AList 账号开启了两步验证，需要输入验证码才能登录。',
+      );
+    }
+    return code;
+  }
 
   Future<Map<String, dynamic>> _post(
     String api,
@@ -215,11 +336,11 @@ class AListClient extends ProxiedStorageClient {
         guest ? 'AList 不允许游客访问，请填写用户名和密码。' : 'AList 登录已失效，请重试。',
         statusCode: 401,
       ),
-      403 => StorageException(
+      403 when detail != null && detail.toLowerCase().contains('password') =>
+        const _PasswordRefused(),
+      403 => const StorageException(
         EmbyErrorKind.forbidden,
-        detail != null && detail.toLowerCase().contains('password')
-            ? '这个文件夹设置了访问密码，暂不支持。'
-            : '没有权限访问这个位置。',
+        '没有权限访问这个位置。',
         statusCode: 403,
       ),
       404 => const StorageException(
@@ -238,4 +359,11 @@ class AListClient extends ProxiedStorageClient {
               ),
     };
   }
+}
+
+/// AList refused a folder: its access password is missing or wrong, or the
+/// account may not see it.
+class _PasswordRefused extends StorageException {
+  const _PasswordRefused()
+    : super(EmbyErrorKind.forbidden, '这个文件夹设置了访问密码。', statusCode: 403);
 }

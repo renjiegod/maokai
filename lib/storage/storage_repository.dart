@@ -5,6 +5,7 @@ import 'package:uuid/uuid.dart';
 
 import '../security/credential_store.dart';
 import '../ui/client_preferences.dart';
+import 'storage_client.dart';
 import 'storage_models.dart';
 
 /// Where connection passwords are kept, replaceable in tests.
@@ -46,7 +47,7 @@ class MemorySecretStore implements SecretStore {
 typedef _StorageCredentials = ({String username, String? password});
 
 /// Saved network shares: names, addresses and order in the preferences, and
-/// usernames and passwords in secure storage.
+/// usernames, passwords and folder passwords in secure storage.
 class StorageRepository {
   StorageRepository({PreferenceStore? preferences, SecretStore? secrets})
     : _preferences = preferences ?? SharedPreferenceStore(),
@@ -60,6 +61,8 @@ class StorageRepository {
 
   static String passwordKey(String id) => 'network_storage.password.$id';
   static String _credentialsKey(String id) => 'network_storage.credentials.$id';
+  static String _folderPasswordsKey(String id) =>
+      'network_storage.folder_passwords.$id';
 
   static String newId() => const Uuid().v4();
 
@@ -106,9 +109,18 @@ class StorageRepository {
       _serial(() async {
         final stored = await _stored();
         final index = stored.indexWhere((entry) => entry.id == connection.id);
+        var moved = false;
         if (index < 0) {
           stored.add(connection);
         } else {
+          final old = stored[index];
+          moved =
+              old.protocol != connection.protocol ||
+              old.host != connection.host ||
+              old.port != connection.port ||
+              old.https != connection.https ||
+              normalizeStoragePath(old.path) !=
+                  normalizeStoragePath(connection.path);
           stored[index] = connection;
         }
         final previous = await _readCredentials(connection.id);
@@ -131,6 +143,9 @@ class StorageRepository {
           }
           rethrow;
         }
+        // Folder passwords belong to the server's folders; another address
+        // must not receive them.
+        if (moved) await _secrets.delete(_folderPasswordsKey(connection.id));
       });
 
   Future<void> delete(String id) => _serial(() async {
@@ -139,6 +154,44 @@ class StorageRepository {
     await _write(stored);
     await _secrets.delete(_credentialsKey(id));
     await _secrets.delete(passwordKey(id));
+    await _secrets.delete(_folderPasswordsKey(id));
+  });
+
+  /// The folder access passwords saved for connection [id], such as those of
+  /// AList folders.
+  FolderPasswordStore folderPasswords(String id) => _FolderPasswords(this, id);
+
+  /// Forgets every folder password saved for connection [id].
+  Future<void> forgetFolderPasswords(String id) =>
+      _serial(() => _secrets.delete(_folderPasswordsKey(id)));
+
+  Future<Map<String, String>> _readFolderPasswords(String id) async {
+    final raw = await _secrets.read(_folderPasswordsKey(id));
+    if (raw == null) return {};
+    try {
+      final decoded = jsonDecode(raw);
+      if (decoded is! Map) return {};
+      return {
+        for (final entry in decoded.entries)
+          if (entry.key is String && entry.value is String)
+            normalizeStoragePath(entry.key as String): entry.value as String,
+      };
+    } on FormatException {
+      return {};
+    }
+  }
+
+  Future<void> _changeFolderPasswords(
+    String id,
+    void Function(Map<String, String> passwords) change,
+  ) => _serial(() async {
+    final passwords = await _readFolderPasswords(id);
+    change(passwords);
+    if (passwords.isEmpty) {
+      await _secrets.delete(_folderPasswordsKey(id));
+    } else {
+      await _secrets.write(_folderPasswordsKey(id), jsonEncode(passwords));
+    }
   });
 
   Future<void> setPinned(String id, bool pinned) => _serial(() async {
@@ -213,4 +266,27 @@ class StorageRepository {
     _queue = result.then((_) {}, onError: (Object _) {});
     return result;
   }
+}
+
+class _FolderPasswords implements FolderPasswordStore {
+  _FolderPasswords(this._repository, this._id);
+
+  final StorageRepository _repository;
+  final String _id;
+
+  @override
+  Future<Map<String, String>> read() => _repository._readFolderPasswords(_id);
+
+  @override
+  Future<void> save(String folder, String password) =>
+      _repository._changeFolderPasswords(
+        _id,
+        (passwords) => passwords[normalizeStoragePath(folder)] = password,
+      );
+
+  @override
+  Future<void> forget(String folder) => _repository._changeFolderPasswords(
+    _id,
+    (passwords) => passwords.remove(normalizeStoragePath(folder)),
+  );
 }

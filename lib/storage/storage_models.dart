@@ -288,6 +288,15 @@ class StorageException extends EmbyException {
   const StorageException(super.kind, super.message, {super.statusCode});
 }
 
+/// A folder that needs its access password, which was not given.
+class StorageFolderLocked extends StorageException {
+  const StorageFolderLocked(this.folder, String message)
+    : super(EmbyErrorKind.forbidden, message, statusCode: 403);
+
+  /// The folder that asked for the password.
+  final String folder;
+}
+
 /// Rejects text that would break a protocol line, such as FTP commands.
 bool hasControlCharacters(String value) =>
     value.codeUnits.any((unit) => unit < 0x20 || unit == 0x7f);
