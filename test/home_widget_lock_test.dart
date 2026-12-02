@@ -248,7 +248,11 @@ void main() {
     widget.followLock(lock);
     api.gate = Completer<void>();
     widget.share(api, _home, [_movie]);
-    await pumpEventQueue();
+    // The poster request follows real file I/O, which pumpEventQueue does
+    // not wait for when the whole suite runs in parallel.
+    for (var i = 0; i < 200 && api.images.isEmpty; i++) {
+      await Future<void>.delayed(const Duration(milliseconds: 5));
+    }
     expect(api.images, ['m1']);
 
     await lock.enable(LockMethod.pin, '2468');
