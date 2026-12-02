@@ -810,6 +810,14 @@ void main() {
     expect(_focused(tester, name), isTrue);
     await _press(tester, LogicalKeyboardKey.select);
     expect(find.widgetWithText(AlertDialog, '名称'), findsOneWidget);
+    // Down leaves the text field for the dialog's buttons, up goes back.
+    await _press(tester, LogicalKeyboardKey.arrowDown);
+    expect(_focused(tester, find.text('取消')), isTrue);
+    await _press(tester, LogicalKeyboardKey.arrowUp);
+    expect(
+      tester.widget<EditableText>(find.byType(EditableText)).focusNode.hasFocus,
+      isTrue,
+    );
     await tester.enterText(find.byType(TextField), '盗梦空间');
     await tester.testTextInput.receiveAction(TextInputAction.done);
     await tester.pumpAndSettle();

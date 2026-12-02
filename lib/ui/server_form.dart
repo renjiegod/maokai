@@ -6,6 +6,7 @@ import '../diagnostics.dart';
 import '../emby/emby.dart';
 import 'app_controller.dart';
 import 'cloud_view.dart';
+import 'storage_prompts.dart' show DpadTextField;
 import 'theme.dart';
 import 'update_view.dart';
 import 'widgets.dart';
@@ -487,17 +488,20 @@ class _TvFieldEditorState extends State<_TvFieldEditor> {
     title: Text(widget.label),
     content: SizedBox(
       width: 440,
-      child: TextField(
-        controller: _input,
-        autofocus: true,
-        obscureText: widget.secret,
-        enableSuggestions: !widget.secret,
-        autocorrect: false,
-        keyboardType: widget.keyboard,
-        inputFormatters: widget.inputFormatters,
-        textInputAction: TextInputAction.done,
-        onSubmitted: (_) => _accept(),
-        decoration: InputDecoration(hintText: widget.hint),
+      // Once Back hides the keyboard, down reaches 取消 and 完成.
+      child: DpadTextField(
+        child: TextField(
+          controller: _input,
+          autofocus: true,
+          obscureText: widget.secret,
+          enableSuggestions: !widget.secret,
+          autocorrect: false,
+          keyboardType: widget.keyboard,
+          inputFormatters: widget.inputFormatters,
+          textInputAction: TextInputAction.done,
+          onSubmitted: (_) => _accept(),
+          decoration: InputDecoration(hintText: widget.hint),
+        ),
       ),
     ),
     actions: [

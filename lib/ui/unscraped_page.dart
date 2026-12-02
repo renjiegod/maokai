@@ -9,6 +9,7 @@ import 'package:material_ui/material_ui.dart';
 import '../diagnostics.dart';
 import '../emby/emby.dart';
 import 'navigation.dart';
+import 'storage_prompts.dart' show DpadTextField;
 import 'theme.dart';
 import 'widgets.dart';
 
@@ -1229,13 +1230,18 @@ class _FieldEditorState extends State<_FieldEditor> {
     title: Text(widget.label),
     content: SizedBox(
       width: 440,
-      child: TextField(
-        controller: _input,
-        autofocus: true,
-        keyboardType: widget.digits ? TextInputType.number : TextInputType.text,
-        inputFormatters: widget.formatters,
-        textInputAction: TextInputAction.done,
-        onSubmitted: (_) => _accept(),
+      // Once Back hides the keyboard, down reaches 取消 and 完成.
+      child: DpadTextField(
+        child: TextField(
+          controller: _input,
+          autofocus: true,
+          keyboardType: widget.digits
+              ? TextInputType.number
+              : TextInputType.text,
+          inputFormatters: widget.formatters,
+          textInputAction: TextInputAction.done,
+          onSubmitted: (_) => _accept(),
+        ),
       ),
     ),
     actions: [
