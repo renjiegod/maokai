@@ -660,6 +660,79 @@ void main() {
       },
     );
 
+    test('later clients go on with the kept token and ask for a code only when '
+        'AList rejects it', () async {
+      final tokens = MemoryTokenStore();
+      final connection = _connection(
+        StorageProtocol.alist,
+        server.port,
+        username: 'otp-viewer',
+      );
+      final first = AListClient(
+        connection,
+        password: 'secret',
+        tokens: tokens,
+        prompts: _Prompts(codes: ['123456']),
+      );
+      await first.list('/');
+      await first.close();
+      expect(tokens.token, 'token-1');
+      Iterable<Object?> logins() => calls
+          .where((call) => call.path == '/api/auth/login')
+          .map((call) => call.body['otp_code']);
+      expect(logins(), ['', '123456']);
+
+      final prompts = _Prompts(codes: ['123456']);
+      final second = AListClient(
+        connection,
+        password: 'secret',
+        tokens: tokens,
+        prompts: prompts,
+      );
+      addTearDown(second.close);
+      await second.list('/影视');
+      expect(logins(), hasLength(2), reason: 'no new sign-in');
+      expect(prompts.codes, isEmpty);
+      expect(calls.last.auth, 'token-1');
+
+      expireOnce = true;
+      await second.list('/');
+      expect(prompts.codes, [false]);
+      expect(logins(), ['', '123456', '', '123456']);
+      expect(tokens.token, 'token-2');
+      expect(calls.last.auth, 'token-2');
+    });
+
+    test('a rejected kept token is replaced by one sign-in', () async {
+      final tokens = MemoryTokenStore()..token = 'stale';
+      final client = AListClient(
+        _connection(StorageProtocol.alist, server.port),
+        password: 'secret',
+        tokens: tokens,
+      );
+      addTearDown(client.close);
+      // Both calls send the stale token and share the sign-in that follows.
+      await Future.wait([client.list('/'), client.list('/影视')]);
+      expect(logins, 1);
+      expect(tokens.token, 'token-1');
+      final lists = calls.where((call) => call.path == '/api/fs/list');
+      expect(lists.take(2).map((call) => call.auth), ['stale', 'stale']);
+      expect(lists.skip(2).map((call) => call.auth), everyElement('token-1'));
+    });
+
+    test('a guest keeps no token', () async {
+      final tokens = MemoryTokenStore();
+      final client = AListClient(
+        _connection(StorageProtocol.alist, server.port, anonymous: true),
+        tokens: tokens,
+      );
+      addTearDown(client.close);
+      await client.list('/');
+      expect(calls.map((call) => call.path), everyElement('/api/fs/list'));
+      expect(calls.map((call) => call.auth), everyElement(isNull));
+      expect(tokens.token, isNull);
+    });
+
     test('a refused two-step code asks again until cancelled', () async {
       final prompts = _Prompts(codes: ['000000', null]);
       final client = AListClient(

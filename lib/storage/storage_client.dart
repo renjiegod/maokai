@@ -60,6 +60,28 @@ class MemoryFolderPasswordStore implements FolderPasswordStore {
       passwords.remove(normalizeStoragePath(folder));
 }
 
+/// The sign-in token of one connection, kept from one client to the next,
+/// such as AList's, which lasts about two days.
+abstract interface class StorageTokenStore {
+  Future<String?> read();
+  Future<void> save(String token);
+  Future<void> forget();
+}
+
+/// Keeps a token for as long as the store lives, e.g. for a connection test.
+class MemoryTokenStore implements StorageTokenStore {
+  String? token;
+
+  @override
+  Future<String?> read() async => token;
+
+  @override
+  Future<void> save(String token) async => this.token = token;
+
+  @override
+  Future<void> forget() async => token = null;
+}
+
 /// The saved password that opens [path]: the one saved for it, else the one
 /// for the closest folder above it, as AList folder passwords can cover
 /// subfolders.
@@ -80,11 +102,15 @@ class MemoryFolderPasswordStore implements FolderPasswordStore {
 
 /// What a client gets besides its connection and password.
 class StorageClientOptions {
-  const StorageClientOptions({this.folderPasswords, this.prompts});
+  const StorageClientOptions({this.folderPasswords, this.tokens, this.prompts});
 
   /// Where folder passwords are saved; without it they last as long as the
   /// client.
   final FolderPasswordStore? folderPasswords;
+
+  /// Where a sign-in token is kept for the next client; without it the token
+  /// lasts as long as the client.
+  final StorageTokenStore? tokens;
 
   /// Asks the user for folder passwords and two-step codes; without it,
   /// such folders fail with [StorageFolderLocked] and such accounts cannot

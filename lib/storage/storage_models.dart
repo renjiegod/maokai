@@ -73,6 +73,17 @@ class StorageConnection {
         : '$bracketed:$port';
   }
 
+  /// Whether [other] signs in to the same account at the same address, so a
+  /// sign-in token issued for one works for the other.
+  bool sameAccount(StorageConnection other) =>
+      protocol == other.protocol &&
+      host == other.host &&
+      port == other.port &&
+      usesHttps == other.usesHttps &&
+      normalizeStoragePath(path) == normalizeStoragePath(other.path) &&
+      anonymous == other.anonymous &&
+      username == other.username;
+
   /// One line describing where the share is, e.g. `WebDAV · nas:5005/dav`.
   String get summary {
     final location = normalizeStoragePath(path);

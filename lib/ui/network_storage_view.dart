@@ -110,16 +110,23 @@ const desktopSmbHint =
 
 /// Lists the root of [connection] and describes the result for people.
 /// [prompts] answers what the share asks for while signing in; the time
-/// spent answering does not count towards [limit].
+/// spent answering does not count towards [limit]. The sign-in token, if
+/// any, goes to [tokens].
 Future<String> testStorageConnection(
   NetworkStorage storage,
   StorageConnection connection,
   String? password, {
   StoragePrompts? prompts,
+  StorageTokenStore? tokens,
   Duration limit = const Duration(seconds: 40),
 }) async {
   final timed = _TimedPrompts(prompts);
-  final client = storage.connect(connection, password, prompts: timed);
+  final client = storage.connect(
+    connection,
+    password,
+    prompts: timed,
+    tokens: tokens,
+  );
   try {
     final entries = await timed.limit(client.list('/'), limit);
     final folders = entries.where((entry) => entry.isDirectory).length;

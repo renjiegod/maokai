@@ -241,7 +241,9 @@ void main() {
           isFalse,
         );
         expect(setup.player.libass, isFalse);
-        expect(setup.video.vo, 'gpu');
+        // mpv falls back to no picture instead of refusing a title when it
+        // cannot draw, e.g. in the emulator.
+        expect(setup.video.vo, 'gpu,null');
         expect(setup.video.hwdec, isNull);
         expect(await setup.properties(), {
           'ao': 'audiotrack,opensles',

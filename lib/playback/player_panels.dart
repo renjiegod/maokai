@@ -6,6 +6,7 @@ import 'package:dio/dio.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../emby/emby.dart';
+import '../ui/detail_widgets.dart';
 import '../ui/widgets.dart';
 
 import 'dart:io';
@@ -407,10 +408,7 @@ class _EpisodesPanelState extends State<EpisodesPanel> {
             itemBuilder: (context, index) {
               final entry = queue[index];
               final playing = index == current;
-              final runtime = entry.runtimeTicks;
-              final minutes = runtime == null
-                  ? null
-                  : fromTicks(runtime).inMinutes;
+              final runtime = entry.runtimeTicks ?? 0;
               return _PanelRow(
                 selected: playing,
                 autofocus: widget.television && playing,
@@ -457,8 +455,7 @@ class _EpisodesPanelState extends State<EpisodesPanel> {
                             Text(
                               [
                                 if (playing) '正在播放',
-                                if (minutes != null && minutes > 0)
-                                  '$minutes 分钟',
+                                if (runtime >= 600000000) runtimeLabel(runtime),
                               ].join(' · '),
                               style: TextStyle(
                                 fontSize: 12,

@@ -258,6 +258,79 @@ void main() {
     expect(harness.controller.sleepPaused, isTrue);
   });
 
+  test(
+    'play after the end starts the title again from the beginning',
+    () async {
+      final transport = _Transport();
+      final harness = _Harness(transport, item: episode(1), queue: const []);
+      addTearDown(harness.close);
+      await harness.controller.begin(resume: false);
+      harness.emit(EngineState.playing, position: const Duration(minutes: 23));
+      await pumpEventQueue();
+      harness.emit(EngineState.ended, position: const Duration(minutes: 24));
+      await pumpEventQueue();
+
+      await harness.controller.toggle();
+      expect(harness.engine.opens, hasLength(2));
+      expect(harness.engine.opens.last.position, Duration.zero);
+      expect(harness.engine.opens.last.playWhenReady, isTrue);
+      expect(
+        transport.paths.where((path) => path.endsWith('/PlaybackInfo')),
+        hasLength(2),
+      );
+    },
+  );
+
+  test(
+    'a seek after the end opens the title there, paused until play',
+    () async {
+      final transport = _Transport();
+      final harness = _Harness(transport, item: episode(1), queue: const []);
+      addTearDown(harness.close);
+      await harness.controller.begin(resume: false);
+      harness.emit(EngineState.playing, position: const Duration(minutes: 23));
+      await pumpEventQueue();
+      harness.emit(EngineState.ended, position: const Duration(minutes: 24));
+      await pumpEventQueue();
+      Iterable<String> starts() =>
+          transport.paths.where((path) => path.endsWith('/Sessions/Playing'));
+      expect(starts(), hasLength(1));
+      expect(
+        transport.paths.where(
+          (path) => path.endsWith('/Sessions/Playing/Stopped'),
+        ),
+        hasLength(1),
+      );
+
+      // Nothing to open at the end itself.
+      await harness.controller.seek(const Duration(minutes: 30));
+      expect(harness.engine.opens, hasLength(1));
+
+      await harness.controller.seek(const Duration(minutes: 5));
+      expect(harness.engine.opens, hasLength(2));
+      final reopened = harness.engine.opens.last;
+      expect(reopened.position, const Duration(minutes: 5));
+      expect(reopened.playWhenReady, isFalse);
+      expect(harness.controller.position, const Duration(minutes: 5));
+      expect(harness.engine.seeks, isEmpty);
+
+      harness.emit(EngineState.paused, position: const Duration(minutes: 5));
+      await pumpEventQueue();
+      expect(harness.controller.loading, isFalse);
+      expect(harness.controller.position, const Duration(minutes: 5));
+      // The reopened title is a new playback session for Emby.
+      expect(starts(), hasLength(2));
+
+      await harness.controller.toggle();
+      expect(harness.engine.plays, 1);
+      expect(harness.engine.opens, hasLength(2));
+
+      // Seeks work as usual again.
+      await harness.controller.seek(const Duration(minutes: 8));
+      expect(harness.engine.seeks, [const Duration(minutes: 8)]);
+    },
+  );
+
   test('fit, boost and volume reach the engine and survive a reload', () async {
     final harness = _Harness(_Transport(), item: episode(1), queue: const []);
     addTearDown(harness.close);
@@ -633,6 +706,7 @@ class _Engine extends PlayerEngine {
   final volumes = <double>[];
   final fits = <VideoFit>[];
   int pauses = 0;
+  int plays = 0;
 
   @override
   Stream<PlayerSnapshot> get snapshots => events.stream;
@@ -643,7 +717,7 @@ class _Engine extends PlayerEngine {
   @override
   Future<void> open(PlayerOpen request) async => opens.add(request);
   @override
-  Future<void> play() async {}
+  Future<void> play() async => plays++;
   @override
   Future<void> pause() async => pauses++;
   @override

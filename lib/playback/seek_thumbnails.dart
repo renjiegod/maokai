@@ -211,11 +211,7 @@ class SeekThumbnails extends ChangeNotifier {
       }
       final file = bytes.isEmpty ? null : BifFile.parse(bytes);
       if (file == null || file.isEmpty) {
-        _record(
-          'bif_empty',
-          'Emby 还没有为这个版本生成进度条缩略图。',
-          context: {...context, 'responseBytes': bytes.length},
-        );
+        _recordNone({...context, 'responseBytes': bytes.length});
         return;
       }
       // The first frame gives the shape and shows that the frames decode.
@@ -249,6 +245,13 @@ class SeekThumbnails extends ChangeNotifier {
       if (error is EmbyException && error.kind == EmbyErrorKind.cancelled) {
         return;
       }
+      if (error is EmbyException && error.kind == EmbyErrorKind.notFound) {
+        // Emby's other way of saying the version has no thumbnails.
+        if (_isCurrent(revision)) {
+          _recordNone({...context, 'reason': 'not_found'});
+        }
+        return;
+      }
       if (_isCurrent(revision)) {
         // Emby request failures are already in the log with their route.
         failure = recordFailure(
@@ -265,6 +268,10 @@ class SeekThumbnails extends ChangeNotifier {
   }
 
   bool _isCurrent(int revision) => !_disposed && revision == _revision;
+
+  /// Notes that Emby has no thumbnails for the version, which is no failure.
+  void _recordNone(Map<String, Object?> context) =>
+      _record('bif_empty', 'Emby 还没有为这个版本生成进度条缩略图。', context: context);
 
   void _record(
     String code,

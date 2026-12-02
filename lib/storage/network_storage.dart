@@ -24,6 +24,7 @@ StorageClient createStorageClient(
     connection,
     password: password,
     folderPasswords: options.folderPasswords,
+    tokens: options.tokens,
     prompts: options.prompts,
   ),
   StorageProtocol.ftp => FtpStorageClient(connection, password: password),
@@ -55,8 +56,8 @@ class NetworkStorage {
   bool supports(StorageConnection connection) =>
       connection.protocol != StorageProtocol.smb || smbSupported;
 
-  /// A client for [connection] with its stored password and folder
-  /// passwords. [prompts] asks for what is missing.
+  /// A client for [connection] with its stored password, folder passwords
+  /// and sign-in token. [prompts] asks for what is missing.
   Future<StorageClient> open(
     StorageConnection connection, {
     StoragePrompts? prompts,
@@ -65,21 +66,24 @@ class NetworkStorage {
     await repository.password(connection.id),
     StorageClientOptions(
       folderPasswords: repository.folderPasswords(connection.id),
+      tokens: repository.tokens(connection.id),
       prompts: prompts,
     ),
   );
 
   /// A client for unsaved form values. Folder passwords it learns are not
-  /// saved.
+  /// saved; its sign-in token goes to [tokens], if given.
   StorageClient connect(
     StorageConnection connection,
     String? password, {
     StoragePrompts? prompts,
+    StorageTokenStore? tokens,
   }) => _clients(
     connection,
     password,
     StorageClientOptions(
       folderPasswords: MemoryFolderPasswordStore(),
+      tokens: tokens,
       prompts: prompts,
     ),
   );

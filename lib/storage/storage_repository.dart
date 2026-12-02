@@ -47,7 +47,8 @@ class MemorySecretStore implements SecretStore {
 typedef _StorageCredentials = ({String username, String? password});
 
 /// Saved network shares: names, addresses and order in the preferences, and
-/// usernames, passwords and folder passwords in secure storage.
+/// usernames, passwords, folder passwords and sign-in tokens in secure
+/// storage.
 class StorageRepository {
   StorageRepository({PreferenceStore? preferences, SecretStore? secrets})
     : _preferences = preferences ?? SharedPreferenceStore(),
@@ -63,6 +64,7 @@ class StorageRepository {
   static String _credentialsKey(String id) => 'network_storage.credentials.$id';
   static String _folderPasswordsKey(String id) =>
       'network_storage.folder_passwords.$id';
+  static String _tokenKey(String id) => 'network_storage.token.$id';
 
   static String newId() => const Uuid().v4();
 
@@ -104,16 +106,17 @@ class StorageRepository {
       );
 
   /// Adds or updates [connection]. An empty [password] removes the stored
-  /// one; null keeps it.
+  /// one; null keeps it. The sign-in token stays only while the address,
+  /// account and password stay the same.
   Future<void> save(StorageConnection connection, {String? password}) =>
       _serial(() async {
         final stored = await _stored();
         final index = stored.indexWhere((entry) => entry.id == connection.id);
+        final old = index < 0 ? null : stored[index];
         var moved = false;
-        if (index < 0) {
+        if (old == null) {
           stored.add(connection);
         } else {
-          final old = stored[index];
           moved =
               old.protocol != connection.protocol ||
               old.host != connection.host ||
@@ -124,11 +127,10 @@ class StorageRepository {
           stored[index] = connection;
         }
         final previous = await _readCredentials(connection.id);
-        final savedPassword =
-            password ??
-            (previous == null
-                ? await _secrets.read(passwordKey(connection.id))
-                : previous.password);
+        final previousPassword = previous == null
+            ? await _secrets.read(passwordKey(connection.id))
+            : previous.password;
+        final savedPassword = password ?? previousPassword;
         await _writeCredentials(connection.id, (
           username: connection.username,
           password: savedPassword?.isEmpty == true ? null : savedPassword,
@@ -146,6 +148,14 @@ class StorageRepository {
         // Folder passwords belong to the server's folders; another address
         // must not receive them.
         if (moved) await _secrets.delete(_folderPasswordsKey(connection.id));
+        // A token belongs to the account it signed in as, with that password.
+        if (old != null &&
+            (!old
+                    .copyWith(username: previous?.username ?? old.username)
+                    .sameAccount(connection) ||
+                (previousPassword ?? '') != (savedPassword ?? ''))) {
+          await _secrets.delete(_tokenKey(connection.id));
+        }
       });
 
   Future<void> delete(String id) => _serial(() async {
@@ -155,7 +165,12 @@ class StorageRepository {
     await _secrets.delete(_credentialsKey(id));
     await _secrets.delete(passwordKey(id));
     await _secrets.delete(_folderPasswordsKey(id));
+    await _secrets.delete(_tokenKey(id));
   });
+
+  /// The sign-in token kept for connection [id] from one client to the next,
+  /// such as AList's. It is not kept for a connection that is not saved.
+  StorageTokenStore tokens(String id) => _Tokens(this, id);
 
   /// The folder access passwords saved for connection [id], such as those of
   /// AList folders.
@@ -266,6 +281,32 @@ class StorageRepository {
     _queue = result.then((_) {}, onError: (Object _) {});
     return result;
   }
+}
+
+class _Tokens implements StorageTokenStore {
+  _Tokens(this._repository, this._id);
+
+  final StorageRepository _repository;
+  final String _id;
+
+  String get _key => StorageRepository._tokenKey(_id);
+
+  @override
+  Future<String?> read() =>
+      _repository._serial(() => _repository._secrets.read(_key));
+
+  @override
+  Future<void> save(String token) => _repository._serial(() async {
+    // A connection deleted meanwhile keeps nothing.
+    final stored = await _repository._stored();
+    if (stored.any((entry) => entry.id == _id)) {
+      await _repository._secrets.write(_key, token);
+    }
+  });
+
+  @override
+  Future<void> forget() =>
+      _repository._serial(() => _repository._secrets.delete(_key));
 }
 
 class _FolderPasswords implements FolderPasswordStore {

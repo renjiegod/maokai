@@ -3,6 +3,7 @@ import 'package:material_ui/material_ui.dart';
 
 import '../emby/emby.dart';
 import '../storage/network_storage.dart';
+import '../storage/storage_client.dart';
 import '../storage/storage_models.dart';
 import '../storage/storage_repository.dart';
 import 'network_storage_view.dart';
@@ -42,6 +43,14 @@ class _StorageConnectionFormState extends State<StorageConnectionForm> {
   var _errors = <String, String>{};
   bool _busy = false;
   bool _revealPassword = false;
+
+  /// The id of the connection, also while a new one is not saved yet.
+  late final _id = widget.initial?.id ?? StorageRepository.newId();
+
+  /// The values of the last 测试连接 and the sign-in token it got, which
+  /// the connection keeps if it is saved with the same values.
+  ({StorageConnection connection, String password, MemoryTokenStore tokens})?
+  _tested;
 
   /// How many AList folder passwords are saved for the edited connection.
   int _folderPasswords = 0;
@@ -220,7 +229,7 @@ class _StorageConnectionFormState extends State<StorageConnectionForm> {
   StorageConnection _connection() {
     final path = _path.text.trim();
     return StorageConnection(
-      id: widget.initial?.id ?? StorageRepository.newId(),
+      id: _id,
       name: _name.text.trim(),
       protocol: _protocol,
       host: _host.text.trim(),
@@ -246,6 +255,12 @@ class _StorageConnectionFormState extends State<StorageConnectionForm> {
     if (!widget.television) FocusManager.instance.primaryFocus?.unfocus();
     final connection = _connection();
     final password = _anonymous ? null : _password.text;
+    final tokens = MemoryTokenStore();
+    _tested = (
+      connection: connection,
+      password: password ?? '',
+      tokens: tokens,
+    );
     await showStorageTest(
       context,
       (prompts) => testStorageConnection(
@@ -253,6 +268,7 @@ class _StorageConnectionFormState extends State<StorageConnectionForm> {
         connection,
         password,
         prompts: prompts,
+        tokens: tokens,
       ),
     );
   }
@@ -260,11 +276,20 @@ class _StorageConnectionFormState extends State<StorageConnectionForm> {
   Future<void> _save() async {
     if (_busy || !_check()) return;
     setState(() => _busy = true);
+    final connection = _connection();
+    final password = _anonymous ? '' : _password.text;
+    final tested = _tested;
+    final repository = widget.storage.repository;
     try {
-      await widget.storage.repository.save(
-        _connection(),
-        password: _anonymous ? '' : _password.text,
-      );
+      await repository.save(connection, password: password);
+      // The first open goes on with the sign-in of a test of these values,
+      // e.g. without asking for another two-step code.
+      final token = tested?.tokens.token;
+      if (token != null &&
+          tested!.password == password &&
+          tested.connection.sameAccount(connection)) {
+        await repository.tokens(connection.id).save(token);
+      }
       if (mounted) Navigator.of(context).pop(true);
     } catch (error, stack) {
       final failure = recordFailure(

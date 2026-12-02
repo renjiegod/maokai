@@ -220,7 +220,7 @@ void main() {
     });
 
     for (final (name, server, code) in [
-      ('a missing file', _Server(null), 'notFound'),
+      ('a missing file', _Server(null), 'bif_empty'),
       ('a server error', _Server(bif([red]), status: 500), 'server'),
       ('a file without frames', _Server(bif(const [])), 'bif_empty'),
       ('an empty response', _Server(Uint8List(0)), 'bif_empty'),
@@ -254,6 +254,8 @@ void main() {
               .readAsString();
           expect(logged, contains('"code":"$code"'));
           expect(logged, isNot(contains(account.token)));
+          // A version without thumbnails is no failed Emby request.
+          expect(logged, isNot(contains('"code":"notFound"')));
           await h.close();
         },
       );
