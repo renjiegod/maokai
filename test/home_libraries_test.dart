@@ -169,7 +169,7 @@ void main() {
     expect(find.text('首页已隐藏'), findsNWidgets(4));
   });
 
-  testWidgets('on TV Back from 首页媒体库 returns to 管理', (tester) async {
+  testWidgets('on TV Back from 首页媒体库 returns to 管理, in sight', (tester) async {
     final preferences = ClientPreferences(MemoryPreferenceStore());
     await pumpScope(
       tester,
@@ -182,7 +182,13 @@ void main() {
         ),
       ),
       television: true,
-      setup: _setup,
+      setup: (api) {
+        _setup(api);
+        // Rows above 媒体库, so that it sits well below the first screen.
+        api
+          ..resumeItems = [_added('r1', '盗梦空间', 'Movie', 3)]
+          ..nextUpItems = [_added('n1', '第二集', 'Episode', 4)];
+      },
       preferences: preferences,
     );
     final manage = find.widgetWithText(TextButton, '管理');
@@ -193,30 +199,46 @@ void main() {
     );
     Focus.of(tester.element(find.text('管理'))).requestFocus();
     await tester.pumpAndSettle();
-    expect(isFocused(manage), isTrue);
 
-    for (final library in ['纪录片', '电影']) {
+    /// 管理 has the focus, shows on the screen, and the remote moves on.
+    Future<void> onManage(String reason) async {
+      expect(isFocused(manage), isTrue, reason: reason);
+      final screen = tester.getRect(find.byType(HomeView));
+      expect(screen.contains(tester.getCenter(manage)), isTrue, reason: reason);
+      await pressKey(tester, LogicalKeyboardKey.arrowUp);
+      expect(isFocused(manage), isFalse, reason: '$reason: up moves on');
+      await pressKey(tester, LogicalKeyboardKey.arrowDown);
+      if (!isFocused(manage)) {
+        Focus.of(tester.element(find.text('管理'))).requestFocus();
+        await tester.pumpAndSettle();
+      }
+    }
+
+    Finder control(String library, String tooltip) => find
+        .descendant(
+          of: find.ancestor(of: find.text(library), matching: find.byType(Row)),
+          matching: find.byTooltip(tooltip),
+        )
+        .first;
+
+    for (final (change, press) in [
+      ('hiding 纪录片', () => control('纪录片', '在首页隐藏')),
+      ('showing 纪录片', () => control('纪录片', '在首页显示')),
+      ('pinning 电视剧', () => control('电视剧', '置顶')),
+      ('hiding 电影', () => control('电影', '在首页隐藏')),
+      ('恢复默认', () => find.byTooltip('恢复默认')),
+    ]) {
       await pressKey(tester, LogicalKeyboardKey.select);
       expect(find.text('首页媒体库'), findsOneWidget);
-      // Hiding a library rebuilds the home rows behind this page.
-      await tester.tap(
-        find
-            .descendant(
-              of: find.ancestor(
-                of: find.text(library),
-                matching: find.byType(Row),
-              ),
-              matching: find.byTooltip('在首页隐藏'),
-            )
-            .first,
-      );
+      // Each change rebuilds the home rows behind this page.
+      await tester.tap(press());
       await tester.pumpAndSettle();
       await tester.binding.handlePopRoute();
       await tester.pumpAndSettle();
       expect(find.text('首页媒体库'), findsNothing);
-      expect(isFocused(manage), isTrue, reason: 'after hiding $library');
+      await onManage('after $change');
     }
-    expect(_strip(tester), ['电视剧', '音乐']);
+    expect(_strip(tester), ['电影', '电视剧', '纪录片', '音乐']);
   });
 
   testWidgets('the 媒体库 tab still lists hidden libraries, marked', (
