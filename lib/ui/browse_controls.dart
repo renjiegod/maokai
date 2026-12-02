@@ -5,6 +5,7 @@ import 'package:material_ui/material_ui.dart';
 
 import '../emby/emby.dart';
 import 'library_views.dart';
+import 'play_queue.dart';
 import 'theme.dart';
 
 /// One way to order a list.
@@ -464,6 +465,7 @@ class QueryCatalog extends StatefulWidget {
     this.trailing = const [],
     this.onMenu,
     this.autofocus = false,
+    this.onRandomPlay,
   });
 
   final EmbyApi api;
@@ -472,6 +474,10 @@ class QueryCatalog extends StatefulWidget {
 
   /// Focuses the first title once it loads.
   final bool autofocus;
+
+  /// Shows 随机播放, which plays random videos matching the current
+  /// filters.
+  final Future<void> Function(EmbyQuery query)? onRandomPlay;
 
   /// The starting query. A different query replaces the user's choices.
   final EmbyQuery query;
@@ -560,7 +566,11 @@ class _QueryCatalogState extends State<QueryCatalog> {
         narrowing: _query.narrowing,
         total: _total,
         leading: widget.leading,
-        trailing: widget.trailing,
+        trailing: [
+          ...widget.trailing,
+          if (widget.onRandomPlay case final play?)
+            RandomPlayButton(onPressed: () => play(_query)),
+        ],
       ),
       onTotal: (total) {
         if (mounted && total != _total) setState(() => _total = total);

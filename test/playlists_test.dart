@@ -4,50 +4,20 @@ import 'dart:math' as math;
 
 import 'package:dio/dio.dart';
 import 'package:flutter/services.dart';
-import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:maokai/diagnostics.dart';
 import 'package:maokai/emby/emby.dart';
 import 'package:maokai/playback/playback_controller.dart';
 import 'package:maokai/playback/player_engine.dart';
-import 'package:maokai/ui/app_controller.dart';
-import 'package:maokai/ui/client_preferences.dart';
 import 'package:maokai/ui/library_views.dart';
 import 'package:maokai/ui/media_detail.dart';
 import 'package:maokai/ui/navigation.dart';
 import 'package:maokai/ui/play_queue.dart';
 import 'package:maokai/ui/playlists_view.dart';
-import 'package:maokai/ui/theme.dart';
 import 'package:maokai/ui/widgets.dart';
 import 'package:material_ui/material_ui.dart';
 
-final _account = EmbyAccount(
-  serverId: 'server',
-  userId: 'user',
-  serverName: '家庭媒体库',
-  userName: 'Viewer',
-  token: 'token',
-  deviceId: 'device',
-  route: EmbyRoute(baseUri: Uri.parse('https://emby.example.com/emby/')),
-);
-
-EmbyItem _movie(String id, String name) => EmbyItem(
-  id: id,
-  name: name,
-  type: 'Movie',
-  productionYear: 2021,
-  runtimeTicks: 93000000000,
-);
-
-EmbyItem _episode(String id, int number) => EmbyItem(
-  id: id,
-  name: '第 $number 集',
-  type: 'Episode',
-  seriesName: '黑镜',
-  seasonNumber: 1,
-  episodeNumber: number,
-  runtimeTicks: 36000000000,
-);
+import 'library_fakes.dart';
 
 const _missing = EmbyItem(
   id: 'missing',
@@ -57,231 +27,39 @@ const _missing = EmbyItem(
   locationType: 'Virtual',
 );
 
-EmbyItem _playlist(String id, String name, {int? count}) =>
-    EmbyItem(id: id, name: name, type: 'Playlist', childCount: count);
-
 /// 沙丘 is in the list twice, and one episode has no file.
 List<EmbyPlaylistEntry> _weekend() => [
-  EmbyPlaylistEntry(item: _movie('m1', '沙丘'), entryId: 'e1'),
-  EmbyPlaylistEntry(item: _episode('ep3', 3), entryId: 'e2'),
+  EmbyPlaylistEntry(item: fakeMovie('m1', '沙丘'), entryId: 'e1'),
+  EmbyPlaylistEntry(item: fakeEpisode('ep3', 3), entryId: 'e2'),
   const EmbyPlaylistEntry(item: _missing, entryId: 'e3'),
-  EmbyPlaylistEntry(item: _movie('m2', '星际穿越'), entryId: 'e4'),
-  EmbyPlaylistEntry(item: _movie('m1', '沙丘'), entryId: 'e5'),
+  EmbyPlaylistEntry(item: fakeMovie('m2', '星际穿越'), entryId: 'e4'),
+  EmbyPlaylistEntry(item: fakeMovie('m1', '沙丘'), entryId: 'e5'),
 ];
-
-List<String> _ids(Iterable<EmbyItem> items) => [
-  for (final item in items) item.id,
-];
-
-class _Api extends EmbyApi {
-  _Api() : super(diagnostics: DiagnosticLog());
-
-  List<EmbyItem> lists = const [];
-  final entries = <String, List<EmbyPlaylistEntry>>{};
-  final details = <String, EmbyItem>{};
-  final created = <({String name, List<String> itemIds})>[];
-  final added = <({String playlistId, List<String> itemIds})>[];
-  final removed = <({String playlistId, List<String> entryIds})>[];
-
-  @override
-  Future<List<EmbyItem>> playlists(
-    EmbyAccount account, {
-    CancelToken? cancelToken,
-  }) async => lists;
-
-  @override
-  Future<({List<EmbyPlaylistEntry> entries, int? total})> playlistItems(
-    EmbyAccount account,
-    String playlistId, {
-    int startIndex = 0,
-    int limit = 200,
-    CancelToken? cancelToken,
-  }) async {
-    final all = entries[playlistId] ?? const <EmbyPlaylistEntry>[];
-    return (
-      entries: all.skip(startIndex).take(limit).toList(),
-      total: all.length,
-    );
-  }
-
-  @override
-  Future<String> createPlaylist(
-    EmbyAccount account,
-    String name, {
-    List<String> itemIds = const [],
-  }) async {
-    created.add((name: name, itemIds: itemIds));
-    lists = [...lists, _playlist('new-list', name, count: itemIds.length)];
-    return 'new-list';
-  }
-
-  @override
-  Future<void> addToPlaylist(
-    EmbyAccount account,
-    String playlistId,
-    List<String> itemIds,
-  ) async => added.add((playlistId: playlistId, itemIds: itemIds));
-
-  @override
-  Future<void> removeFromPlaylist(
-    EmbyAccount account,
-    String playlistId,
-    List<String> entryIds,
-  ) async {
-    removed.add((playlistId: playlistId, entryIds: entryIds));
-    entries[playlistId] = [
-      for (final entry in entries[playlistId] ?? const <EmbyPlaylistEntry>[])
-        if (!entryIds.contains(entry.entryId)) entry,
-    ];
-  }
-
-  @override
-  Future<EmbyItem> detail(
-    EmbyAccount account,
-    String itemId, {
-    CancelToken? cancelToken,
-  }) async =>
-      details[itemId] ??
-      (throw const EmbyException(EmbyErrorKind.notFound, 'missing'));
-
-  @override
-  Future<List<EmbyItem>> similar(
-    EmbyAccount account,
-    String itemId, {
-    int limit = 16,
-    CancelToken? cancelToken,
-  }) async => const [];
-
-  @override
-  Future<List<EmbyItem>> views(
-    EmbyAccount account, {
-    CancelToken? cancelToken,
-  }) async => const [];
-
-  @override
-  Future<Uint8List?> image(
-    EmbyAccount account,
-    EmbyItem item, {
-    String type = 'Primary',
-    int width = 320,
-    CancelToken? cancelToken,
-  }) async => null;
-}
-
-class _Store extends Fake implements EmbyStore {
-  @override
-  Future<int?> resumePoint(EmbyAccount account, String itemId) async => null;
-
-  @override
-  Future<void> saveResumePoint(
-    EmbyAccount account,
-    String itemId,
-    int positionTicks,
-  ) async {}
-
-  @override
-  Future<List<EmbyRoute>> routes(EmbyAccount account) async => const [];
-
-  @override
-  Future<void> close() async {}
-}
-
-typedef _Played = ({String item, List<String> queue});
-
-Future<_Api> _pump(
-  WidgetTester tester,
-  Widget Function(BrowseScope scope) page, {
-  bool television = false,
-  void Function(_Api api)? setup,
-}) async {
-  tester.view.devicePixelRatio = 1;
-  tester.view.physicalSize = television
-      ? const Size(1100, 760)
-      : const Size(1280, 900);
-  addTearDown(tester.view.resetDevicePixelRatio);
-  addTearDown(tester.view.resetPhysicalSize);
-  final api = _Api();
-  setup?.call(api);
-  final controller =
-      AppController(
-          api,
-          _Store(),
-          preferences: ClientPreferences(MemoryPreferenceStore()),
-        )
-        ..loading = false
-        ..account = _account
-        ..accounts = [_account]
-        ..externalRatings = false;
-  addTearDown(controller.dispose);
-  final scope = BrowseScope(
-    controller: controller,
-    account: _account,
-    television: television,
-  );
-  await tester.pumpWidget(
-    ProviderScope(
-      overrides: [appControllerProvider.overrideWithValue(controller)],
-      child: MaterialApp(
-        theme: maokaiTheme(television: television),
-        shortcuts: {
-          ...WidgetsApp.defaultShortcuts,
-          const SingleActivator(LogicalKeyboardKey.select):
-              const ActivateIntent(),
-        },
-        home: page(scope),
-      ),
-    ),
-  );
-  await tester.pumpAndSettle();
-  return api;
-}
-
-/// Whether the focused control is [finder] or inside it.
-bool _focused(Finder finder) {
-  final focus = FocusManager.instance.primaryFocus?.context;
-  return focus != null &&
-      find
-          .descendant(
-            of: finder,
-            matching: find.byElementPredicate((element) => element == focus),
-            matchRoot: true,
-          )
-          .evaluate()
-          .isNotEmpty;
-}
 
 Finder _row(String title) =>
     find.ancestor(of: find.text(title), matching: find.byType(FocusCard)).first;
 
 void main() {
-  final opener = playQueue;
-  final played = <_Played>[];
-
-  setUp(() {
-    played.clear();
-    playQueue = (context, scope, item, queue) async =>
-        played.add((item: item.id, queue: _ids(queue)));
-  });
-  tearDown(() => playQueue = opener);
+  final played = recordPlayedQueues();
 
   group('queues', () {
     test('skip what cannot play and keep the copy that was picked', () {
       final items = [for (final entry in _weekend()) entry.item];
 
-      expect(_ids(playableQueue(items)), ['m1', 'ep3', 'm2']);
-      expect(_ids(queueFrom(items, 0)), ['m1', 'ep3', 'm2']);
+      expect(itemIds(playableQueue(items)), ['m1', 'ep3', 'm2']);
+      expect(itemIds(queueFrom(items, 0)), ['m1', 'ep3', 'm2']);
       // The second 沙丘 plays last, after 星际穿越.
-      expect(_ids(queueFrom(items, 4)), ['ep3', 'm2', 'm1']);
+      expect(itemIds(queueFrom(items, 4)), ['ep3', 'm2', 'm1']);
     });
 
     test('shuffling keeps each title once and at most 100', () {
-      final many = [for (var i = 0; i < 150; i++) _movie('r$i', '影片 $i')];
+      final many = [for (var i = 0; i < 150; i++) fakeMovie('r$i', '影片 $i')];
 
       final shuffled = shuffledQueue(many, math.Random(7));
 
       expect(shuffled, hasLength(randomPlayLimit));
-      expect(_ids(shuffled).toSet(), hasLength(randomPlayLimit));
-      expect(_ids(shuffled), isNot(_ids(many.take(randomPlayLimit))));
+      expect(itemIds(shuffled).toSet(), hasLength(randomPlayLimit));
+      expect(itemIds(shuffled), isNot(itemIds(many.take(randomPlayLimit))));
       expect(shuffledQueue(many.take(3).toList()), hasLength(3));
     });
 
@@ -328,8 +106,8 @@ void main() {
         final engine = _Engine();
         final player = PlaybackController(
           api: api,
-          store: _Store(),
-          account: _account,
+          store: LibraryStore(),
+          account: libraryAccount,
           engine: engine,
           item: items[1],
           queue: queueFrom(items, 1),
@@ -342,7 +120,7 @@ void main() {
           api.close();
         });
 
-        expect(_ids(player.queue), ['m1', 'ep3', 'm2']);
+        expect(itemIds(player.queue), ['m1', 'ep3', 'm2']);
         expect(player.hasPrevious, isTrue);
         expect(player.nextItem?.id, 'm2');
 
@@ -366,11 +144,11 @@ void main() {
 
   testWidgets('a playlist plays in order, from a row or shuffled, and drops '
       'rows', (tester) async {
-    final api = await _pump(
+    final api = await pumpScope(
       tester,
       (scope) => PlaylistPage(
         scope: scope,
-        playlist: _playlist('weekend', '周末片单', count: 5),
+        playlist: fakePlaylist('weekend', '周末片单', count: 5),
       ),
       setup: (api) => api.entries['weekend'] = _weekend(),
     );
@@ -424,58 +202,58 @@ void main() {
 
   testWidgets('on TV the remote reaches every playlist control, and Back '
       'closes the menu first', (tester) async {
-    final api = await _pump(
+    final api = await pumpScope(
       tester,
       (scope) =>
-          PlaylistPage(scope: scope, playlist: _playlist('weekend', '周末片单')),
+          PlaylistPage(scope: scope, playlist: fakePlaylist('weekend', '周末片单')),
       television: true,
       setup: (api) => api.entries['weekend'] = [
-        EmbyPlaylistEntry(item: _movie('m1', '沙丘'), entryId: 'e1'),
-        EmbyPlaylistEntry(item: _episode('ep3', 3), entryId: 'e2'),
-        EmbyPlaylistEntry(item: _movie('m2', '星际穿越'), entryId: 'e3'),
+        EmbyPlaylistEntry(item: fakeMovie('m1', '沙丘'), entryId: 'e1'),
+        EmbyPlaylistEntry(item: fakeEpisode('ep3', 3), entryId: 'e2'),
+        EmbyPlaylistEntry(item: fakeMovie('m2', '星际穿越'), entryId: 'e3'),
       ],
     );
-    Future<void> press(LogicalKeyboardKey key) async {
-      await tester.sendKeyEvent(key);
-      await tester.pumpAndSettle();
-    }
+    Future<void> press(LogicalKeyboardKey key) => pressKey(tester, key);
 
-    expect(_focused(find.widgetWithText(FilledButton, '播放全部')), isTrue);
+    expect(isFocused(find.widgetWithText(FilledButton, '播放全部')), isTrue);
     await press(LogicalKeyboardKey.arrowRight);
-    expect(_focused(find.widgetWithText(OutlinedButton, '随机播放')), isTrue);
+    expect(isFocused(find.widgetWithText(OutlinedButton, '随机播放')), isTrue);
     await press(LogicalKeyboardKey.arrowDown);
-    expect(_focused(_row('沙丘')), isTrue);
+    expect(isFocused(_row('沙丘')), isTrue);
     await press(LogicalKeyboardKey.arrowDown);
-    expect(_focused(_row('黑镜')), isTrue);
+    expect(isFocused(_row('黑镜')), isTrue);
     await press(LogicalKeyboardKey.select);
     expect(played.single.item, 'ep3');
     expect(played.single.queue, ['m1', 'ep3', 'm2']);
-    expect(_focused(_row('黑镜')), isTrue, reason: 'kept after the reload');
+    expect(isFocused(_row('黑镜')), isTrue, reason: 'kept after the reload');
 
     await press(LogicalKeyboardKey.arrowRight);
     final more = find.byTooltip('更多操作').at(1);
-    expect(_focused(more), isTrue);
+    expect(isFocused(more), isTrue);
     await press(LogicalKeyboardKey.select);
     expect(find.byType(SimpleDialog), findsOneWidget);
     await tester.binding.handlePopRoute();
     await tester.pumpAndSettle();
     expect(find.byType(SimpleDialog), findsNothing);
     expect(find.text('播放全部'), findsOneWidget, reason: 'still on the page');
-    expect(_focused(more), isTrue);
+    expect(isFocused(more), isTrue);
 
     await press(LogicalKeyboardKey.select);
     for (var i = 0; i < 3; i++) {
       await press(LogicalKeyboardKey.arrowDown);
     }
-    expect(_focused(find.widgetWithText(SimpleDialogOption, '移出播放列表')), isTrue);
+    expect(
+      isFocused(find.widgetWithText(SimpleDialogOption, '移出播放列表')),
+      isTrue,
+    );
     await press(LogicalKeyboardKey.select);
-    expect(_focused(find.widgetWithText(TextButton, '取消')), isTrue);
+    expect(isFocused(find.widgetWithText(TextButton, '取消')), isTrue);
     await press(LogicalKeyboardKey.arrowRight);
     await press(LogicalKeyboardKey.select);
     expect(api.removed.single.entryIds, ['e2']);
     expect(find.text('黑镜'), findsNothing);
     expect(
-      _focused(_row('星际穿越')),
+      isFocused(_row('星际穿越')),
       isTrue,
       reason: 'the row that moved up takes the focus',
     );
@@ -484,7 +262,7 @@ void main() {
   testWidgets('the 媒体库 tab opens playlists, and a new one starts empty', (
     tester,
   ) async {
-    final api = await _pump(
+    final api = await pumpScope(
       tester,
       (scope) => Scaffold(
         body: LibrariesView(
@@ -523,8 +301,8 @@ void main() {
   testWidgets('a detail page adds the title to a playlist or a new one', (
     tester,
   ) async {
-    final film = _movie('m1', '沙丘');
-    final api = await _pump(
+    final film = fakeMovie('m1', '沙丘');
+    final api = await pumpScope(
       tester,
       (scope) => MediaDetailPage(
         controller: scope.controller,
@@ -537,8 +315,8 @@ void main() {
       setup: (api) => api
         ..details['m1'] = film
         ..lists = [
-          _playlist('weekend', '周末片单', count: 5),
-          _playlist('shows', '追剧', count: 12),
+          fakePlaylist('weekend', '周末片单', count: 5),
+          fakePlaylist('shows', '追剧', count: 12),
         ],
     );
 
@@ -548,10 +326,10 @@ void main() {
     await tester.tap(add);
     await tester.pumpAndSettle();
     expect(find.text('12 项'), findsOneWidget);
-    expect(_focused(find.widgetWithText(ListTile, '周末片单')), isTrue);
+    expect(isFocused(find.widgetWithText(ListTile, '周末片单')), isTrue);
     await tester.sendKeyEvent(LogicalKeyboardKey.arrowDown);
     await tester.pumpAndSettle();
-    expect(_focused(find.widgetWithText(ListTile, '追剧')), isTrue);
+    expect(isFocused(find.widgetWithText(ListTile, '追剧')), isTrue);
     await tester.sendKeyEvent(LogicalKeyboardKey.select);
     await tester.pumpAndSettle();
     expect(api.added.single.playlistId, 'shows');

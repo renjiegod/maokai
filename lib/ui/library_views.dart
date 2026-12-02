@@ -11,6 +11,7 @@ import 'downloads_view.dart';
 import 'media_widgets.dart';
 import 'navigation.dart';
 import 'network_storage_view.dart';
+import 'play_queue.dart';
 import 'playlists_view.dart';
 import 'theme.dart';
 import 'widgets.dart';
@@ -574,6 +575,7 @@ class _ItemBrowserPageState extends State<ItemBrowserPage> {
         autofocus: _scope.television,
         emptyTitle: _folder ? '这个文件夹是空的' : '这里还没有电影或剧集',
         onOpen: (item) => openItem(context, _scope, item),
+        onRandomPlay: (query) => playRandom(context, _scope, query),
       ),
     ),
   );
@@ -631,6 +633,13 @@ class _LibraryPageState extends State<LibraryPage> {
 
   bool get _video =>
       const {'movies', 'tvshows', 'boxsets', 'mixed', null}.contains(_kind);
+
+  /// Whether 随机播放 can find videos here, e.g. not in music.
+  bool get _hasVideos =>
+      !const {'music', 'photos', 'books', 'audiobooks'}.contains(_kind);
+
+  Future<void> _randomPlay(EmbyQuery query) =>
+      playRandom(context, _scope, query);
 
   List<LibraryTab> get _tabs => switch (_kind) {
     'movies' => LibraryTab.values,
@@ -797,6 +806,7 @@ class _LibraryPageState extends State<LibraryPage> {
         filterable: false,
         emptyTitle: '这个媒体库没有文件夹',
         onOpen: (item) => openItem(context, _scope, item),
+        onRandomPlay: _hasVideos ? _randomPlay : null,
       ),
       _ => QueryCatalog(
         key: ValueKey(tab),
@@ -817,6 +827,10 @@ class _LibraryPageState extends State<LibraryPage> {
           _remember();
         },
         onOpen: (item) => openItem(context, _scope, item),
+        // A collection's videos are not below the library's boxsets.
+        onRandomPlay: tab == LibraryTab.collections || _kind == 'boxsets'
+            ? null
+            : _randomPlay,
       ),
     };
   }
