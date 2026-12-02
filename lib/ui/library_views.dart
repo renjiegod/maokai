@@ -11,6 +11,7 @@ import 'downloads_view.dart';
 import 'media_widgets.dart';
 import 'navigation.dart';
 import 'network_storage_view.dart';
+import 'playlists_view.dart';
 import 'theme.dart';
 import 'widgets.dart';
 
@@ -100,12 +101,16 @@ class LibrariesView extends StatefulWidget {
     required this.account,
     required this.television,
     required this.onLibrary,
+    this.scope,
   });
 
   final EmbyApi api;
   final EmbyAccount account;
   final bool television;
   final MediaSelection onLibrary;
+
+  /// Shows the 播放列表 entry, which needs the player.
+  final BrowseScope? scope;
 
   @override
   State<LibrariesView> createState() => _LibrariesViewState();
@@ -160,6 +165,10 @@ class _LibrariesViewState extends State<LibrariesView> {
           account: widget.account,
           television: widget.television,
         ),
+        if (widget.scope case final scope?) ...[
+          const SizedBox(height: 12),
+          PlaylistsEntry(scope: scope),
+        ],
         const SizedBox(height: 22),
         FutureBuilder<List<EmbyItem>>(
           future: _libraries,

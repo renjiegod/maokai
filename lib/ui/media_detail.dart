@@ -15,6 +15,7 @@ import 'external_ratings_view.dart';
 import 'media_info.dart';
 import 'media_widgets.dart';
 import 'navigation.dart';
+import 'playlists_view.dart';
 import 'theme.dart';
 import 'widgets.dart';
 
@@ -1051,6 +1052,7 @@ class _MediaDetailPageState extends State<MediaDetailPage> {
                   icon: const Icon(Icons.layers_outlined),
                   label: const Text('选择版本'),
                 ),
+              ...detailListActions(_scope, item),
             ],
           ),
         ),

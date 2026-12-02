@@ -5,6 +5,7 @@ import 'app_controller.dart';
 import 'library_views.dart';
 import 'media_detail.dart';
 import 'person_page.dart';
+import 'playlists_view.dart';
 
 /// What a page needs to show Emby items and to open the next page.
 class BrowseScope {
@@ -68,6 +69,7 @@ Widget pageFor(BrowseScope scope, EmbyItem item) => switch (item.type) {
     title: item.name,
     query: folderQuery(item.id),
   ),
+  'Playlist' => PlaylistPage(scope: scope, playlist: item),
   _ => MediaDetailPage(
     controller: scope.controller,
     account: scope.account,

@@ -491,14 +491,7 @@ class EmbyApi {
     (response) {
       final page = _rawPage(response);
       return (
-        entries: [
-          for (final json in page.items)
-            if (EmbyItem.fromJson(json) case final item when item.id.isNotEmpty)
-              EmbyPlaylistEntry(
-                item: item,
-                entryId: embyString(json['PlaylistItemId']) ?? '',
-              ),
-        ],
+        entries: [for (final json in page.items) ?_playlistEntry(json)],
         total: page.total,
       );
     },
@@ -507,12 +500,27 @@ class EmbyApi {
       'UserId': account.userId,
       'StartIndex': startIndex,
       'Limit': limit,
-      'Fields': _catalogFields,
+      'Fields': '$_catalogFields,MediaItemId',
       'EnableUserData': true,
       'EnableTotalRecordCount': true,
     },
     cancelToken: cancelToken,
   );
+
+  /// Emby gives the title's ID as Id and its place in the list as
+  /// PlaylistItemId. Some compatible servers give the place as Id and the
+  /// title as MediaItemId instead.
+  static EmbyPlaylistEntry? _playlistEntry(Map<String, dynamic> json) {
+    final mediaId = embyString(json['MediaItemId']);
+    final item = EmbyItem.fromJson(
+      mediaId == null ? json : {...json, 'Id': mediaId},
+    );
+    if (item.id.isEmpty) return null;
+    final placeId =
+        embyString(json['PlaylistItemId']) ??
+        (mediaId == null ? null : embyString(json['Id']));
+    return EmbyPlaylistEntry(item: item, entryId: placeId ?? '');
+  }
 
   /// Creates a video playlist holding [itemIds] and returns its ID. Emby
   /// reads the values from the query string, not from a body.

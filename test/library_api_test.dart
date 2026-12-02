@@ -73,6 +73,13 @@ void main() {
           },
           {'Id': 'm1', 'Name': '沙丘', 'Type': 'Movie', 'PlaylistItemId': 9},
           {'Name': '无编号', 'Type': 'Movie', 'PlaylistItemId': 'entry-x'},
+          // Some compatible servers give the place as Id.
+          {
+            'Id': 'place-7',
+            'MediaItemId': 'm7',
+            'Name': '银翼杀手',
+            'Type': 'Movie',
+          },
         ],
         'TotalRecordCount': 240,
       }),
@@ -86,11 +93,17 @@ void main() {
     );
 
     expect(page.total, 240);
-    expect(page.entries.map((entry) => entry.item.id), ['m1', 'e5', 'm1']);
+    expect(page.entries.map((entry) => entry.item.id), [
+      'm1',
+      'e5',
+      'm1',
+      'm7',
+    ]);
     expect(page.entries.map((entry) => entry.entryId), [
       'entry-1',
       'entry-2',
       '9',
+      'place-7',
     ]);
     final request = transport.requests.single;
     expect(request.method, 'GET');
@@ -99,6 +112,7 @@ void main() {
     expect(request.uri.queryParameters, containsPair('StartIndex', '200'));
     expect(request.uri.queryParameters, containsPair('Limit', '200'));
     expect(request.uri.queryParameters['Fields'], contains('MediaSources'));
+    expect(request.uri.queryParameters['Fields'], contains('MediaItemId'));
   });
 
   test('creating, adding to and removing from playlists use the query '
