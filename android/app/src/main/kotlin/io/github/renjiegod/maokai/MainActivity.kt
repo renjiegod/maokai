@@ -54,6 +54,11 @@ class MainActivity : FlutterActivity() {
         super.cleanUpFlutterEngine(flutterEngine)
     }
 
+    override fun onWindowFocusChanged(hasFocus: Boolean) {
+        super.onWindowFocusChanged(hasFocus)
+        if (hasFocus) player?.restoreFullscreen()
+    }
+
     override fun onStop() {
         if (!isInPictureInPictureMode) player?.pauseInBackground()
         super.onStop()

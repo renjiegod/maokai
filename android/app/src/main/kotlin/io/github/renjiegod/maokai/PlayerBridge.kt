@@ -3,6 +3,7 @@ package io.github.renjiegod.maokai
 import android.app.Activity
 import android.app.PictureInPictureParams
 import android.content.Context
+import android.content.pm.ActivityInfo
 import android.graphics.Rect
 import android.net.Uri
 import android.os.Handler
@@ -11,6 +12,9 @@ import android.util.Rational
 import android.view.KeyEvent
 import android.view.View
 import android.view.ViewGroup
+import androidx.core.view.WindowCompat
+import androidx.core.view.WindowInsetsCompat
+import androidx.core.view.WindowInsetsControllerCompat
 import androidx.media3.common.AudioAttributes
 import androidx.media3.common.C
 import androidx.media3.common.MediaItem
@@ -52,6 +56,9 @@ internal class PlayerBridge(
     private val sessions = LinkedHashMap<String, Session>()
     private var sink: EventChannel.EventSink? = null
     private var activeId: String? = null
+
+    private data class FullscreenState(val orientation: Int, val systemBarsBehavior: Int)
+    private var windowBeforeFullscreen: FullscreenState? = null
 
     private val positions = object : Runnable {
         override fun run() {
@@ -111,6 +118,11 @@ internal class PlayerBridge(
         try {
             if (call.method == "capabilities") {
                 result.success(playbackCapabilities(activity))
+                return
+            }
+            if (call.method == "setFullscreen") {
+                setFullscreen(call.arguments as? Boolean ?: throw IllegalArgumentException())
+                result.success(null)
                 return
             }
             val id = call.argument<String>("playerId") ?: throw IllegalArgumentException()
@@ -185,6 +197,34 @@ internal class PlayerBridge(
         }
     }
 
+    private fun insetsController() =
+        WindowCompat.getInsetsController(activity.window, activity.window.decorView)
+
+    private fun setFullscreen(enabled: Boolean) {
+        val previous = windowBeforeFullscreen
+        if (enabled == (previous != null)) return
+        val insets = insetsController()
+        if (enabled) {
+            val restore = FullscreenState(activity.requestedOrientation, insets.systemBarsBehavior)
+            activity.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
+            windowBeforeFullscreen = restore
+            restoreFullscreen()
+        } else if (previous != null) {
+            activity.requestedOrientation = previous.orientation
+            windowBeforeFullscreen = null
+            insets.systemBarsBehavior = previous.systemBarsBehavior
+            insets.show(WindowInsetsCompat.Type.systemBars())
+        }
+    }
+
+    fun restoreFullscreen() {
+        if (windowBeforeFullscreen == null || activity.isInPictureInPictureMode) return
+        // Hiding insets also works when Android enforces edge-to-edge.
+        val insets = insetsController()
+        insets.systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+        insets.hide(WindowInsetsCompat.Type.systemBars())
+    }
+
     fun pauseInBackground() {
         sessions.values.forEach { it.player?.pause() }
     }
@@ -228,6 +268,7 @@ internal class PlayerBridge(
     }
 
     fun dispose() {
+        setFullscreen(false)
         commands.setMethodCallHandler(null)
         events.setStreamHandler(null)
         sink = null

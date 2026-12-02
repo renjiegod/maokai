@@ -109,7 +109,8 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
   final _playFocus = FocusNode();
   Timer? _hideTimer;
   bool _controls = true;
-  bool _expandedWindow = false;
+  bool _fullscreen = false;
+  bool _changingFullscreen = false;
   bool _dialogOpen = false;
   bool _switchingRoute = false;
   bool _enteringPictureInPicture = false;
@@ -260,12 +261,43 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
     }
   }
 
-  Future<void> _toggleWindow() async {
+  Future<bool> _setAndroidFullscreen(bool enabled) async {
+    try {
+      await const MethodChannel('maokai/player')
+          .invokeMethod<void>('setFullscreen', enabled);
+      return true;
+    } catch (error, stack) {
+      final failure = recordFailure(
+        error,
+        stack,
+        operation: '切换全屏',
+        message: '无法切换全屏。',
+      );
+      if (mounted) showFailure(context, failure);
+      return false;
+    }
+  }
+
+  Future<void> _toggleFullscreen() async {
+    if (_touchGestures) {
+      if (_changingFullscreen) return;
+      _changingFullscreen = true;
+      final enabled = !_fullscreen;
+      try {
+        if (await _setAndroidFullscreen(enabled) && mounted) {
+          setState(() => _fullscreen = enabled);
+          _reveal();
+        }
+      } finally {
+        _changingFullscreen = false;
+      }
+      return;
+    }
     if (!_desktop) return;
     final fullScreen = await windowManager.isFullScreen();
     if (!mounted) return;
     await windowManager.setFullScreen(!fullScreen);
-    _expandedWindow = !fullScreen;
+    _fullscreen = !fullScreen;
     if (mounted) setState(() {});
   }
 
@@ -297,8 +329,8 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
       return KeyEventResult.handled;
     }
     if (key == LogicalKeyboardKey.escape || key == LogicalKeyboardKey.goBack) {
-      if (_expandedWindow) {
-        unawaited(_toggleWindow());
+      if (_fullscreen) {
+        unawaited(_toggleFullscreen());
       } else if (_controls &&
           _tv &&
           _player.snapshot.state == EngineState.playing) {
@@ -318,7 +350,7 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
       return KeyEventResult.handled;
     }
     if (_desktop && key == LogicalKeyboardKey.keyF) {
-      unawaited(_toggleWindow());
+      unawaited(_toggleFullscreen());
       return KeyEventResult.handled;
     }
     if (_desktop && key == LogicalKeyboardKey.keyD) {
@@ -695,6 +727,16 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
                     Text(_time(Duration(milliseconds: current.round()))),
                     Expanded(child: _progress(current, max, canSeek)),
                     Text(_time(_player.duration)),
+                    if (_touchGestures)
+                      IconButton(
+                        tooltip: _fullscreen ? '退出全屏' : '进入全屏',
+                        onPressed: _toggleFullscreen,
+                        icon: Icon(
+                          _fullscreen
+                              ? Icons.fullscreen_exit
+                              : Icons.fullscreen,
+                        ),
+                      ),
                   ],
                 ),
                 Wrap(
@@ -841,9 +883,9 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
                     if (_desktop)
                       IconButton(
                         tooltip: '切换全屏',
-                        onPressed: _toggleWindow,
+                        onPressed: _toggleFullscreen,
                         icon: Icon(
-                          _expandedWindow
+                          _fullscreen
                               ? Icons.fullscreen_exit
                               : Icons.fullscreen,
                         ),
@@ -930,7 +972,7 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
               return PopScope<void>(
                 canPop:
                     !hideOnBack &&
-                    !_expandedWindow &&
+                    !_fullscreen &&
                     _panel == null &&
                     !(_tv && next != null),
                 onPopInvokedWithResult: (popped, _) {
@@ -939,8 +981,8 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
                     _closePanel();
                   } else if (_tv && next != null) {
                     _player.dismissNext();
-                  } else if (_expandedWindow) {
-                    unawaited(_toggleWindow());
+                  } else if (_fullscreen) {
+                    unawaited(_toggleFullscreen());
                   } else if (hideOnBack) {
                     setState(() => _controls = false);
                     _shortcutsFocus.requestFocus();
@@ -996,7 +1038,9 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
                               children: [
                                 IconButton(
                                   tooltip: '返回',
-                                  onPressed: () => Navigator.of(context).pop(),
+                                  onPressed: _touchGestures && _fullscreen
+                                      ? _toggleFullscreen
+                                      : () => Navigator.of(context).pop(),
                                   icon: const Icon(Icons.arrow_back_rounded),
                                 ),
                                 Expanded(
@@ -1228,7 +1272,11 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
     _hideTimer?.cancel();
     _shortcutsFocus.dispose();
     _playFocus.dispose();
-    if (_expandedWindow) unawaited(windowManager.setFullScreen(false));
+    if (_touchGestures && (_fullscreen || _changingFullscreen)) {
+      unawaited(_setAndroidFullscreen(false));
+    } else if (_fullscreen) {
+      unawaited(windowManager.setFullScreen(false));
+    }
     _danmaku.dispose();
     _online.dispose();
     _player.dispose();
