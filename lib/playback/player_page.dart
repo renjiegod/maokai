@@ -24,6 +24,7 @@ import 'player_engine.dart';
 import 'player_extras.dart';
 import 'player_panels.dart';
 import 'playback_remote.dart';
+import 'screen_brightness.dart';
 import 'sleep_timer.dart';
 
 class PlayerPage extends StatefulWidget {
@@ -107,6 +108,7 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
   late final Widget _surface;
   final _shortcutsFocus = FocusNode();
   final _playFocus = FocusNode();
+  final _brightness = ScreenBrightness();
   Timer? _hideTimer;
   bool _controls = true;
   bool _fullscreen = false;
@@ -158,6 +160,7 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
     _online = OnlineSubtitleSession(player: _player, extras: extras)..start();
     _remote = PlaybackRemote(_player, close: _closeFromRemote);
     RemotePlayback.instance.attach(_remote);
+    if (_touchGestures) _brightness.start();
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (!mounted) return;
       unawaited(
@@ -1018,6 +1021,8 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
                             unawaited(_player.setBoost(active)),
                         onVolume: (value) =>
                             unawaited(_player.setVolume(value)),
+                        brightness: () => _brightness.value,
+                        onBrightness: _brightness.set,
                       )
                     else
                       GestureDetector(
@@ -1277,6 +1282,7 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
     } else if (_fullscreen) {
       unawaited(windowManager.setFullScreen(false));
     }
+    unawaited(_brightness.dispose());
     _danmaku.dispose();
     _online.dispose();
     _player.dispose();

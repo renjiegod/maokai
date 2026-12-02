@@ -74,6 +74,7 @@ class MainActivity : FlutterActivity() {
     override fun onPictureInPictureModeChanged(inPip: Boolean, newConfig: Configuration) {
         super.onPictureInPictureModeChanged(inPip, newConfig)
         player?.publishPictureInPictureChange()
+        playerSystem?.onPictureInPictureModeChanged()
     }
 
     override fun onNewIntent(intent: Intent) {
