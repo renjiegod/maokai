@@ -33,8 +33,8 @@ class SeekThumbnailSettings extends ChangeNotifier {
     try {
       final saved = await _store.read(_key);
       if (saved != null) enabled = saved != 'false';
-    } catch (error, stack) {
-      recordFailure(error, stack, operation: '读取进度条缩略图设置');
+    } catch (error) {
+      debugPrint('Seek thumbnail settings unavailable: $error');
     }
     notifyListeners();
   }
