@@ -95,6 +95,8 @@ void main() {
     await press(LogicalKeyboardKey.arrowRight);
     expect(isFocused(find.widgetWithText(OutlinedButton, '筛选')), isTrue);
     await press(LogicalKeyboardKey.arrowRight);
+    expect(isFocused(find.widgetWithText(OutlinedButton, '显示')), isTrue);
+    await press(LogicalKeyboardKey.arrowRight);
     expect(isFocused(find.widgetWithText(OutlinedButton, '随机播放')), isTrue);
     await press(LogicalKeyboardKey.select);
     expect(played.single.queue, ['m3', 'ep4', 'm1']);

@@ -4,6 +4,7 @@ import 'package:dio/dio.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../emby/emby.dart';
+import 'library_preferences.dart';
 import 'library_views.dart';
 import 'play_queue.dart';
 import 'theme.dart';
@@ -564,6 +565,7 @@ class QueryCatalog extends StatefulWidget {
     this.onMenu,
     this.autofocus = false,
     this.onRandomPlay,
+    this.display,
   });
 
   final EmbyApi api;
@@ -576,6 +578,9 @@ class QueryCatalog extends StatefulWidget {
   /// Shows 随机播放, which plays random videos matching the current
   /// filters.
   final Future<void> Function(EmbyQuery query)? onRandomPlay;
+
+  /// Grid or list, card size and artwork. Null shows the standard posters.
+  final LibraryDisplay? display;
 
   /// The starting query. A different query replaces the user's choices.
   final EmbyQuery query;
@@ -654,6 +659,7 @@ class _QueryCatalogState extends State<QueryCatalog> {
       television: widget.television,
       revision: widget.revision,
       autofocus: widget.autofocus,
+      display: widget.display,
       emptyTitle: _query.narrowing > 0 ? '没有符合筛选条件的内容' : widget.emptyTitle,
       header: BrowseControls(
         sortLabel: sort.label,

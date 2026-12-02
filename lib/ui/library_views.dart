@@ -8,6 +8,8 @@ import '../emby/emby.dart';
 import 'browse_controls.dart';
 import 'client_preferences.dart';
 import 'downloads_view.dart';
+import 'library_display.dart';
+import 'library_preferences.dart';
 import 'media_widgets.dart';
 import 'navigation.dart';
 import 'network_storage_view.dart';
@@ -221,6 +223,7 @@ class CatalogView extends StatefulWidget {
     this.onTotal,
     this.onMenu,
     this.queryKey,
+    this.display,
   });
 
   final EmbyApi api;
@@ -228,6 +231,9 @@ class CatalogView extends StatefulWidget {
   final bool television;
   final int revision;
   final Future<EmbyPage> Function(int offset, CancelToken cancelToken) load;
+
+  /// Grid or list, card size and artwork. Null shows the standard posters.
+  final LibraryDisplay? display;
 
   /// Shown above the grid, e.g. sort and filter controls.
   final Widget? header;
@@ -360,6 +366,15 @@ class _CatalogViewState extends State<CatalogView> {
         final width = bounds.maxWidth - gutter * 2;
         final columns = (width / target).floor().clamp(width >= 252 ? 2 : 1, 8);
         final cardWidth = (width - (columns - 1) * 12) / columns;
+        final layout = switch (widget.display) {
+          final display? => CatalogLayout.of(
+            context,
+            display,
+            width: width,
+            television: widget.television,
+          ),
+          null => null,
+        };
         return CustomScrollView(
           controller: _scroll,
           scrollCacheExtent: const ScrollCacheExtent.pixels(380),
@@ -405,18 +420,32 @@ class _CatalogViewState extends State<CatalogView> {
                 padding: EdgeInsets.fromLTRB(gutter, 1, gutter, 20),
                 sliver: SliverGrid(
                   gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
-                    crossAxisCount: columns,
+                    crossAxisCount: layout?.columns ?? columns,
                     crossAxisSpacing: 12,
-                    mainAxisSpacing: 12,
-                    mainAxisExtent: mediaCardExtent(
-                      context,
-                      cardWidth,
-                      television: widget.television,
-                    ),
+                    mainAxisSpacing: layout?.spacing ?? 12,
+                    mainAxisExtent:
+                        layout?.extent ??
+                        mediaCardExtent(
+                          context,
+                          cardWidth,
+                          television: widget.television,
+                        ),
                   ),
                   delegate: SliverChildBuilderDelegate(
                     (context, index) {
                       final item = _items[index];
+                      if (layout != null) {
+                        return layout.card(
+                          api: widget.api,
+                          account: widget.account,
+                          item: item,
+                          autofocus: index == 0 && widget.autofocus,
+                          onTap: () => widget.onOpen(item),
+                          onMenu: widget.onMenu == null
+                              ? null
+                              : () => widget.onMenu!(item),
+                        );
+                      }
                       return MediaCard(
                         key: ValueKey(item.id),
                         api: widget.api,
@@ -621,7 +650,11 @@ class _LibraryPageState extends State<LibraryPage> {
   LibraryTab? _tab;
   List<String> _sortBy = nameSort.fields;
   bool _descending = false;
-  late final Future<void> _restored = _restore();
+  LibraryDisplay _display = const LibraryDisplay();
+  late final Future<void> _restored = Future.wait([
+    _restore(),
+    _restoreDisplay(),
+  ]);
 
   EmbyItem get _library => widget.library;
 
@@ -711,6 +744,37 @@ class _LibraryPageState extends State<LibraryPage> {
           }),
     );
   }
+
+  Future<void> _restoreDisplay() async {
+    try {
+      _display = await widget.scope.controller.preferences.libraryDisplay(
+        widget.scope.account,
+        _library.id,
+      );
+    } catch (error, stack) {
+      // The library still opens with the standard posters.
+      recordFailure(error, stack, operation: '读取媒体库显示方式');
+    }
+  }
+
+  void _setDisplay(LibraryDisplay display) {
+    setState(() => _display = display);
+    unawaited(
+      widget.scope.controller.preferences
+          .saveLibraryDisplay(widget.scope.account, _library.id, display)
+          .catchError((Object error, StackTrace stack) {
+            recordFailure(error, stack, operation: '保存媒体库显示方式');
+          }),
+    );
+  }
+
+  List<Widget> get _displayControls => [
+    LibraryDisplayButton(
+      display: _display,
+      television: _scope.television,
+      onChanged: _setDisplay,
+    ),
+  ];
 
   void _select(LibraryTab tab) {
     if (tab == _selected) return;
@@ -807,6 +871,8 @@ class _LibraryPageState extends State<LibraryPage> {
         emptyTitle: '这个媒体库没有文件夹',
         onOpen: (item) => openItem(context, _scope, item),
         onRandomPlay: _hasVideos ? _randomPlay : null,
+        display: _display,
+        trailing: _displayControls,
       ),
       _ => QueryCatalog(
         key: ValueKey(tab),
@@ -831,6 +897,8 @@ class _LibraryPageState extends State<LibraryPage> {
         onRandomPlay: tab == LibraryTab.collections || _kind == 'boxsets'
             ? null
             : _randomPlay,
+        display: _display,
+        trailing: _displayControls,
       ),
     };
   }
