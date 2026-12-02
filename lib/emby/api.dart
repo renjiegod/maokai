@@ -1025,6 +1025,8 @@ class EmbyApi {
     endpoint: 'Videos/{itemId}/index.bif',
     query: {'Width': width, 'MediaSourceId': mediaSourceId},
     accept: 'application/octet-stream, */*',
+    // Not a failure: the version has no thumbnails.
+    ignoreNotFound: true,
     cancelToken: cancelToken,
   );
 
