@@ -8,6 +8,7 @@ import 'library_preferences.dart';
 import 'library_views.dart';
 import 'play_queue.dart';
 import 'theme.dart';
+import 'widgets.dart';
 
 /// One way to order a list.
 class SortChoice {
@@ -80,7 +81,8 @@ Future<({List<String> fields, bool descending})?> pickSort(
       title: const Text('排序方式'),
       children: [
         for (final choice in choices)
-          SimpleDialogOption(
+          DialogOption(
+            autofocus: choice.key == selected.key,
             onPressed: () => Navigator.pop(context, (
               fields: choice.fields,
               descending: choice.key == selected.key
@@ -91,7 +93,6 @@ Future<({List<String> fields, bool descending})?> pickSort(
               choice: choice,
               selected: choice.key == selected.key,
               descending: descending,
-              autofocus: choice.key == selected.key,
             ),
           ),
       ],
@@ -104,13 +105,11 @@ class _SortRow extends StatelessWidget {
     required this.choice,
     required this.selected,
     required this.descending,
-    required this.autofocus,
   });
 
   final SortChoice choice;
   final bool selected;
   final bool descending;
-  final bool autofocus;
 
   @override
   Widget build(BuildContext context) => Row(

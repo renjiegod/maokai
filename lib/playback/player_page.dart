@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:io';
+import 'dart:math' as math;
 
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter/services.dart';
@@ -416,13 +417,16 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
   ) async {
     _dialogOpen = true;
     _reveal();
+    // The remote starts on the current choice, or on the first.
+    final current = math.max(0, items.indexWhere((item) => item.selected));
     final result = await showDialog<String>(
       context: context,
       builder: (context) => SimpleDialog(
         title: Text(title),
         children: [
-          for (final item in items)
-            SimpleDialogOption(
+          for (final (index, item) in items.indexed)
+            DialogOption(
+              autofocus: index == current,
               onPressed: () => Navigator.pop(context, item.id),
               child: Row(
                 children: [

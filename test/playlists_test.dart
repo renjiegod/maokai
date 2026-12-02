@@ -239,13 +239,12 @@ void main() {
     expect(isFocused(more), isTrue);
 
     await press(LogicalKeyboardKey.select);
+    // The menu opens on its first entry.
+    expect(isFocused(find.widgetWithText(DialogOption, '从这里播放')), isTrue);
     for (var i = 0; i < 3; i++) {
       await press(LogicalKeyboardKey.arrowDown);
     }
-    expect(
-      isFocused(find.widgetWithText(SimpleDialogOption, '移出播放列表')),
-      isTrue,
-    );
+    expect(isFocused(find.widgetWithText(DialogOption, '移出播放列表')), isTrue);
     await press(LogicalKeyboardKey.select);
     expect(isFocused(find.widgetWithText(TextButton, '取消')), isTrue);
     await press(LogicalKeyboardKey.arrowRight);

@@ -196,19 +196,20 @@ class _HomeViewState extends State<HomeView> {
       builder: (context) => SimpleDialog(
         title: Text(item.seriesName ?? item.name),
         children: [
-          SimpleDialogOption(
+          DialogOption(
+            autofocus: _scope.television,
             onPressed: () => Navigator.pop(context, 'play'),
             child: const _MenuRow(Icons.play_arrow_rounded, '继续播放'),
           ),
-          SimpleDialogOption(
+          DialogOption(
             onPressed: () => Navigator.pop(context, 'open'),
             child: const _MenuRow(Icons.info_outline_rounded, '查看详情'),
           ),
-          SimpleDialogOption(
+          DialogOption(
             onPressed: () => Navigator.pop(context, 'played'),
             child: const _MenuRow(Icons.check_circle_outline_rounded, '标为已看'),
           ),
-          SimpleDialogOption(
+          DialogOption(
             onPressed: () => Navigator.pop(context, 'hide'),
             child: const _MenuRow(Icons.visibility_off_outlined, '从继续观看中移除'),
           ),

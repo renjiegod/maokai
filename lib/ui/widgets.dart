@@ -114,6 +114,31 @@ class _FocusCardState extends State<FocusCard> {
   }
 }
 
+/// A [SimpleDialogOption] that can take the focus as its dialog opens, so
+/// a remote starts on the current or the first choice.
+class DialogOption extends StatelessWidget {
+  const DialogOption({
+    super.key,
+    required this.onPressed,
+    required this.child,
+    this.autofocus = false,
+  });
+
+  final VoidCallback? onPressed;
+  final Widget child;
+  final bool autofocus;
+
+  @override
+  Widget build(BuildContext context) => InkWell(
+    autofocus: autofocus,
+    onTap: onPressed,
+    child: Padding(
+      padding: const EdgeInsets.symmetric(vertical: 8, horizontal: 24),
+      child: child,
+    ),
+  );
+}
+
 class EmbyArtwork extends StatefulWidget {
   const EmbyArtwork({
     super.key,
