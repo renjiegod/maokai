@@ -4,7 +4,9 @@ import 'package:dio/dio.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../emby/emby.dart';
+import 'library_preferences.dart';
 import 'library_views.dart';
+import 'play_queue.dart';
 import 'theme.dart';
 
 /// One way to order a list.
@@ -239,6 +241,9 @@ class _FilterDialogState extends State<_FilterDialog> {
 
   late EmbyQuery _draft = widget.query;
   late final Future<({List<EmbyItem> genres, List<int> years})> _options;
+
+  /// Loaded apart from genres and years, so either can fail alone.
+  late final Future<({List<String> ratings, List<String> tags})> _labels;
   final _request = CancelToken();
 
   @override
@@ -246,6 +251,27 @@ class _FilterDialogState extends State<_FilterDialog> {
     super.initState();
     _options = _loadOptions();
     _options.ignore();
+    _labels = _loadLabels();
+    _labels.ignore();
+  }
+
+  Future<({List<String> ratings, List<String> tags})> _loadLabels() async {
+    final query = widget.query;
+    final results = await Future.wait([
+      widget.api.officialRatings(
+        widget.account,
+        parentId: query.parentId,
+        includeTypes: query.includeTypes,
+        cancelToken: _request,
+      ),
+      widget.api.tags(
+        widget.account,
+        parentId: query.parentId,
+        includeTypes: query.includeTypes,
+        cancelToken: _request,
+      ),
+    ]);
+    return (ratings: results[0], tags: results[1]);
   }
 
   Future<({List<EmbyItem> genres, List<int> years})> _loadOptions() async {
@@ -296,8 +322,33 @@ class _FilterDialogState extends State<_FilterDialog> {
       years: const [],
       clearResolution: true,
       clearMinRating: true,
+      tags: const [],
+      officialRatings: const [],
+      clearHasSubtitles: true,
     );
   });
+
+  /// Chips for names such as tags, keeping picked ones the server no
+  /// longer lists, so they can still be cleared.
+  List<Widget> _nameChips(
+    List<String> options,
+    List<String> Function(EmbyQuery draft) picked,
+    EmbyQuery Function(List<String> values) update,
+  ) => [
+    for (final name in {...options, ...picked(_draft)})
+      FilterChip(
+        label: Text(name),
+        selected: picked(_draft).contains(name),
+        onSelected: (selected) => setState(() {
+          final current = picked(_draft);
+          _draft = update(
+            selected
+                ? [...current, name]
+                : current.where((entry) => entry != name).toList(),
+          );
+        }),
+      ),
+  ];
 
   Widget _group(String title, List<Widget> chips) => Padding(
     padding: const EdgeInsets.only(bottom: 16),
@@ -371,6 +422,22 @@ class _FilterDialogState extends State<_FilterDialog> {
                     ),
                   ),
               ]),
+              _group('字幕', [
+                for (final (value, label) in [
+                  (null, '不限'),
+                  (true, '有字幕'),
+                  (false, '无字幕'),
+                ])
+                  ChoiceChip(
+                    label: Text(label),
+                    selected: _draft.hasSubtitles == value,
+                    onSelected: (_) => setState(
+                      () => _draft = value == null
+                          ? _draft.copyWith(clearHasSubtitles: true)
+                          : _draft.copyWith(hasSubtitles: value),
+                    ),
+                  ),
+              ]),
               FutureBuilder(
                 future: _options,
                 builder: (context, snapshot) {
@@ -427,6 +494,39 @@ class _FilterDialogState extends State<_FilterDialog> {
                   );
                 },
               ),
+              FutureBuilder(
+                future: _labels,
+                builder: (context, snapshot) {
+                  if (snapshot.hasError) {
+                    return const Padding(
+                      padding: EdgeInsets.only(top: 8),
+                      child: Text(
+                        '分级和标签暂时无法载入。',
+                        style: TextStyle(color: MaokaiColors.muted),
+                      ),
+                    );
+                  }
+                  final labels = snapshot.data;
+                  if (labels == null) return const SizedBox.shrink();
+                  final ratings = _nameChips(
+                    labels.ratings,
+                    (draft) => draft.officialRatings,
+                    (values) => _draft.copyWith(officialRatings: values),
+                  );
+                  final tags = _nameChips(
+                    labels.tags,
+                    (draft) => draft.tags,
+                    (values) => _draft.copyWith(tags: values),
+                  );
+                  return Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      if (ratings.isNotEmpty) _group('分级', ratings),
+                      if (tags.isNotEmpty) _group('标签', tags),
+                    ],
+                  );
+                },
+              ),
             ],
           ),
         ),
@@ -464,6 +564,8 @@ class QueryCatalog extends StatefulWidget {
     this.trailing = const [],
     this.onMenu,
     this.autofocus = false,
+    this.onRandomPlay,
+    this.display,
   });
 
   final EmbyApi api;
@@ -472,6 +574,13 @@ class QueryCatalog extends StatefulWidget {
 
   /// Focuses the first title once it loads.
   final bool autofocus;
+
+  /// Shows 随机播放, which plays random videos matching the current
+  /// filters.
+  final Future<void> Function(EmbyQuery query)? onRandomPlay;
+
+  /// Grid or list, card size and artwork. Null shows the standard posters.
+  final LibraryDisplay? display;
 
   /// The starting query. A different query replaces the user's choices.
   final EmbyQuery query;
@@ -550,6 +659,7 @@ class _QueryCatalogState extends State<QueryCatalog> {
       television: widget.television,
       revision: widget.revision,
       autofocus: widget.autofocus,
+      display: widget.display,
       emptyTitle: _query.narrowing > 0 ? '没有符合筛选条件的内容' : widget.emptyTitle,
       header: BrowseControls(
         sortLabel: sort.label,
@@ -560,7 +670,11 @@ class _QueryCatalogState extends State<QueryCatalog> {
         narrowing: _query.narrowing,
         total: _total,
         leading: widget.leading,
-        trailing: widget.trailing,
+        trailing: [
+          ...widget.trailing,
+          if (widget.onRandomPlay case final play?)
+            RandomPlayButton(onPressed: () => play(_query)),
+        ],
       ),
       onTotal: (total) {
         if (mounted && total != _total) setState(() => _total = total);

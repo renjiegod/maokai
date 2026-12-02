@@ -6,7 +6,9 @@ import 'package:material_ui/material_ui.dart';
 import '../emby/emby.dart';
 import '../home_widget/continue_watching.dart';
 import 'browse_controls.dart';
+import 'home_libraries.dart';
 import 'library_admin.dart';
+import 'library_preferences.dart';
 import 'library_views.dart';
 import 'media_widgets.dart';
 import 'navigation.dart';
@@ -46,6 +48,11 @@ class _HomeViewState extends State<HomeView> {
   final _libraryLatest = <String, Future<List<EmbyItem>>>{};
   late Future<bool> _unreachable;
 
+  /// Which libraries the home page shows, and in what order.
+  late Future<HomeLibraries> _arrangement;
+  bool _hiding = false;
+  late final _homeLibraries = _scope.controller.preferences.homeLibraryChanges;
+
   BrowseScope get _scope => widget.scope;
   EmbyApi get _api => _scope.api;
   EmbyAccount get _account => _scope.account;
@@ -54,6 +61,7 @@ class _HomeViewState extends State<HomeView> {
   void initState() {
     super.initState();
     _load();
+    _homeLibraries.addListener(_rearrange);
   }
 
   @override
@@ -64,21 +72,61 @@ class _HomeViewState extends State<HomeView> {
 
   @override
   void dispose() {
+    _homeLibraries.removeListener(_rearrange);
     _request?.cancel();
     super.dispose();
   }
 
   CancelToken get _token => _request ??= CancelToken();
 
+  /// Shows the libraries as arranged on the 首页媒体库 page.
+  void _rearrange() => setState(() {
+    _arrangement = _loadArrangement();
+    _views = _loadViews();
+    _latest = _loadLatest();
+  });
+
+  // Without saved choices the home page shows every library, like before.
+  Future<HomeLibraries> _loadArrangement() => _scope.controller.preferences
+      .homeLibraries(_account)
+      .catchError((Object _) => const HomeLibraries());
+
+  /// The libraries the home page shows, in the arranged order.
+  Future<List<EmbyItem>> _loadViews() => _quiet(
+    _api.views(_account, cancelToken: _token).then((views) async {
+      final arrangement = await _arrangement;
+      _hiding = arrangement.hidden.isNotEmpty;
+      return arrangement.visible(views);
+    }),
+  );
+
+  /// The server's newest titles; with libraries hidden from the home page,
+  /// the newest of the others.
+  Future<List<EmbyItem>> _newest() async {
+    final token = _token;
+    final arrangement = await _arrangement;
+    if (arrangement.hidden.isEmpty) {
+      return _api.latest(_account, limit: 24, cancelToken: token);
+    }
+    final views = await _views;
+    final rows = await Future.wait([
+      for (final library in views)
+        if (_videoLibraries.contains(library.collectionType))
+          _latestIn(library).catchError((Object _) => <EmbyItem>[]),
+    ]);
+    return newestFirst(rows);
+  }
+
   static Future<T> _quiet<T>(Future<T> future) => future..ignore();
 
   void _load() {
     _request?.cancel();
     _request = CancelToken();
+    _arrangement = _loadArrangement();
     _resume = _loadResume();
     _nextUp = _loadNextUp();
     _latest = _loadLatest();
-    _views = _quiet(_api.views(_account, cancelToken: _token));
+    _views = _loadViews();
     _mix = _loadMix();
     _libraryLatest.clear();
     // The whole page shows one error only when nothing could load, which
@@ -104,13 +152,11 @@ class _HomeViewState extends State<HomeView> {
       _quiet(_api.nextUp(_account, limit: 16, cancelToken: _token));
 
   Future<List<EmbyItem>> _loadLatest() => _quiet(
-    _api
-        .latest(_account, limit: 24, cancelToken: _token)
-        .then(
-          (items) => items
-              .where((item) => item.type == 'Movie' || item.type == 'Series')
-              .toList(),
-        ),
+    _newest().then(
+      (items) => items
+          .where((item) => item.type == 'Movie' || item.type == 'Series')
+          .toList(),
+    ),
   );
 
   Future<List<EmbyItem>> _loadMix() => _quiet(
@@ -356,7 +402,7 @@ class _HomeViewState extends State<HomeView> {
                 future: _views,
                 title: '最近添加',
                 retry: () => setState(() {
-                  _views = _quiet(_api.views(_account, cancelToken: _token));
+                  _views = _loadViews();
                 }),
                 builder: (views) => _latestRows(views),
               ),
@@ -390,13 +436,13 @@ class _HomeViewState extends State<HomeView> {
                 future: _views,
                 builder: (context, snapshot) {
                   final views = snapshot.data ?? const <EmbyItem>[];
-                  if (views.isEmpty) return const SizedBox.shrink();
+                  if (views.isEmpty && !_hiding) return const SizedBox.shrink();
                   final administrators = _scope.controller.administrators;
                   return ListenableBuilder(
                     listenable: administrators,
-                    builder: (context, _) => LibraryStrip(
+                    builder: (context, _) => HomeLibraryStrip(
+                      scope: _scope,
                       libraries: views,
-                      television: _scope.television,
                       onOpen: widget.onLibrary,
                       onMenu: administrators.allows(_account)
                           ? (library) =>

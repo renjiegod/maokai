@@ -9,9 +9,13 @@ import 'browse_controls.dart';
 import 'client_preferences.dart';
 import 'downloads_view.dart';
 import 'library_admin.dart';
+import 'library_display.dart';
+import 'library_preferences.dart';
 import 'media_widgets.dart';
 import 'navigation.dart';
 import 'network_storage_view.dart';
+import 'play_queue.dart';
+import 'playlists_view.dart';
 import 'theme.dart';
 import 'widgets.dart';
 
@@ -26,6 +30,7 @@ class LibraryStrip extends StatelessWidget {
     this.showHeading = true,
     this.autofocus = false,
     this.onMenu,
+    this.hidden = const {},
   });
 
   final List<EmbyItem> libraries;
@@ -36,6 +41,9 @@ class LibraryStrip extends StatelessWidget {
 
   /// Long-press, right-click or menu key on a library.
   final MediaSelection? onMenu;
+
+  /// IDs of libraries hidden from the home page, marked as such.
+  final Set<String> hidden;
 
   @override
   Widget build(BuildContext context) => Column(
@@ -83,6 +91,15 @@ class LibraryStrip extends StatelessWidget {
                         maxLines: 2,
                       ),
                     ),
+                    if (hidden.contains(library.id)) ...[
+                      const SizedBox(width: 6),
+                      const Icon(
+                        Icons.visibility_off_outlined,
+                        color: MaokaiColors.muted,
+                        size: 14,
+                        semanticLabel: '首页已隐藏',
+                      ),
+                    ],
                     const SizedBox(width: 7),
                     const Icon(
                       Icons.arrow_forward_ios_rounded,
@@ -106,12 +123,16 @@ class LibrariesView extends StatefulWidget {
     required this.account,
     required this.television,
     required this.onLibrary,
+    this.scope,
   });
 
   final EmbyApi api;
   final EmbyAccount account;
   final bool television;
   final MediaSelection onLibrary;
+
+  /// Shows the 播放列表 entry, which needs the player.
+  final BrowseScope? scope;
 
   @override
   State<LibrariesView> createState() => _LibrariesViewState();
@@ -120,24 +141,44 @@ class LibrariesView extends StatefulWidget {
 class _LibrariesViewState extends State<LibrariesView> {
   late Future<List<EmbyItem>> _libraries;
   CancelToken? _request;
+  Set<String> _hidden = const {};
+  late final _homeLibraries =
+      widget.scope?.controller.preferences.homeLibraryChanges;
 
   @override
   void initState() {
     super.initState();
     _load();
+    _homeLibraries?.addListener(_reload);
   }
 
   void _load() {
     _request?.cancel();
     final request = CancelToken();
     _request = request;
-    _libraries = widget.api.views(widget.account, cancelToken: request);
+    _libraries = _arrange(
+      widget.api.views(widget.account, cancelToken: request),
+    );
+  }
+
+  /// Libraries in the home page's order. Ones hidden there stay listed
+  /// here, marked, so they can still be opened.
+  Future<List<EmbyItem>> _arrange(Future<List<EmbyItem>> views) async {
+    final libraries = await views;
+    final preferences = widget.scope?.controller.preferences;
+    if (preferences == null) return libraries;
+    final arrangement = await preferences
+        .homeLibraries(widget.account)
+        .catchError((Object _) => const HomeLibraries());
+    _hidden = arrangement.hidden;
+    return arrangement.arrange(libraries);
   }
 
   void _reload() => setState(_load);
 
   @override
   void dispose() {
+    _homeLibraries?.removeListener(_reload);
     _request?.cancel();
     super.dispose();
   }
@@ -166,6 +207,10 @@ class _LibrariesViewState extends State<LibrariesView> {
           account: widget.account,
           television: widget.television,
         ),
+        if (widget.scope case final scope?) ...[
+          const SizedBox(height: 12),
+          PlaylistsEntry(scope: scope),
+        ],
         const SizedBox(height: 22),
         FutureBuilder<List<EmbyItem>>(
           future: _libraries,
@@ -193,6 +238,7 @@ class _LibrariesViewState extends State<LibrariesView> {
               onOpen: widget.onLibrary,
               showHeading: false,
               autofocus: widget.television,
+              hidden: _hidden,
             );
           },
         ),
@@ -217,6 +263,7 @@ class CatalogView extends StatefulWidget {
     this.onTotal,
     this.onMenu,
     this.queryKey,
+    this.display,
   });
 
   final EmbyApi api;
@@ -224,6 +271,9 @@ class CatalogView extends StatefulWidget {
   final bool television;
   final int revision;
   final Future<EmbyPage> Function(int offset, CancelToken cancelToken) load;
+
+  /// Grid or list, card size and artwork. Null shows the standard posters.
+  final LibraryDisplay? display;
 
   /// Shown above the grid, e.g. sort and filter controls.
   final Widget? header;
@@ -356,6 +406,15 @@ class _CatalogViewState extends State<CatalogView> {
         final width = bounds.maxWidth - gutter * 2;
         final columns = (width / target).floor().clamp(width >= 252 ? 2 : 1, 8);
         final cardWidth = (width - (columns - 1) * 12) / columns;
+        final layout = switch (widget.display) {
+          final display? => CatalogLayout.of(
+            context,
+            display,
+            width: width,
+            television: widget.television,
+          ),
+          null => null,
+        };
         return CustomScrollView(
           controller: _scroll,
           scrollCacheExtent: const ScrollCacheExtent.pixels(380),
@@ -401,18 +460,32 @@ class _CatalogViewState extends State<CatalogView> {
                 padding: EdgeInsets.fromLTRB(gutter, 1, gutter, 20),
                 sliver: SliverGrid(
                   gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
-                    crossAxisCount: columns,
+                    crossAxisCount: layout?.columns ?? columns,
                     crossAxisSpacing: 12,
-                    mainAxisSpacing: 12,
-                    mainAxisExtent: mediaCardExtent(
-                      context,
-                      cardWidth,
-                      television: widget.television,
-                    ),
+                    mainAxisSpacing: layout?.spacing ?? 12,
+                    mainAxisExtent:
+                        layout?.extent ??
+                        mediaCardExtent(
+                          context,
+                          cardWidth,
+                          television: widget.television,
+                        ),
                   ),
                   delegate: SliverChildBuilderDelegate(
                     (context, index) {
                       final item = _items[index];
+                      if (layout != null) {
+                        return layout.card(
+                          api: widget.api,
+                          account: widget.account,
+                          item: item,
+                          autofocus: index == 0 && widget.autofocus,
+                          onTap: () => widget.onOpen(item),
+                          onMenu: widget.onMenu == null
+                              ? null
+                              : () => widget.onMenu!(item),
+                        );
+                      }
                       return MediaCard(
                         key: ValueKey(item.id),
                         api: widget.api,
@@ -571,6 +644,7 @@ class _ItemBrowserPageState extends State<ItemBrowserPage> {
         autofocus: _scope.television,
         emptyTitle: _folder ? '这个文件夹是空的' : '这里还没有电影或剧集',
         onOpen: (item) => openItem(context, _scope, item),
+        onRandomPlay: (query) => playRandom(context, _scope, query),
       ),
     ),
   );
@@ -616,7 +690,11 @@ class _LibraryPageState extends State<LibraryPage> {
   LibraryTab? _tab;
   List<String> _sortBy = nameSort.fields;
   bool _descending = false;
-  late final Future<void> _restored = _restore();
+  LibraryDisplay _display = const LibraryDisplay();
+  late final Future<void> _restored = Future.wait([
+    _restore(),
+    _restoreDisplay(),
+  ]);
 
   EmbyItem get _library => widget.library;
 
@@ -628,6 +706,13 @@ class _LibraryPageState extends State<LibraryPage> {
 
   bool get _video =>
       const {'movies', 'tvshows', 'boxsets', 'mixed', null}.contains(_kind);
+
+  /// Whether 随机播放 can find videos here, e.g. not in music.
+  bool get _hasVideos =>
+      !const {'music', 'photos', 'books', 'audiobooks'}.contains(_kind);
+
+  Future<void> _randomPlay(EmbyQuery query) =>
+      playRandom(context, _scope, query);
 
   List<LibraryTab> get _tabs => switch (_kind) {
     'movies' => LibraryTab.values,
@@ -699,6 +784,37 @@ class _LibraryPageState extends State<LibraryPage> {
           }),
     );
   }
+
+  Future<void> _restoreDisplay() async {
+    try {
+      _display = await widget.scope.controller.preferences.libraryDisplay(
+        widget.scope.account,
+        _library.id,
+      );
+    } catch (error, stack) {
+      // The library still opens with the standard posters.
+      recordFailure(error, stack, operation: '读取媒体库显示方式');
+    }
+  }
+
+  void _setDisplay(LibraryDisplay display) {
+    setState(() => _display = display);
+    unawaited(
+      widget.scope.controller.preferences
+          .saveLibraryDisplay(widget.scope.account, _library.id, display)
+          .catchError((Object error, StackTrace stack) {
+            recordFailure(error, stack, operation: '保存媒体库显示方式');
+          }),
+    );
+  }
+
+  List<Widget> get _displayControls => [
+    LibraryDisplayButton(
+      display: _display,
+      television: _scope.television,
+      onChanged: _setDisplay,
+    ),
+  ];
 
   void _select(LibraryTab tab) {
     if (tab == _selected) return;
@@ -794,6 +910,9 @@ class _LibraryPageState extends State<LibraryPage> {
         filterable: false,
         emptyTitle: '这个媒体库没有文件夹',
         onOpen: (item) => openItem(context, _scope, item),
+        onRandomPlay: _hasVideos ? _randomPlay : null,
+        display: _display,
+        trailing: _displayControls,
       ),
       _ => QueryCatalog(
         key: ValueKey(tab),
@@ -814,6 +933,12 @@ class _LibraryPageState extends State<LibraryPage> {
           _remember();
         },
         onOpen: (item) => openItem(context, _scope, item),
+        // A collection's videos are not below the library's boxsets.
+        onRandomPlay: tab == LibraryTab.collections || _kind == 'boxsets'
+            ? null
+            : _randomPlay,
+        display: _display,
+        trailing: _displayControls,
       ),
     };
   }

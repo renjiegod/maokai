@@ -11,6 +11,7 @@ import 'cloud_view.dart';
 import 'connection_routes.dart';
 import 'dlna_view.dart';
 import 'downloads_view.dart';
+import 'home_libraries.dart';
 import 'server_form.dart';
 import 'theme.dart';
 import 'update_view.dart';
@@ -312,6 +313,17 @@ class _SettingsViewState extends State<SettingsView> {
               needsMpv:
                   PlayerEngines.platform.android &&
                   _controller.playerKernel == PlayerKernel.exoplayer,
+            ),
+          ],
+        ),
+        const SizedBox(height: 17),
+        _SettingsGroup(
+          title: '首页',
+          children: [
+            HomeLibrariesEntry(
+              controller: _controller,
+              account: widget.account,
+              television: widget.television,
             ),
           ],
         ),

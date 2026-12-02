@@ -4,6 +4,7 @@ import '../emby/emby.dart';
 import 'browse_controls.dart';
 import 'library_views.dart';
 import 'navigation.dart';
+import 'play_queue.dart';
 import 'widgets.dart';
 
 enum FavoriteKind {
@@ -173,6 +174,11 @@ class _FavoritesViewState extends State<FavoritesView> {
         filters: const {'IsFavorite'},
       ),
       onOpen: _open,
+      // Favorite series and collections are not videos themselves.
+      onRandomPlay:
+          _kind == FavoriteKind.series || _kind == FavoriteKind.collections
+          ? null
+          : (query) => playRandom(context, _scope, query),
     );
   }
 }

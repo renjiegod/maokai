@@ -396,6 +396,213 @@ class EmbyApi {
     }.toList()..sort((a, b) => b.compareTo(a));
   }
 
+  /// Tag names used below [parentId], for the 标签 filter.
+  Future<List<String>> tags(
+    EmbyAccount account, {
+    String? parentId,
+    List<String> includeTypes = const ['Movie', 'Series'],
+    CancelToken? cancelToken,
+  }) => _names(
+    account,
+    'Tags',
+    parentId: parentId,
+    includeTypes: includeTypes,
+    cancelToken: cancelToken,
+  );
+
+  /// Content ratings such as PG-13 used below [parentId], for the 分级
+  /// filter.
+  Future<List<String>> officialRatings(
+    EmbyAccount account, {
+    String? parentId,
+    List<String> includeTypes = const ['Movie', 'Series'],
+    CancelToken? cancelToken,
+  }) => _names(
+    account,
+    'OfficialRatings',
+    parentId: parentId,
+    includeTypes: includeTypes,
+    cancelToken: cancelToken,
+  );
+
+  /// The names an aggregate endpoint such as Tags lists, without repeats.
+  Future<List<String>> _names(
+    EmbyAccount account,
+    String endpoint, {
+    required String? parentId,
+    required List<String> includeTypes,
+    CancelToken? cancelToken,
+  }) => _call(
+    account,
+    endpoint,
+    (response) => {
+      for (final item in _rawPage(response).items)
+        if (embyString(item['Name'])?.trim() case final name?
+            when name.isNotEmpty)
+          name,
+    }.toList(),
+    query: {
+      'UserId': account.userId,
+      'ParentId': parentId,
+      'IncludeItemTypes': includeTypes.isEmpty ? null : includeTypes.join(','),
+      'Recursive': true,
+      'SortBy': 'SortName',
+      'SortOrder': 'Ascending',
+      'EnableTotalRecordCount': false,
+    },
+    cancelToken: cancelToken,
+  );
+
+  /// The user's video playlists by name. Some servers ignore the type
+  /// filter, so only items that are playlists are kept.
+  Future<List<EmbyItem>> playlists(
+    EmbyAccount account, {
+    CancelToken? cancelToken,
+  }) => _call(
+    account,
+    '${_user(account)}/Items',
+    (response) => [
+      for (final json in _rawPage(response).items)
+        if (json['Type'] == 'Playlist' && json['MediaType'] != 'Audio')
+          EmbyItem.fromJson(json),
+    ].where((item) => item.id.isNotEmpty).toList(),
+    endpoint: 'Users/{userId}/Items',
+    query: {
+      'IncludeItemTypes': 'Playlist',
+      'Recursive': true,
+      'SortBy': 'SortName',
+      'SortOrder': 'Ascending',
+      'Fields': _catalogFields,
+      'EnableUserData': true,
+      'EnableTotalRecordCount': false,
+    },
+    cancelToken: cancelToken,
+  );
+
+  /// One page of a playlist in its own order.
+  Future<({List<EmbyPlaylistEntry> entries, int? total})> playlistItems(
+    EmbyAccount account,
+    String playlistId, {
+    int startIndex = 0,
+    int limit = 200,
+    CancelToken? cancelToken,
+  }) => _call(
+    account,
+    'Playlists/${_id(playlistId)}/Items',
+    (response) {
+      final page = _rawPage(response);
+      return (
+        entries: [for (final json in page.items) ?_playlistEntry(json)],
+        total: page.total,
+      );
+    },
+    endpoint: 'Playlists/{playlistId}/Items',
+    query: {
+      'UserId': account.userId,
+      'StartIndex': startIndex,
+      'Limit': limit,
+      'Fields': '$_catalogFields,MediaItemId',
+      'EnableUserData': true,
+      'EnableTotalRecordCount': true,
+    },
+    cancelToken: cancelToken,
+  );
+
+  /// Emby gives the title's ID as Id and its place in the list as
+  /// PlaylistItemId. Some compatible servers give the place as Id and the
+  /// title as MediaItemId instead.
+  static EmbyPlaylistEntry? _playlistEntry(Map<String, dynamic> json) {
+    final mediaId = embyString(json['MediaItemId']);
+    final item = EmbyItem.fromJson(
+      mediaId == null ? json : {...json, 'Id': mediaId},
+    );
+    if (item.id.isEmpty) return null;
+    final placeId =
+        embyString(json['PlaylistItemId']) ??
+        (mediaId == null ? null : embyString(json['Id']));
+    return EmbyPlaylistEntry(item: item, entryId: placeId ?? '');
+  }
+
+  /// Creates a video playlist holding [itemIds] and returns its ID. Emby
+  /// reads the values from the query string, not from a body.
+  Future<String> createPlaylist(
+    EmbyAccount account,
+    String name, {
+    List<String> itemIds = const [],
+  }) => _call(
+    account,
+    'Playlists',
+    (response) {
+      final id = embyString(_jsonObject(response)['Id']);
+      if (id == null) {
+        throw const EmbyException(
+          EmbyErrorKind.invalidResponse,
+          'Emby 没有返回新建的播放列表。',
+        );
+      }
+      return id;
+    },
+    method: 'POST',
+    query: {
+      'Name': name.trim(),
+      'Ids': itemIds.isEmpty ? null : itemIds.join(','),
+      'MediaType': 'Video',
+      'UserId': account.userId,
+    },
+  );
+
+  /// Appends [itemIds] to a playlist; series and seasons add their episodes.
+  Future<void> addToPlaylist(
+    EmbyAccount account,
+    String playlistId,
+    List<String> itemIds,
+  ) async {
+    await _call(
+      account,
+      'Playlists/${_id(playlistId)}/Items',
+      _ignore,
+      endpoint: 'Playlists/{playlistId}/Items',
+      method: 'POST',
+      query: {'Ids': itemIds.join(','), 'UserId': account.userId},
+    );
+  }
+
+  /// Removes entries by [EmbyPlaylistEntry.entryId], not by item ID.
+  Future<void> removeFromPlaylist(
+    EmbyAccount account,
+    String playlistId,
+    List<String> entryIds,
+  ) async {
+    await _call(
+      account,
+      'Playlists/${_id(playlistId)}/Items',
+      _ignore,
+      endpoint: 'Playlists/{playlistId}/Items',
+      method: 'DELETE',
+      query: {'EntryIds': entryIds.join(',')},
+    );
+  }
+
+  /// The item objects of a list response, for fields [EmbyItem] leaves out.
+  static ({List<Map<String, dynamic>> items, int? total}) _rawPage(
+    EmbyTransportResponse response,
+  ) {
+    final decoded = _json(response);
+    final items = decoded is List ? decoded : embyObject(decoded)['Items'];
+    if (items is! List) {
+      throw const EmbyException(
+        EmbyErrorKind.invalidResponse,
+        'Emby 返回了无效的媒体列表。',
+      );
+    }
+    return (
+      items: embyObjects(items),
+      total: decoded is List
+          ? null
+          : embyInt(embyObject(decoded)['TotalRecordCount']),
+    );
+  }
+
   /// People matching [searchTerm], appearing below [parentId], or marked as
   /// favorites.
   Future<List<EmbyItem>> people(

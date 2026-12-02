@@ -343,6 +343,7 @@ class _LibraryShellState extends State<_LibraryShell> {
       account: _account,
       television: _television,
       onLibrary: _openLibrary,
+      scope: _scope,
     ),
     2 => SearchView(scope: _scope, revision: _revision),
     3 => FavoritesView(scope: _scope, revision: _revision),

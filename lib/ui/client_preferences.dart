@@ -77,6 +77,10 @@ class ClientPreferences {
 
   final PreferenceStore _store;
 
+  /// For choices kept by other parts of the UI, such as library display
+  /// options.
+  PreferenceStore get store => _store;
+
   String _searchKey(EmbyAccount account) => 'search_history.${account.key}';
 
   String _libraryKey(EmbyAccount account, String libraryId) =>
