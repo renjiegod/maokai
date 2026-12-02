@@ -36,7 +36,11 @@ class MpvPlayer extends MediaKitPlayer with AudioFocusControl {
 MediaKitSetup androidMpvSetup({SubtitleFont? subtitleFont}) => MediaKitSetup(
   player: PlayerConfiguration(libass: subtitleFont != null),
   video: const VideoControllerConfiguration(
-    vo: 'gpu',
+    // Without an OpenGL ES context, as in the Android emulator, mpv plays on
+    // without a picture. With `gpu` alone it refuses every title the player
+    // opens after the first, such as a replay after the end or the next
+    // episode, and media_kit never reports that.
+    vo: 'gpu,null',
     // The video output gets its Android surface once the video size is known.
     androidAttachSurfaceAfterVideoParameters: true,
   ),
