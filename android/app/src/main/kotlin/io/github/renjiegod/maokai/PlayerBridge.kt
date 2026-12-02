@@ -135,6 +135,12 @@ internal class PlayerBridge(
                 result.success(null)
                 return
             }
+            if (call.method == "subtitleStyle") {
+                // Without a session yet, the next open carries the style.
+                sessions[id]?.setSubtitleAppearance(SubtitleAppearance.parse(call.argument<Any>("style")))
+                result.success(null)
+                return
+            }
             val session = sessions[id]
             if (session == null || (generation != null && generation != session.generation)) {
                 if (call.method == "close") {
@@ -296,6 +302,12 @@ internal class PlayerBridge(
         private var videoCodec: String? = null
         private var mediaSession: MediaSession? = null
         private var resizeMode = AspectRatioFrameLayout.RESIZE_MODE_FIT
+        private var subtitleAppearance = SubtitleAppearance()
+
+        fun setSubtitleAppearance(appearance: SubtitleAppearance) {
+            subtitleAppearance = appearance
+            view?.subtitleView?.let(appearance::applyTo)
+        }
 
         fun setFit(mode: String?) {
             resizeMode = when (mode) {
@@ -338,6 +350,7 @@ internal class PlayerBridge(
             audioCodec = null
             preferredAudioId = call.argument<String>("audioTrackId")
             preferredSubtitleId = call.argument<String>("subtitleTrackId")
+            setSubtitleAppearance(SubtitleAppearance.parse(call.argument<Any>("subtitleStyle")))
 
             val current = ExoPlayer.Builder(activity)
                 // Wrapped so that subtitles saved in app storage load from file: URIs.
@@ -429,6 +442,8 @@ internal class PlayerBridge(
             view = playerView
             playerView.player = player
             playerView.resizeMode = resizeMode
+            // Replaces the system caption style that PlayerView starts with.
+            playerView.subtitleView?.let(subtitleAppearance::applyTo)
             updateScreenAwake()
         }
 
