@@ -660,13 +660,23 @@ void main() {
       administrator: true,
       television: true,
     );
+    // A TV's logical size, where the actions wrap onto a second line.
+    tester.view.physicalSize = const Size(960, 540);
     await _open(tester, controller, _detail, television: true);
     final button = find.text('刷新元数据');
+    expect(
+      tester.getTopLeft(button).dy,
+      greaterThan(tester.getBottomLeft(find.text('播放')).dy),
+    );
     expect(_focused(tester, find.text('播放')), isTrue);
+    // Right goes through the actions in reading order, onto the second
+    // line, and stops after the last.
     for (var presses = 0; presses < 8; presses++) {
       if (_focused(tester, button)) break;
       await _press(tester, LogicalKeyboardKey.arrowRight);
     }
+    expect(_focused(tester, button), isTrue);
+    await _press(tester, LogicalKeyboardKey.arrowRight);
     expect(_focused(tester, button), isTrue);
 
     await _press(tester, LogicalKeyboardKey.select);

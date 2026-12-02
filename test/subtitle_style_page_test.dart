@@ -119,20 +119,21 @@ void main() {
       expect(_focused(), '放大字幕');
       await remote.select();
       expect(store.style.size, 110);
-      // Left and right stay on a row and step through it in reading order.
-      await remote.go(LogicalKeyboardKey.arrowRight, '字幕下移');
+      // Left and right stay on a line and stop at its ends. 字号 and 位置
+      // wrap onto lines of their own here, so right does not reach 位置.
+      await remote.go(LogicalKeyboardKey.arrowRight, '放大字幕');
+      await remote.go(LogicalKeyboardKey.arrowLeft, '缩小字幕');
+      await remote.select();
+      expect(store.style.size, 100);
+      await remote.go(LogicalKeyboardKey.arrowLeft, '缩小字幕');
+      await remote.go(LogicalKeyboardKey.arrowDown, '字幕下移');
       await remote.go(LogicalKeyboardKey.arrowRight, '字幕上移');
       await remote.select();
       expect(store.style.lift, 2);
       await remote.go(LogicalKeyboardKey.arrowRight, '字幕上移');
       await remote.go(LogicalKeyboardKey.arrowLeft, '字幕下移');
-      await remote.go(LogicalKeyboardKey.arrowLeft, '放大字幕');
-      await remote.go(LogicalKeyboardKey.arrowLeft, '缩小字幕');
-      await remote.select();
-      expect(store.style.size, 100);
-      await remote.go(LogicalKeyboardKey.arrowLeft, '缩小字幕');
+      await remote.go(LogicalKeyboardKey.arrowLeft, '字幕下移');
 
-      await remote.go(LogicalKeyboardKey.arrowDown, '字幕下移');
       await remote.go(LogicalKeyboardKey.arrowDown, '黄色');
       await remote.select();
       expect(store.style.color, SubtitleColor.yellow);
@@ -167,7 +168,12 @@ void main() {
       await remote.go(LogicalKeyboardKey.arrowDown, '粗体');
       await remote.select();
       expect(store.style.bold, isTrue);
+      // Nothing sits beside these rows; the app bar's back button is not
+      // to their left.
+      await remote.go(LogicalKeyboardKey.arrowLeft, '粗体');
+      await remote.go(LogicalKeyboardKey.arrowRight, '粗体');
       await remote.go(LogicalKeyboardKey.arrowDown, '恢复默认');
+      await remote.go(LogicalKeyboardKey.arrowLeft, '恢复默认');
       await remote.select();
       expect(store.style, const SubtitleStyle());
       // Focus stays put after resetting.

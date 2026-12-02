@@ -1001,77 +1001,82 @@ class _MediaDetailPageState extends State<MediaDetailPage> {
         ],
         const SizedBox(height: 18),
         FocusTraversalGroup(
-          child: Wrap(
-            spacing: 8,
-            runSpacing: 8,
-            children: [
-              if (item.isPlayable) ...[
-                FilledButton.icon(
-                  autofocus: widget.television,
-                  onPressed: _launching
-                      ? null
-                      : () => _play(item, resume: !played),
-                  icon: const Icon(Icons.play_arrow_rounded),
-                  label: Text(canResume ? '继续播放' : '播放'),
-                ),
-                if (canResume)
-                  OutlinedButton.icon(
+          // The actions wrap on a TV; left and right go through them in
+          // reading order, so the second line is reachable too.
+          child: ControlRow(
+            acrossLines: true,
+            child: Wrap(
+              spacing: 8,
+              runSpacing: 8,
+              children: [
+                if (item.isPlayable) ...[
+                  FilledButton.icon(
+                    autofocus: widget.television,
                     onPressed: _launching
                         ? null
-                        : () => _play(item, resume: false),
-                    icon: const Icon(Icons.restart_alt_rounded),
-                    label: const Text('从头播放'),
+                        : () => _play(item, resume: !played),
+                    icon: const Icon(Icons.play_arrow_rounded),
+                    label: Text(canResume ? '继续播放' : '播放'),
                   ),
-                if (!widget.television)
-                  CastButton(account: _account, item: item),
-                if (item.type == 'Movie' || item.type == 'Episode')
-                  DownloadButton(
-                    controller: widget.controller,
-                    account: _account,
-                    item: item,
-                    mediaSourceId: source?.id,
+                  if (canResume)
+                    OutlinedButton.icon(
+                      onPressed: _launching
+                          ? null
+                          : () => _play(item, resume: false),
+                      icon: const Icon(Icons.restart_alt_rounded),
+                      label: const Text('从头播放'),
+                    ),
+                  if (!widget.television)
+                    CastButton(account: _account, item: item),
+                  if (item.type == 'Movie' || item.type == 'Episode')
+                    DownloadButton(
+                      controller: widget.controller,
+                      account: _account,
+                      item: item,
+                      mediaSourceId: source?.id,
+                    ),
+                ] else if (_seriesId != null)
+                  _seriesPlayButton(),
+                if (episode && item.seriesId != null)
+                  OutlinedButton.icon(
+                    onPressed: () => _openSeries(item),
+                    icon: const Icon(Icons.tv_rounded),
+                    label: const Text('前往剧集'),
                   ),
-              ] else if (_seriesId != null)
-                _seriesPlayButton(),
-              if (episode && item.seriesId != null)
                 OutlinedButton.icon(
-                  onPressed: () => _openSeries(item),
-                  icon: const Icon(Icons.tv_rounded),
-                  label: const Text('前往剧集'),
-                ),
-              OutlinedButton.icon(
-                onPressed: _updating ? null : () => _setFavorite(item),
-                icon: Icon(
-                  favorite
-                      ? Icons.bookmark_rounded
-                      : Icons.bookmark_outline_rounded,
-                ),
-                label: Text(favorite ? '已收藏' : '收藏'),
-              ),
-              if (item.isPlayable || item.type == 'Series')
-                OutlinedButton.icon(
-                  onPressed: _updating ? null : () => _setPlayed(item),
+                  onPressed: _updating ? null : () => _setFavorite(item),
                   icon: Icon(
-                    played
-                        ? Icons.check_circle_rounded
-                        : Icons.check_circle_outline_rounded,
+                    favorite
+                        ? Icons.bookmark_rounded
+                        : Icons.bookmark_outline_rounded,
                   ),
-                  label: Text(played ? '已观看' : '标为已看'),
+                  label: Text(favorite ? '已收藏' : '收藏'),
                 ),
-              if (sources.length > 1)
-                OutlinedButton.icon(
-                  onPressed: () => _chooseVersion(sources),
-                  icon: const Icon(Icons.layers_outlined),
-                  label: const Text('选择版本'),
+                if (item.isPlayable || item.type == 'Series')
+                  OutlinedButton.icon(
+                    onPressed: _updating ? null : () => _setPlayed(item),
+                    icon: Icon(
+                      played
+                          ? Icons.check_circle_rounded
+                          : Icons.check_circle_outline_rounded,
+                    ),
+                    label: Text(played ? '已观看' : '标为已看'),
+                  ),
+                if (sources.length > 1)
+                  OutlinedButton.icon(
+                    onPressed: () => _chooseVersion(sources),
+                    icon: const Icon(Icons.layers_outlined),
+                    label: const Text('选择版本'),
+                  ),
+                ...detailListActions(_scope, item),
+                MetadataRefreshButton(
+                  controller: widget.controller,
+                  account: _account,
+                  item: item,
+                  television: widget.television,
                 ),
-              ...detailListActions(_scope, item),
-              MetadataRefreshButton(
-                controller: widget.controller,
-                account: _account,
-                item: item,
-                television: widget.television,
-              ),
-            ],
+              ],
+            ),
           ),
         ),
         if (sources.length > 1 && source != null) ...[
