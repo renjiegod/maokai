@@ -147,7 +147,7 @@ class _SubtitleStylePageState extends State<SubtitleStylePage> {
             child: Text(
               [
                 if (Platform.isAndroid)
-                  'ASS 特效字幕保留原有的颜色和字体。'
+                  'ASS 特效字幕保留自带的颜色等样式。'
                       '图形字幕（如 PGS）只在 mpv 内核中调整大小和位置。',
                 '只保存在这台设备上。',
               ].join(),
