@@ -862,11 +862,18 @@ class AppLockSettingsSection extends ConsumerWidget {
                     : '用 PIN 码${allowPattern ?? lockPatternSupported(television: television) ? '或图案' : ''}锁住 Maokai',
               ),
               value: enabled,
-              onChanged: lock.loading || lock.busy
+              // Stays enabled while the lock is busy, so that a TV remote
+              // keeps its place on it; presses meanwhile are ignored.
+              onChanged: lock.loading
                   ? null
-                  : (value) => value
-                        ? _setUp(context, lock, changing: false)
-                        : _turnOff(context, lock),
+                  : (value) {
+                      if (lock.busy) return;
+                      unawaited(
+                        value
+                            ? _setUp(context, lock, changing: false)
+                            : _turnOff(context, lock),
+                      );
+                    },
             ),
             if (enabled) ...[
               ListTile(
