@@ -4,9 +4,10 @@ import '../subtitles/subtitle_library.dart';
 import '../subtitles/subtitle_providers.dart';
 import '../subtitles/subtitle_settings.dart';
 import '../subtitles/web_client.dart';
+import 'anime4k.dart';
 import 'playback_controller.dart';
 
-/// What the danmaku and online subtitle features of the player use:
+/// What the danmaku, online subtitle and Anime4K features of the player use:
 /// settings, the subtitle library, the network and the subtitle providers.
 /// Tests pass their own to the player page.
 class PlayerExtras {
@@ -17,10 +18,12 @@ class PlayerExtras {
     WebClient? web,
     this.subtitleProviders,
     this.autoDelay = const Duration(milliseconds: 1500),
+    Anime4kStore? anime4k,
   }) : danmaku = danmaku ?? DanmakuStore(),
        subtitleSettings = subtitleSettings ?? OnlineSubtitleSettingsStore(),
        library = library ?? OnlineSubtitleLibrary(),
-       web = web ?? IoWebClient();
+       web = web ?? IoWebClient(),
+       anime4k = anime4k ?? Anime4kStore();
 
   /// The app's instance, shared by the player and the settings pages.
   static PlayerExtras shared = PlayerExtras();
@@ -29,6 +32,9 @@ class PlayerExtras {
   final OnlineSubtitleSettingsStore subtitleSettings;
   final OnlineSubtitleLibrary library;
   final WebClient web;
+
+  /// The Anime4K settings of mpv players.
+  final Anime4kStore anime4k;
 
   /// Replaces the subtitle providers, e.g. in tests.
   final List<OnlineSubtitleProvider> Function(PlaybackController player)?

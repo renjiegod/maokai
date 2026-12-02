@@ -16,6 +16,7 @@ import '../ui/app_controller.dart';
 import '../ui/connection_routes.dart';
 import '../ui/dlna_view.dart';
 import '../ui/widgets.dart';
+import 'anime4k_view.dart';
 import 'direct_media.dart';
 import 'engine_factory.dart';
 import 'playback_controller.dart';
@@ -103,6 +104,7 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
   late final PlaybackController _player;
   late final DanmakuSession _danmaku;
   late final OnlineSubtitleSession _online;
+  late final Anime4kSession _anime4k;
   late final PlaybackRemote _remote;
   late final Widget _surface;
   final _shortcutsFocus = FocusNode();
@@ -156,6 +158,8 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
       web: extras.web,
     )..start();
     _online = OnlineSubtitleSession(player: _player, extras: extras)..start();
+    _anime4k = Anime4kSession(engine: engine, store: extras.anime4k);
+    unawaited(_anime4k.start());
     _remote = PlaybackRemote(_player, close: _closeFromRemote);
     RemotePlayback.instance.attach(_remote);
     WidgetsBinding.instance.addPostFrameCallback((_) {
@@ -494,6 +498,20 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
     if (mounted && answer != null && answer != current.name) {
       _switchKernel(PlayerKernel.values.byName(answer));
     }
+  }
+
+  Future<void> _anime4kMenu() async {
+    _dialogOpen = true;
+    _reveal();
+    final switchToMpv = await showAnime4kMenu(
+      context,
+      _anime4k,
+      canSwitchToMpv: _kernel == PlayerKernel.exoplayer,
+    );
+    _dialogOpen = false;
+    if (!mounted) return;
+    _armHide();
+    if (switchToMpv) _switchKernel(PlayerKernel.mpv);
   }
 
   /// Replaces this page with one playing the title on [kernel] from the same
@@ -880,6 +898,13 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
                         onPressed: _fitMenu,
                         icon: const Icon(Icons.aspect_ratio_rounded),
                       ),
+                    IconButton(
+                      tooltip: 'Anime4K 超分',
+                      isSelected: _anime4k.preset != null,
+                      onPressed: _anime4kMenu,
+                      icon: const Icon(Icons.auto_awesome_outlined),
+                      selectedIcon: const Icon(Icons.auto_awesome),
+                    ),
                     if (_desktop)
                       IconButton(
                         tooltip: '切换全屏',
@@ -943,7 +968,7 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
         child: MouseRegion(
           onHover: (_) => _reveal(),
           child: ListenableBuilder(
-            listenable: Listenable.merge([_player, _danmaku]),
+            listenable: Listenable.merge([_player, _danmaku, _anime4k]),
             builder: (context, child) {
               if (_player.snapshot.inPictureInPicture) {
                 return Stack(fit: StackFit.expand, children: [child!]);
@@ -1279,6 +1304,7 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
     }
     _danmaku.dispose();
     _online.dispose();
+    _anime4k.dispose();
     _player.dispose();
     super.dispose();
   }

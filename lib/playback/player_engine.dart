@@ -3,6 +3,7 @@ import 'dart:async';
 import 'package:flutter/widgets.dart';
 
 import '../emby/emby.dart';
+import 'anime4k.dart';
 
 enum EngineState { idle, buffering, playing, paused, ended, error }
 
@@ -190,6 +191,12 @@ abstract class PlayerEngine {
 
   /// Adds [subtitle] to the playing title and shows it.
   Future<void> addSubtitle(PlayerSubtitle subtitle) async {}
+
+  /// Whether [anime4k] can run Anime4K shaders, which needs mpv.
+  bool get supportsAnime4k => false;
+
+  /// Runs the Anime4K shaders of [preset] on the video, or none when null.
+  Future<void> anime4k(Anime4kPreset? preset) async {}
   Future<bool> pictureInPicture() async => false;
   Future<void> selectAudio(String id);
   Future<void> selectSubtitle(String? id);

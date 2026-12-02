@@ -4,6 +4,8 @@ import 'package:flutter/widgets.dart';
 import 'package:media_kit/media_kit.dart';
 import 'package:media_kit_video/media_kit_video.dart';
 
+import 'anime4k.dart';
+import 'anime4k_mpv.dart';
 import 'desktop_media_source.dart';
 import 'player_engine.dart';
 
@@ -16,6 +18,7 @@ class MediaKitSetup {
     this.capabilities = _desktopCapabilities,
     this.recoverableErrors,
     this.unresponsiveMessage = '播放器暂时没有响应。可以稍后重试或退出播放。',
+    this.shaderHwdec,
   });
 
   final PlayerConfiguration player;
@@ -33,6 +36,10 @@ class MediaKitSetup {
 
   /// Shown when libmpv stops answering; see [MediaKitWatchdog].
   final String unresponsiveMessage;
+
+  /// The `hwdec` while Anime4K runs, where the usual one may not run its
+  /// shaders; see [anime4kHwdec]. Null keeps the usual one.
+  final String? shaderHwdec;
 
   static Future<Map<String, String>> _noProperties() async => const {};
 
@@ -121,6 +128,12 @@ class MediaKitPlayer extends PlayerEngine {
       _subscriptions.add(stream.listen((_) => _emit()));
     }
     _subscriptions.add(_player.stream.error.listen(_onError));
+    _anime4k = Anime4kRenderer(
+      _player,
+      _controller,
+      _fit,
+      shaderHwdec: setup.shaderHwdec,
+    );
   }
 
   final MediaKitSetup _setup;
@@ -130,6 +143,7 @@ class MediaKitPlayer extends PlayerEngine {
   final _snapshots = StreamController<PlayerSnapshot>.broadcast();
   final _subscriptions = <StreamSubscription<dynamic>>[];
   final _fit = ValueNotifier(VideoFit.contain);
+  late final Anime4kRenderer _anime4k;
 
   DesktopMediaSource? _source;
   List<PlayerSubtitle> _subtitles = const [];
@@ -147,7 +161,9 @@ class MediaKitPlayer extends PlayerEngine {
   Duration get startupTimeout => const Duration(seconds: 60);
 
   @override
-  Widget surface() => ValueListenableBuilder<VideoFit>(
+  Widget surface() => _anime4k.viewport(_video());
+
+  Widget _video() => ValueListenableBuilder<VideoFit>(
     valueListenable: _fit,
     // A new key rebuilds the view: media_kit keeps a forced aspect ratio
     // when the widget later passes none.
@@ -300,6 +316,8 @@ class MediaKitPlayer extends PlayerEngine {
           _configured = true;
         }
       }
+      // Anime4K chosen before the first title, after the decoder settings.
+      await _anime4k.apply(quiet: true);
     }, limit: const Duration(seconds: 20));
     Uri localUrl = request.url;
     if (request.relay) {
@@ -342,6 +360,15 @@ class MediaKitPlayer extends PlayerEngine {
   @override
   Future<void> volume(double value) =>
       _guard(() => _player.setVolume(value.clamp(0.0, 1.0) * 100));
+
+  @override
+  bool get supportsAnime4k => true;
+
+  @override
+  Future<void> anime4k(Anime4kPreset? preset) async {
+    _anime4k.wanted = preset;
+    if (_configured) await _guard(_anime4k.apply);
+  }
 
   @override
   bool get supportsSubtitleDelay => true;
@@ -433,6 +460,7 @@ class MediaKitPlayer extends PlayerEngine {
     try {
       await stop();
     } finally {
+      _anime4k.dispose();
       for (final subscription in _subscriptions) {
         await subscription.cancel();
       }
