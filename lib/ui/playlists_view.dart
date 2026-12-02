@@ -9,6 +9,7 @@ import 'media_widgets.dart';
 import 'navigation.dart';
 import 'play_queue.dart';
 import 'theme.dart';
+import 'storage_prompts.dart' show DpadTextField;
 import 'widgets.dart';
 
 /// The most titles a playlist page loads, and so plays.
@@ -958,12 +959,14 @@ class _NameDialogState extends State<_NameDialog> {
   @override
   Widget build(BuildContext context) => AlertDialog(
     title: const Text('新建播放列表'),
-    content: TextField(
-      controller: _name,
-      autofocus: true,
-      decoration: const InputDecoration(labelText: '名称'),
-      textInputAction: TextInputAction.done,
-      onSubmitted: (_) => _submit(),
+    content: DpadTextField(
+      child: TextField(
+        controller: _name,
+        autofocus: true,
+        decoration: const InputDecoration(labelText: '名称'),
+        textInputAction: TextInputAction.done,
+        onSubmitted: (_) => _submit(),
+      ),
     ),
     actions: [
       TextButton(

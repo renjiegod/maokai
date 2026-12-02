@@ -11,6 +11,7 @@ import '../dlna/upnp.dart';
 import '../emby/emby.dart';
 import 'app_controller.dart';
 import 'theme.dart';
+import 'storage_prompts.dart' show DpadTextField;
 import 'widgets.dart';
 
 String _clock(Duration value) {
@@ -441,11 +442,13 @@ class DlnaReceiverSection extends StatelessWidget {
       context: context,
       builder: (context) => AlertDialog(
         title: const Text('投屏设备名称'),
-        content: TextField(
-          controller: input,
-          autofocus: true,
-          maxLength: 60,
-          onSubmitted: (text) => Navigator.of(context).pop(text),
+        content: DpadTextField(
+          child: TextField(
+            controller: input,
+            autofocus: true,
+            maxLength: 60,
+            onSubmitted: (text) => Navigator.of(context).pop(text),
+          ),
         ),
         actions: [
           TextButton(

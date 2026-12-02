@@ -12,6 +12,7 @@ import '../emby/emby.dart';
 import 'app_controller.dart';
 import 'dlna_view.dart';
 import 'theme.dart';
+import 'storage_prompts.dart' show DpadTextField;
 import 'widgets.dart';
 
 Future<void> _guard(
@@ -175,13 +176,15 @@ class _TextDialogState extends State<_TextDialog> {
   @override
   Widget build(BuildContext context) => AlertDialog(
     title: Text(widget.label),
-    content: TextField(
-      controller: _text,
-      autofocus: true,
-      obscureText: widget.secret,
-      autocorrect: false,
-      enableSuggestions: !widget.secret,
-      onSubmitted: (value) => Navigator.of(context).pop(value),
+    content: DpadTextField(
+      child: TextField(
+        controller: _text,
+        autofocus: true,
+        obscureText: widget.secret,
+        autocorrect: false,
+        enableSuggestions: !widget.secret,
+        onSubmitted: (value) => Navigator.of(context).pop(value),
+      ),
     ),
     actions: [
       TextButton(

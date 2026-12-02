@@ -591,6 +591,50 @@ void main() {
       expect(setup.preferences.values.values.join(), isNot(contains('s3cret')));
     });
 
+    testWidgets('on TV the remote leaves a field editor for its buttons', (
+      tester,
+    ) async {
+      _phone(tester);
+      final setup = _storage(_FakeClient(const {}));
+      final controller = _controller();
+      addTearDown(controller.dispose);
+      await tester.pumpWidget(
+        _app(
+          NetworkStoragePage(
+            storage: setup.storage,
+            controller: controller,
+            account: _account,
+            television: true,
+          ),
+          television: true,
+        ),
+      );
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('添加网络存储').last);
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('地址').first);
+      await tester.pumpAndSettle();
+      expect(find.byType(AlertDialog), findsOneWidget);
+      bool focused(String label) =>
+          Focus.of(tester.element(find.text(label))).hasPrimaryFocus;
+      // With the keyboard hidden, down reaches 取消 and up the field again.
+      await tester.sendKeyEvent(LogicalKeyboardKey.arrowDown);
+      await tester.pumpAndSettle();
+      expect(focused('取消'), isTrue);
+      await tester.sendKeyEvent(LogicalKeyboardKey.arrowRight);
+      await tester.pumpAndSettle();
+      expect(focused('完成'), isTrue);
+      await tester.sendKeyEvent(LogicalKeyboardKey.arrowUp);
+      await tester.pumpAndSettle();
+      expect(
+        tester
+            .widget<EditableText>(find.byType(EditableText))
+            .focusNode
+            .hasFocus,
+        isTrue,
+      );
+    });
+
     testWidgets('a connection can be deleted after confirming', (tester) async {
       _phone(tester);
       final setup = _storage(_FakeClient(const {}));
