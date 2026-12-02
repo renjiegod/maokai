@@ -1,0 +1,46 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512" role="img" aria-label="Maokai Peach Sunset Tree Logo">
+  <defs>
+    <linearGradient id="mBg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#211824"/>
+      <stop offset="100%" stop-color="#110C14"/>
+    </linearGradient>
+    <linearGradient id="mTree" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#FFB68D"/>
+      <stop offset="55%" stop-color="#FF7477"/>
+      <stop offset="100%" stop-color="#D94563"/>
+    </linearGradient>
+    <linearGradient id="mHollow" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#942947"/>
+      <stop offset="100%" stop-color="#691A32"/>
+    </linearGradient>
+    <linearGradient id="mPlay" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#FFD4BA"/>
+      <stop offset="100%" stop-color="#FF9A8B"/>
+    </linearGradient>
+  </defs>
+
+  <rect x="20" y="20" width="472" height="472" rx="116" fill="url(#mBg)"/>
+  <rect x="22" y="22" width="468" height="468" rx="114" fill="none" stroke="#FF9A8B" stroke-opacity="0.22" stroke-width="4"/>
+
+  <path d="M256 104
+           C306 104 344 134 352 172
+           C384 182 406 212 406 246
+           C406 288 372 320 326 320
+           H300 V352
+           C300 370 314 382 332 390
+           C338 392 336 398 330 398
+           H182
+           C176 398 174 392 180 390
+           C198 382 212 370 212 352
+           V320 H186
+           C140 320 106 288 106 246
+           C106 212 128 182 160 172
+           C168 134 206 104 256 104 Z"
+        fill="url(#mTree)"/>
+
+  <circle cx="256" cy="232" r="64" fill="url(#mHollow)"/>
+  <circle cx="256" cy="232" r="56" fill="none" stroke="#FFC4A8" stroke-opacity="0.30" stroke-width="3"/>
+
+  <path d="M242 204 L290 232 L242 260 C235 264 226 259 226 251 V213 C226 205 235 200 242 204 Z"
+        fill="url(#mPlay)"/>
+</svg>
