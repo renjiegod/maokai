@@ -10,10 +10,12 @@ import 'stream_server.dart';
 /// Browses an AList server through its JSON API and streams files from its
 /// signed `/d/` download route.
 ///
-/// Without a username AList is used as a guest. Tokens last about two days;
-/// a 401 code signs in again once. Accounts with two-step verification sign
-/// in with a code from [prompts], asked for again whenever the token has to
-/// be renewed; AList answers a missing or wrong code with 402.
+/// Without a username AList is used as a guest. Tokens last about two days
+/// and are kept in the token store, so later clients of the connection go
+/// on with them; a 401 code signs in again once. Accounts with two-step
+/// verification sign in with a code from [prompts], which is therefore only
+/// asked for when there is no token or AList rejects it; AList answers a
+/// missing or wrong code with 402.
 ///
 /// Folders can have access passwords. AList refuses a missing or wrong one
 /// with code 403 and the same message it uses for folders the account may
@@ -27,10 +29,12 @@ class AListClient extends ProxiedStorageClient {
     String? password,
     Dio? dio,
     FolderPasswordStore? folderPasswords,
+    StorageTokenStore? tokens,
     this.prompts,
   }) : _password = password ?? '',
        _dio = dio ?? storageDio(),
-       _folderStore = folderPasswords ?? MemoryFolderPasswordStore();
+       _folderStore = folderPasswords ?? MemoryFolderPasswordStore(),
+       _tokens = tokens ?? MemoryTokenStore();
 
   static const pageSize = 500;
   static const _maxPages = 200;
@@ -39,13 +43,16 @@ class AListClient extends ProxiedStorageClient {
   final String _password;
   final Dio _dio;
   final FolderPasswordStore _folderStore;
+  final StorageTokenStore _tokens;
 
   /// Asks for folder passwords and two-step codes; without it locked
   /// folders fail with [StorageFolderLocked].
   final StoragePrompts? prompts;
   HttpClient? _http;
   String? _token;
+  Future<void>? _restoring;
   Future<String>? _signingIn;
+  bool _closed = false;
   Map<String, String>? _folderPasswords;
 
   /// Whether the account wants a two-step code. Once known, the code is
@@ -148,6 +155,8 @@ class AListClient extends ProxiedStorageClient {
 
   @override
   Future<void> close() async {
+    // A sign-in still running must not keep a token for edited values.
+    _closed = true;
     await super.close();
     _http?.close(force: true);
     _http = null;
@@ -207,8 +216,8 @@ class AListClient extends ProxiedStorageClient {
     }
   }
 
-  /// Saving or forgetting a folder password must not fail the request that
-  /// AList already answered; at worst the password is asked for again.
+  /// Saving or forgetting a folder password or token must not fail the
+  /// request that AList already answered; at worst it is asked for again.
   static Future<void> _keep(Future<void> Function() change) async {
     try {
       await change();
@@ -220,17 +229,37 @@ class AListClient extends ProxiedStorageClient {
     String api,
     Map<String, Object?> body,
   ) async {
-    if (!guest && _token == null) await _signIn();
-    var reply = await _post(api, body, token: _token);
+    if (!guest) await _signedIn();
+    final sent = _token;
+    var reply = await _post(api, body, token: sent);
     if (_code(reply) == 401 && !guest) {
-      // The token expired or was revoked.
-      _token = null;
-      await _signIn();
+      // The token expired or was revoked. Calls that sent the same one share
+      // the next sign-in.
+      if (_token == sent) {
+        _token = null;
+        await _keep(_tokens.forget);
+      }
+      await _signedIn();
       reply = await _post(api, body, token: _token);
     }
     final code = _code(reply);
     if (code == 200) return embyObject(reply['data']);
     throw _failure(code, reply['message']);
+  }
+
+  /// Makes sure there is a token: the one kept from an earlier client of the
+  /// connection, else a new sign-in.
+  Future<void> _signedIn() async {
+    await (_restoring ??= _restore());
+    if (_token == null) await _signIn();
+  }
+
+  Future<void> _restore() async {
+    try {
+      _token ??= await _tokens.read();
+    } catch (_) {
+      // Unreadable secure storage only means signing in again.
+    }
   }
 
   Future<String> _signIn() => _signingIn ??= () async {
@@ -271,7 +300,9 @@ class AListClient extends ProxiedStorageClient {
             'AList 没有返回登录令牌。',
           );
         }
-        return _token = token;
+        _token = token;
+        if (!_closed) await _keep(() => _tokens.save(token));
+        return token;
       }
     } finally {
       _signingIn = null;

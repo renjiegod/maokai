@@ -150,7 +150,22 @@ class _LockedClient extends _PromptedClient {
   }
 }
 
-/// A share whose root needs a password nobody gives.
+/// A client that signs in with [password] on its first listing and keeps
+/// the token `token-<password>` in [tokens].
+class _TokenClient extends _FakeClient {
+  _TokenClient(super.tree, this.password, this.tokens);
+
+  final String? password;
+  final StorageTokenStore? tokens;
+
+  @override
+  Future<List<StorageEntry>> list(String path) async {
+    if (await tokens?.read() == null) await tokens?.save('token-$password');
+    return super.list(path);
+  }
+}
+
+/// A share whose root needs a password nobody gives./// A share whose root needs a password nobody gives.
 class _RootLockedClient extends _FakeClient {
   _RootLockedClient() : super(const {});
 
@@ -360,6 +375,89 @@ void main() {
       await folders.save('/电影', 'movie-pw');
       await repository.delete(_alist.id);
       expect(secrets.values, isEmpty);
+    });
+
+    test(
+      'keeps a sign-in token per connection until its account changes',
+      () async {
+        final preferences = MemoryPreferenceStore();
+        final secrets = MemorySecretStore();
+        final repository = StorageRepository(
+          preferences: preferences,
+          secrets: secrets,
+        );
+        final tokens = repository.tokens(_alist.id);
+        await tokens.save('ghost');
+        expect(await tokens.read(), isNull, reason: 'not saved yet');
+
+        await repository.save(_alist, password: 'pw');
+        await tokens.save('token-1');
+        expect(await tokens.read(), 'token-1');
+        expect(await repository.tokens('other').read(), isNull);
+        expect(preferences.values.values.join(), isNot(contains('token-1')));
+
+        await repository.save(_alist.copyWith(name: '书房', pinned: true));
+        await repository.save(_alist, password: 'pw');
+        expect(await tokens.read(), 'token-1', reason: 'same account');
+
+        for (final (connection, password) in [
+          (_alist, 'new-pw'),
+          (_alist.copyWith(username: 'someone'), null),
+          (_alist.copyWith(host: 'elsewhere.local'), null),
+          (_alist.copyWith(port: 5245), null),
+          (_alist.copyWith(https: true), null),
+          (_alist.copyWith(path: '/alist'), null),
+          (_alist.copyWith(anonymous: true), null),
+        ]) {
+          await repository.save(_alist, password: 'pw');
+          await tokens.save('token-1');
+          await repository.save(connection, password: password);
+          expect(
+            await tokens.read(),
+            isNull,
+            reason: '${connection.summary} ${connection.username} $password',
+          );
+        }
+
+        await repository.save(_alist, password: 'pw', token: 'tested');
+        expect(await tokens.read(), 'tested');
+        await tokens.forget();
+        expect(await tokens.read(), isNull);
+
+        await tokens.save('token-2');
+        await repository.delete(_alist.id);
+        expect(secrets.values, isEmpty);
+        await tokens.save('late');
+        expect(
+          secrets.values,
+          isEmpty,
+          reason: 'a deleted connection keeps none',
+        );
+      },
+    );
+
+    test('every open of a connection shares its token store', () async {
+      final options = <StorageClientOptions>[];
+      final storage = NetworkStorage(
+        repository: StorageRepository(
+          preferences: MemoryPreferenceStore(),
+          secrets: MemorySecretStore(),
+        ),
+        clients: (_, _, option) {
+          options.add(option);
+          return _FakeClient(const {});
+        },
+        smbSupported: false,
+      );
+      await storage.repository.save(_alist, password: 'pw');
+      await storage.open(_alist);
+      await options.single.tokens!.save('token-1');
+      await storage.open(_alist);
+      expect(await options.last.tokens!.read(), 'token-1');
+
+      final tested = MemoryTokenStore();
+      storage.connect(_alist, 'pw', tokens: tested);
+      expect(options.last.tokens, same(tested));
     });
 
     test('pins and orders connections', () async {
@@ -963,6 +1061,78 @@ void main() {
         reason: 'the code is never saved',
       );
     });
+
+    testWidgets(
+      'a connection saved with the values it was tested with keeps the '
+      'test sign-in',
+      (tester) async {
+        _phone(tester);
+        final repository = StorageRepository(
+          preferences: MemoryPreferenceStore(),
+          secrets: MemorySecretStore(),
+        );
+        final storage = NetworkStorage(
+          repository: repository,
+          clients: (_, password, options) => _TokenClient(
+            {
+              '/': [_folder('/影视')],
+            },
+            password,
+            options.tokens,
+          ),
+          smbSupported: false,
+        );
+        final controller = _controller();
+        addTearDown(controller.dispose);
+        await tester.pumpWidget(
+          _app(
+            NetworkStoragePage(
+              storage: storage,
+              controller: controller,
+              account: _account,
+              television: false,
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+        await tester.tap(find.text('添加网络存储').last);
+        await tester.pumpAndSettle();
+        await tester.tap(find.text('AList'));
+        await tester.pumpAndSettle();
+        await tester.enterText(
+          find.widgetWithText(TextField, '地址'),
+          'alist.local',
+        );
+        await tester.enterText(find.widgetWithText(TextField, '用户名'), 'viewer');
+        await tester.enterText(find.widgetWithText(TextField, '密码'), 'pw');
+        Future<void> test() async {
+          await tester.tap(find.text('测试连接'));
+          await tester.pumpAndSettle();
+          expect(find.textContaining('连接成功'), findsOneWidget);
+          await tester.tap(find.text('关闭'));
+          await tester.pumpAndSettle();
+        }
+
+        await test();
+        await tester.tap(find.text('保存'));
+        await tester.pumpAndSettle();
+        final saved = (await repository.connections()).single;
+        expect(await repository.tokens(saved.id).read(), 'token-pw');
+
+        // A password changed after the test signs in again.
+        await tester.tap(find.byTooltip('更多操作'));
+        await tester.pumpAndSettle();
+        await tester.tap(find.text('编辑'));
+        await tester.pumpAndSettle();
+        await tester.enterText(find.widgetWithText(TextField, '密码'), 'pw2');
+        await test();
+        await tester.enterText(find.widgetWithText(TextField, '密码'), 'pw3');
+        await tester.tap(find.text('保存'));
+        await tester.pumpAndSettle();
+        expect(await repository.password(saved.id), 'pw3');
+        expect(await repository.tokens(saved.id).read(), isNull);
+      },
+    );
 
     testWidgets('the edit page forgets saved folder passwords', (tester) async {
       _phone(tester);
