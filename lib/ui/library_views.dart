@@ -8,6 +8,7 @@ import '../emby/emby.dart';
 import 'browse_controls.dart';
 import 'client_preferences.dart';
 import 'downloads_view.dart';
+import 'library_admin.dart';
 import 'media_widgets.dart';
 import 'navigation.dart';
 import 'network_storage_view.dart';
@@ -24,6 +25,7 @@ class LibraryStrip extends StatelessWidget {
     required this.onOpen,
     this.showHeading = true,
     this.autofocus = false,
+    this.onMenu,
   });
 
   final List<EmbyItem> libraries;
@@ -31,6 +33,9 @@ class LibraryStrip extends StatelessWidget {
   final MediaSelection onOpen;
   final bool showHeading;
   final bool autofocus;
+
+  /// Long-press, right-click or menu key on a library.
+  final MediaSelection? onMenu;
 
   @override
   Widget build(BuildContext context) => Column(
@@ -50,6 +55,7 @@ class LibraryStrip extends StatelessWidget {
               television: television,
               autofocus: autofocus && index == 0,
               onTap: () => onOpen(library),
+              onMenu: onMenu == null ? null : () => onMenu!(library),
               child: Container(
                 constraints: const BoxConstraints(
                   minHeight: 54,
@@ -828,6 +834,7 @@ class _LibraryPageState extends State<LibraryPage> {
           onPressed: () => setState(() => _revision++),
           icon: const Icon(Icons.refresh_rounded),
         ),
+        LibraryAdminButton(scope: _scope, library: _library),
       ],
     ),
     body: SafeArea(

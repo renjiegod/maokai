@@ -5,6 +5,7 @@ import 'dart:typed_data';
 import 'package:dio/dio.dart';
 
 import '../diagnostics.dart';
+import 'maintenance.dart';
 import 'models.dart';
 import 'query.dart';
 import 'transport.dart';
@@ -558,6 +559,170 @@ class EmbyApi {
         .toList();
   }
 
+  /// Whether the signed-in user manages the server. Library scans and
+  /// metadata changes need such an account.
+  Future<bool> isAdministrator(
+    EmbyAccount account, {
+    CancelToken? cancelToken,
+  }) => _call(
+    account,
+    _user(account),
+    (response) =>
+        embyObject(_jsonObject(response)['Policy'])['IsAdministrator'] == true,
+    endpoint: 'Users/{userId}',
+    cancelToken: cancelToken,
+  );
+
+  /// Has the server look at [itemId] and everything below it again, as
+  /// [refresh] says. Emby queues the work and answers at once.
+  Future<void> refreshItem(
+    EmbyAccount account,
+    String itemId,
+    EmbyRefresh refresh, {
+    CancelToken? cancelToken,
+  }) => _call(
+    account,
+    'Items/${_id(itemId)}/Refresh',
+    _ignore,
+    endpoint: 'Items/{itemId}/Refresh',
+    method: 'POST',
+    query: {
+      'Recursive': true,
+      'MetadataRefreshMode': refresh.mode,
+      'ImageRefreshMode': refresh.mode,
+      'ReplaceAllMetadata': refresh.replaceMetadata,
+      'ReplaceAllImages': refresh.replaceImages,
+    },
+    cancelToken: cancelToken,
+  );
+
+  /// Has the server scan every library for new, changed and removed files.
+  Future<void> refreshLibraries(EmbyAccount account) =>
+      _call(account, 'Library/Refresh', _ignore, method: 'POST');
+
+  static const _metadataQuery = {
+    'Fields': 'Overview,ProviderIds,ProductionYear,PremiereDate,Path',
+    'EnableImageTypes': 'Primary',
+    'ImageTypeLimit': 1,
+    'EnableUserData': false,
+  };
+
+  /// One page of the [includeTypes] items below [parentId] with what
+  /// [MissingMetadata] looks at, by name.
+  Future<EmbyPage> metadataPage(
+    EmbyAccount account, {
+    required String parentId,
+    required List<String> includeTypes,
+    int startIndex = 0,
+    int limit = 200,
+    CancelToken? cancelToken,
+  }) => _call(
+    account,
+    '${_user(account)}/Items',
+    _readPage,
+    endpoint: 'Users/{userId}/Items',
+    query: {
+      'ParentId': parentId,
+      'IncludeItemTypes': includeTypes.join(','),
+      'Recursive': true,
+      'SortBy': 'SortName',
+      'SortOrder': 'Ascending',
+      'StartIndex': startIndex,
+      'Limit': limit,
+      'EnableTotalRecordCount': true,
+      ..._metadataQuery,
+    },
+    cancelToken: cancelToken,
+  );
+
+  /// [ids] read again like [metadataPage] reads them. Items the server no
+  /// longer has are left out.
+  Future<List<EmbyItem>> metadataItems(
+    EmbyAccount account,
+    List<String> ids, {
+    CancelToken? cancelToken,
+  }) => _list(
+    account,
+    '${_user(account)}/Items',
+    'Users/{userId}/Items',
+    query: {'Ids': ids.join(','), ..._metadataQuery},
+    cancelToken: cancelToken,
+  );
+
+  /// Titles the server's metadata providers find for [item], a Movie or
+  /// Series, under [name] and [year].
+  Future<List<EmbyRemoteMatch>> remoteSearch(
+    EmbyAccount account,
+    EmbyItem item, {
+    required String name,
+    int? year,
+    CancelToken? cancelToken,
+  }) => _call(
+    account,
+    'Items/RemoteSearch/${_id(item.type)}',
+    (response) =>
+        embyObjects(_json(response)).map(EmbyRemoteMatch.new).toList(),
+    endpoint: 'Items/RemoteSearch/{type}',
+    method: 'POST',
+    data: {
+      'SearchInfo': {
+        'Name': name,
+        'Year': ?year,
+        'ProviderIds': const <String, String>{},
+      },
+      'ItemId': item.id,
+    },
+    cancelToken: cancelToken,
+  );
+
+  /// Matches [itemId] to [match] and has the server download its metadata
+  /// over what the item has, and its images too with [replaceImages]. Emby
+  /// answers when that is done, which can outlast the request timeout for
+  /// a series.
+  Future<void> applyRemoteMatch(
+    EmbyAccount account,
+    String itemId,
+    EmbyRemoteMatch match, {
+    required bool replaceImages,
+    CancelToken? cancelToken,
+  }) => _call(
+    account,
+    'Items/RemoteSearch/Apply/${_id(itemId)}',
+    _ignore,
+    endpoint: 'Items/RemoteSearch/Apply/{itemId}',
+    method: 'POST',
+    query: {'ReplaceAllImages': replaceImages},
+    data: match.json,
+    cancelToken: cancelToken,
+  );
+
+  /// The poster of [match], downloaded through the server the way Emby's
+  /// own identify dialog shows it.
+  Future<Uint8List?> remoteMatchImage(
+    EmbyAccount account,
+    EmbyRemoteMatch match, {
+    CancelToken? cancelToken,
+  }) async {
+    final url = match.previewUrl;
+    if (url == null) return null;
+    try {
+      final bytes = await _call(
+        account,
+        'Items/RemoteSearch/Image',
+        (response) => response.body,
+        endpoint: 'Items/RemoteSearch/Image',
+        query: {'ImageUrl': url, 'ProviderName': match.provider},
+        accept: 'image/*',
+        ignoreNotFound: true,
+        cancelToken: cancelToken,
+      );
+      return bytes.isEmpty ? null : bytes;
+    } on EmbyException catch (error) {
+      if (error.kind == EmbyErrorKind.notFound) return null;
+      rethrow;
+    }
+  }
+
   Future<Uint8List?> image(
     EmbyAccount account,
     EmbyItem item, {
@@ -653,6 +818,25 @@ class EmbyApi {
     endpoint: 'Videos/{itemId}/index.bif',
     query: {'Width': width, 'MediaSourceId': mediaSourceId},
     accept: 'application/octet-stream, */*',
+    cancelToken: cancelToken,
+  );
+
+  /// One of several images of [type] that [itemId] has, such as its third
+  /// backdrop. [tag] is the tag of that image.
+  Future<Uint8List?> indexedImage(
+    EmbyAccount account,
+    String itemId, {
+    required String type,
+    required int index,
+    required String tag,
+    int width = 640,
+    CancelToken? cancelToken,
+  }) => _image(
+    account,
+    itemId,
+    '$type/$index',
+    tag: tag,
+    width: width,
     cancelToken: cancelToken,
   );
 
