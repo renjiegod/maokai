@@ -4,8 +4,10 @@ import 'package:flutter/widgets.dart';
 import 'package:media_kit/media_kit.dart';
 import 'package:media_kit_video/media_kit_video.dart';
 
+import '../subtitles/subtitle_style.dart';
 import 'desktop_media_source.dart';
 import 'player_engine.dart';
+import 'subtitle_rendering.dart';
 
 /// Platform settings for [MediaKitPlayer].
 class MediaKitSetup {
@@ -130,6 +132,7 @@ class MediaKitPlayer extends PlayerEngine {
   final _snapshots = StreamController<PlayerSnapshot>.broadcast();
   final _subscriptions = <StreamSubscription<dynamic>>[];
   final _fit = ValueNotifier(VideoFit.contain);
+  final _subtitleStyle = ValueNotifier(const SubtitleStyle());
 
   DesktopMediaSource? _source;
   List<PlayerSubtitle> _subtitles = const [];
@@ -147,22 +150,41 @@ class MediaKitPlayer extends PlayerEngine {
   Duration get startupTimeout => const Duration(seconds: 60);
 
   @override
-  Widget surface() => ValueListenableBuilder<VideoFit>(
-    valueListenable: _fit,
-    // A new key rebuilds the view: media_kit keeps a forced aspect ratio
-    // when the widget later passes none.
-    builder: (context, fit, _) => Video(
-      key: ValueKey(fit),
-      controller: _controller,
-      controls: NoVideoControls,
-      fit: switch (fit) {
-        VideoFit.cover => BoxFit.cover,
-        VideoFit.fill => BoxFit.fill,
-        _ => BoxFit.contain,
-      },
-      aspectRatio: fit.aspectRatio,
-    ),
-  );
+  Widget surface() {
+    final video = ValueListenableBuilder<VideoFit>(
+      valueListenable: _fit,
+      // A new key rebuilds the view: media_kit keeps a forced aspect ratio
+      // when the widget later passes none.
+      builder: (context, fit, _) => Video(
+        key: ValueKey(fit),
+        controller: _controller,
+        controls: NoVideoControls,
+        fit: switch (fit) {
+          VideoFit.cover => BoxFit.cover,
+          VideoFit.fill => BoxFit.fill,
+          _ => BoxFit.contain,
+        },
+        aspectRatio: fit.aspectRatio,
+        // Without libass, SubtitleOverlay draws mpv's text in the user's
+        // style instead of media_kit's fixed one.
+        subtitleViewConfiguration: const SubtitleViewConfiguration(
+          visible: false,
+        ),
+      ),
+    );
+    if (_setup.player.libass) return video;
+    return Stack(
+      fit: StackFit.expand,
+      children: [
+        video,
+        SubtitleOverlay(
+          lines: _player.stream.subtitle,
+          current: () => _player.state.subtitle,
+          style: _subtitleStyle,
+        ),
+      ],
+    );
+  }
 
   @override
   Set<VideoFit> get supportedFits => VideoFit.values.toSet();
@@ -299,6 +321,9 @@ class MediaKitPlayer extends PlayerEngine {
           }
           _configured = true;
         }
+        if (_setup.player.libass) {
+          await _setSubtitleStyle(platform, _subtitleStyle.value);
+        }
       }
     }, limit: const Duration(seconds: 20));
     Uri localUrl = request.url;
@@ -356,6 +381,26 @@ class MediaKitPlayer extends PlayerEngine {
           (offset.inMilliseconds / 1000).toString(),
         ),
       );
+    }
+  }
+
+  @override
+  Future<void> subtitleStyle(SubtitleStyle style) async {
+    _subtitleStyle.value = style;
+    final platform = _player.platform;
+    // Before mpv is configured, the next open sets the style.
+    if (!_setup.player.libass || !_configured || platform is! NativePlayer) {
+      return;
+    }
+    await _guard(() => _setSubtitleStyle(platform, style));
+  }
+
+  Future<void> _setSubtitleStyle(
+    NativePlayer platform,
+    SubtitleStyle style,
+  ) async {
+    for (final property in mpvSubtitleProperties(style).entries) {
+      await platform.setProperty(property.key, property.value);
     }
   }
 
@@ -441,6 +486,7 @@ class MediaKitPlayer extends PlayerEngine {
       } finally {
         await _snapshots.close();
         _fit.dispose();
+        _subtitleStyle.dispose();
       }
     }
   }

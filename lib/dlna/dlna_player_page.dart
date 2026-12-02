@@ -9,6 +9,9 @@ import '../emby/emby.dart';
 import '../playback/android_player.dart';
 import '../playback/desktop_player.dart';
 import '../playback/player_engine.dart';
+import '../playback/player_extras.dart';
+import '../playback/subtitle_rendering.dart';
+import '../subtitles/subtitle_style.dart';
 import 'renderer_service.dart';
 
 /// Plays what a DLNA controller (a phone app, another player) cast here.
@@ -18,11 +21,15 @@ class DlnaPlayerPage extends StatefulWidget {
     required this.media,
     this.television = false,
     this.engine,
+    this.subtitleStyle,
   });
 
   final DlnaMedia media;
   final bool television;
   final PlayerEngine? engine;
+
+  /// How subtitles in the cast video look; the app's style if null.
+  final SubtitleStyleStore? subtitleStyle;
 
   @override
   State<DlnaPlayerPage> createState() => _DlnaPlayerPageState();
@@ -31,6 +38,7 @@ class DlnaPlayerPage extends StatefulWidget {
 class _DlnaPlayerPageState extends State<DlnaPlayerPage>
     implements DlnaPlaybackTarget {
   late final PlayerEngine _engine;
+  late final SubtitleStyleBinding _subtitleStyle;
   late final Widget _surface;
   late final StreamSubscription<PlayerSnapshot> _subscription;
   final _focus = FocusNode();
@@ -56,6 +64,10 @@ class _DlnaPlayerPageState extends State<DlnaPlayerPage>
         widget.engine ??
         (Platform.isAndroid ? AndroidPlayer() : DesktopPlayer());
     _surface = _engine.surface();
+    _subtitleStyle = SubtitleStyleBinding(
+      _engine,
+      widget.subtitleStyle ?? PlayerExtras.shared.subtitleStyle,
+    );
     _subscription = _engine.snapshots.listen(_onSnapshot);
     _service.attach(this);
     WidgetsBinding.instance.addPostFrameCallback((_) {
@@ -504,6 +516,7 @@ class _DlnaPlayerPageState extends State<DlnaPlayerPage>
     _hide?.cancel();
     _startup?.cancel();
     _service.detach(this);
+    _subtitleStyle.dispose();
     unawaited(_subscription.cancel());
     unawaited(_engine.dispose());
     _focus.dispose();

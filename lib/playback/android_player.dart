@@ -8,7 +8,9 @@ import 'package:flutter/services.dart';
 import 'package:uuid/uuid.dart';
 
 import '../diagnostics.dart';
+import '../subtitles/subtitle_style.dart';
 import 'player_engine.dart';
+import 'subtitle_rendering.dart';
 
 class AndroidPlayer extends PlayerEngine {
   AndroidPlayer() {
@@ -22,6 +24,7 @@ class AndroidPlayer extends PlayerEngine {
   final _snapshots = StreamController<PlayerSnapshot>.broadcast();
   late final StreamSubscription<dynamic> _subscription;
   int _generation = -1;
+  SubtitleStyle _subtitleStyle = const SubtitleStyle();
 
   @override
   Stream<PlayerSnapshot> get snapshots => _snapshots.stream;
@@ -119,7 +122,16 @@ class AndroidPlayer extends PlayerEngine {
       'playWhenReady': request.playWhenReady,
       'mimeType': request.hls ? 'application/x-mpegURL' : null,
       'subtitles': request.subtitles.map((track) => track.toMap()).toList(),
+      'subtitleStyle': androidSubtitleStyle(_subtitleStyle),
     });
+  }
+
+  @override
+  Future<void> subtitleStyle(SubtitleStyle style) async {
+    _subtitleStyle = style;
+    // Before the first title, the open request carries the style.
+    if (_generation < 0) return;
+    await _command('subtitleStyle', {'style': androidSubtitleStyle(style)});
   }
 
   @override

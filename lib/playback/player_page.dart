@@ -12,6 +12,7 @@ import '../danmaku/danmaku_session.dart';
 import '../emby/emby.dart';
 import '../subtitles/online_subtitle_panel.dart';
 import '../subtitles/online_subtitle_session.dart';
+import '../subtitles/subtitle_style_panel.dart';
 import '../ui/app_controller.dart';
 import '../ui/connection_routes.dart';
 import '../ui/dlna_view.dart';
@@ -28,6 +29,7 @@ import 'screen_brightness.dart';
 import 'seek_preview.dart';
 import 'seek_thumbnails.dart';
 import 'sleep_timer.dart';
+import 'subtitle_rendering.dart';
 
 class PlayerPage extends StatefulWidget {
   const PlayerPage({
@@ -107,6 +109,7 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
   late final DanmakuSession _danmaku;
   late final OnlineSubtitleSession _online;
   late final SeekThumbnails _thumbnails;
+  late final SubtitleStyleBinding _subtitleStyle;
   late final PlaybackRemote _remote;
   late final Widget _surface;
   final _shortcutsFocus = FocusNode();
@@ -166,6 +169,7 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
     )..start();
     _online = OnlineSubtitleSession(player: _player, extras: extras)..start();
     _thumbnails = SeekThumbnails(player: _player)..start();
+    _subtitleStyle = SubtitleStyleBinding(engine, extras.subtitleStyle);
     _remote = PlaybackRemote(_player, close: _closeFromRemote);
     RemotePlayback.instance.attach(_remote);
     if (_touchGestures) _brightness.start();
@@ -445,16 +449,22 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
             .where((track) => track.supported)
             .toList();
     const online = '\u0000online';
+    const style = '\u0000style';
     final answer = await _menu(subtitle ? '字幕' : '音轨', [
       if (subtitle)
         (id: '', label: '关闭字幕', selected: !tracks.any((t) => t.selected)),
       for (final track in tracks)
         (id: track.id, label: track.label, selected: track.selected),
       if (subtitle) (id: online, label: '在线字幕…', selected: false),
+      if (subtitle) (id: style, label: '字幕样式…', selected: false),
     ]);
     if (!mounted || answer == null) return;
     if (answer == online) {
       _openPanel(PlayerPanel.onlineSubtitles);
+      return;
+    }
+    if (answer == style) {
+      _openPanel(PlayerPanel.subtitleStyle);
       return;
     }
     final track = tracks.where((track) => track.id == answer).firstOrNull;
@@ -1293,6 +1303,11 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
                           television: _tv,
                           onClose: _closePanel,
                         ),
+                        PlayerPanel.subtitleStyle => SubtitleStylePanel(
+                          store: _subtitleStyle.store,
+                          television: _tv,
+                          onClose: _closePanel,
+                        ),
                       },
                   ],
                 ),
@@ -1358,6 +1373,7 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
     _danmaku.dispose();
     _online.dispose();
     _thumbnails.dispose();
+    _subtitleStyle.dispose();
     _player.dispose();
     super.dispose();
   }

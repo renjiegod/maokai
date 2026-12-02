@@ -3,6 +3,7 @@ import 'dart:async';
 import 'package:flutter/widgets.dart';
 
 import '../emby/emby.dart';
+import '../subtitles/subtitle_style.dart';
 
 enum EngineState { idle, buffering, playing, paused, ended, error }
 
@@ -190,6 +191,10 @@ abstract class PlayerEngine {
 
   /// Adds [subtitle] to the playing title and shows it.
   Future<void> addSubtitle(PlayerSubtitle subtitle) async {}
+
+  /// Draws text subtitles in [style] from now on, also for titles opened
+  /// later. Engines without a way to style subtitles ignore it.
+  Future<void> subtitleStyle(SubtitleStyle style) async {}
   Future<bool> pictureInPicture() async => false;
   Future<void> selectAudio(String id);
   Future<void> selectSubtitle(String? id);

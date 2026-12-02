@@ -3,6 +3,7 @@ import '../subtitles/online_subtitles.dart';
 import '../subtitles/subtitle_library.dart';
 import '../subtitles/subtitle_providers.dart';
 import '../subtitles/subtitle_settings.dart';
+import '../subtitles/subtitle_style.dart';
 import '../subtitles/web_client.dart';
 import 'playback_controller.dart';
 
@@ -13,12 +14,14 @@ class PlayerExtras {
   PlayerExtras({
     DanmakuStore? danmaku,
     OnlineSubtitleSettingsStore? subtitleSettings,
+    SubtitleStyleStore? subtitleStyle,
     OnlineSubtitleLibrary? library,
     WebClient? web,
     this.subtitleProviders,
     this.autoDelay = const Duration(milliseconds: 1500),
   }) : danmaku = danmaku ?? DanmakuStore(),
        subtitleSettings = subtitleSettings ?? OnlineSubtitleSettingsStore(),
+       subtitleStyle = subtitleStyle ?? SubtitleStyleStore(),
        library = library ?? OnlineSubtitleLibrary(),
        web = web ?? IoWebClient();
 
@@ -27,6 +30,9 @@ class PlayerExtras {
 
   final DanmakuStore danmaku;
   final OnlineSubtitleSettingsStore subtitleSettings;
+
+  /// How subtitles look on this device, in every player.
+  final SubtitleStyleStore subtitleStyle;
   final OnlineSubtitleLibrary library;
   final WebClient web;
 
