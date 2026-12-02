@@ -250,18 +250,16 @@ internal class PlayerBridge(
 
     fun handleMediaKey(event: KeyEvent): Boolean {
         val player = sessions[activeId]?.player ?: return false
-        when (event.keyCode) {
-            KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE, KeyEvent.KEYCODE_MEDIA_PLAY, KeyEvent.KEYCODE_MEDIA_PAUSE,
-            KeyEvent.KEYCODE_MEDIA_FAST_FORWARD, KeyEvent.KEYCODE_MEDIA_REWIND -> Unit
-            else -> return false
-        }
+        // Behind the app lock screen these keys only pause.
+        val action = mediaKeyAction(event.keyCode, PlaybackHold.held) ?: return false
         if (event.action == KeyEvent.ACTION_DOWN && event.repeatCount == 0) {
-            when (event.keyCode) {
-                KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE -> if (player.playWhenReady) player.pause() else player.play()
-                KeyEvent.KEYCODE_MEDIA_PLAY -> player.play()
-                KeyEvent.KEYCODE_MEDIA_PAUSE -> player.pause()
-                KeyEvent.KEYCODE_MEDIA_FAST_FORWARD -> if (player.isCurrentMediaItemSeekable) player.seekForward()
-                KeyEvent.KEYCODE_MEDIA_REWIND -> if (player.isCurrentMediaItemSeekable) player.seekBack()
+            when (action) {
+                MediaKeyAction.TOGGLE -> if (player.playWhenReady) player.pause() else player.play()
+                MediaKeyAction.PLAY -> player.play()
+                MediaKeyAction.PAUSE -> player.pause()
+                MediaKeyAction.FORWARD -> if (player.isCurrentMediaItemSeekable) player.seekForward()
+                MediaKeyAction.REWIND -> if (player.isCurrentMediaItemSeekable) player.seekBack()
+                MediaKeyAction.NONE -> Unit
             }
         }
         return true
@@ -350,7 +348,7 @@ internal class PlayerBridge(
                 .build()
             player = current
             if (supportsPlaybackPip(activity)) {
-                mediaSession = MediaSession.Builder(activity, current).setId("maokai-$id-$attempt").build()
+                mediaSession = MediaSession.Builder(activity, HeldPlayer(current)).setId("maokai-$id-$attempt").build()
             }
             val selection = current.trackSelectionParameters.buildUpon()
             call.argument<String>("audioLanguage")?.let { selection.setPreferredAudioLanguage(it) }

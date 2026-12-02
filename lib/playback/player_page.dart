@@ -24,6 +24,7 @@ import 'player_engine.dart';
 import 'player_extras.dart';
 import 'player_panels.dart';
 import 'playback_remote.dart';
+import 'screen_brightness.dart';
 import 'seek_preview.dart';
 import 'seek_thumbnails.dart';
 import 'sleep_timer.dart';
@@ -114,6 +115,7 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
 
   /// Seeks once the remote's keys rest while a thumbnail shows the target.
   Timer? _seekCommit;
+  final _brightness = ScreenBrightness();
   Timer? _hideTimer;
   bool _controls = true;
   bool _fullscreen = false;
@@ -166,6 +168,7 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
     _thumbnails = SeekThumbnails(player: _player)..start();
     _remote = PlaybackRemote(_player, close: _closeFromRemote);
     RemotePlayback.instance.attach(_remote);
+    if (_touchGestures) _brightness.start();
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (!mounted) return;
       unawaited(
@@ -1088,6 +1091,8 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
                             unawaited(_player.setBoost(active)),
                         onVolume: (value) =>
                             unawaited(_player.setVolume(value)),
+                        brightness: () => _brightness.value,
+                        onBrightness: _brightness.set,
                       )
                     else
                       GestureDetector(
@@ -1349,6 +1354,7 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
     } else if (_fullscreen) {
       unawaited(windowManager.setFullScreen(false));
     }
+    unawaited(_brightness.dispose());
     _danmaku.dispose();
     _online.dispose();
     _thumbnails.dispose();

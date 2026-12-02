@@ -8,6 +8,7 @@ import 'package:material_ui/material_ui.dart';
 import 'package:path/path.dart' as p;
 
 import '../emby/emby.dart';
+import '../security/app_lock.dart';
 import '../ui/app_controller.dart';
 import '../ui/media_widgets.dart' show episodeLabel;
 import '../ui/navigation.dart';
@@ -129,6 +130,10 @@ Map<String, Object?> continueWatchingSnapshot(
   ],
 };
 
+/// The snapshot written while the app lock is on: the widget then shows that
+/// the lock is on, without titles, posters or progress.
+const lockedWidgetSnapshot = {'version': 1, 'locked': true};
+
 /// Keeps the Android "继续观看" widget in step with the home page. The
 /// widget draws only what is written here; it never reaches the server.
 class ContinueWatchingWidget {
@@ -143,13 +148,24 @@ class ContinueWatchingWidget {
   final bool supported;
   Future<void> _work = Future.value();
   bool _following = false;
+  AppLockController? _lock;
+
+  /// Whether the app lock is on; null until its settings are read.
+  bool? _locked = false;
+
+  /// The row last shared, shown again when the app lock is turned off.
+  ({EmbyApi api, EmbyAccount account, List<EmbyItem> items})? _latest;
 
   /// Hands the home page's 继续观看 row to the widget and returns [items]
   /// unchanged. A row that failed to load never gets here, so the widget
-  /// keeps its last titles.
+  /// keeps its last titles. While the app lock is on, the widget only
+  /// remembers the row.
   List<EmbyItem> share(EmbyApi api, EmbyAccount account, List<EmbyItem> items) {
     if (supported) {
-      _enqueue('更新桌面小组件', () => publish(api, account, items));
+      _latest = (api: api, account: account, items: items);
+      if (_locked == false) {
+        _enqueue('更新桌面小组件', () => publish(api, account, items));
+      }
     }
     return items;
   }
@@ -167,11 +183,13 @@ class ContinueWatchingWidget {
   }
 
   /// Writes the posters and snapshot for [items], then redraws the widget.
+  /// Does nothing while the app lock is on.
   Future<void> publish(
     EmbyApi api,
     EmbyAccount account,
     List<EmbyItem> items,
   ) async {
+    if (_locked != false) return;
     final directory = Directory(await host.directory());
     await directory.create(recursive: true);
     final shown = items.take(continueWatchingLimit).toList();
@@ -195,6 +213,8 @@ class ContinueWatchingWidget {
       }
       posters[item.id] = name;
     }
+    // The lock may have come on while the posters loaded.
+    if (_locked != false) return;
     final json = jsonEncode(
       continueWatchingSnapshot(account, shown, posters: posters),
     );
@@ -207,8 +227,10 @@ class ContinueWatchingWidget {
     await host.refresh();
   }
 
-  /// Empties the widget, for when no account is signed in.
+  /// Empties the widget, for when no account is signed in. A widget showing
+  /// the app lock stays as it is.
   Future<void> clear() async {
+    if (_locked != false) return;
     final directory = Directory(await host.directory());
     if (!await directory.exists()) return;
     final snapshot = File(p.join(directory.path, widgetSnapshotFile));
@@ -225,9 +247,68 @@ class ContinueWatchingWidget {
     controller.addListener(() {
       if (controller.loading) return;
       final now = controller.account != null;
-      if (signedIn && !now) _enqueue('清空桌面小组件', clear);
+      if (signedIn && !now) {
+        _latest = null;
+        _enqueue('清空桌面小组件', clear);
+      }
       signedIn = now;
     });
+  }
+
+  /// Keeps titles, posters and progress off the home screen while the app
+  /// lock is on. Tapping the widget then opens the app, which asks for the
+  /// PIN as usual. Titles shared before the lock settings are read wait for
+  /// them.
+  void followLock(AppLockController lock) {
+    if (!supported || _lock != null) return;
+    _lock = lock;
+    _locked = null;
+    lock.addListener(_lockChanged);
+    _lockChanged();
+  }
+
+  void _lockChanged() {
+    final lock = _lock;
+    if (lock == null || lock.loading) return;
+    // A lock whose PIN cannot be read stays locked, and so does the widget.
+    final locked = lock.settings.enabled || lock.locked;
+    if (locked == _locked) return;
+    _locked = locked;
+    if (locked) {
+      _enqueue('隐藏桌面小组件内容', _showLocked);
+      return;
+    }
+    final latest = _latest;
+    _enqueue(
+      '更新桌面小组件',
+      latest == null
+          ? _hideLocked
+          : () => publish(latest.api, latest.account, latest.items),
+    );
+  }
+
+  /// Replaces the titles with the locked state and deletes the posters.
+  Future<void> _showLocked() async {
+    final directory = Directory(await host.directory());
+    await directory.create(recursive: true);
+    await _replace(
+      File(p.join(directory.path, widgetSnapshotFile)),
+      utf8.encode(jsonEncode(lockedWidgetSnapshot)),
+    );
+    await _removePosters(directory, keep: const {});
+    await host.refresh();
+  }
+
+  /// Removes the locked state when there are no titles to show yet; the
+  /// home page shares them once it loads.
+  Future<void> _hideLocked() async {
+    final snapshot = File(p.join(await host.directory(), widgetSnapshotFile));
+    if (!await snapshot.exists() ||
+        await snapshot.readAsString() != jsonEncode(lockedWidgetSnapshot)) {
+      return;
+    }
+    await snapshot.delete();
+    await host.refresh();
   }
 
   /// Writes beside [file] and renames, so the widget never reads half a file.
@@ -362,10 +443,12 @@ class HomeWidgetLinks extends ChangeNotifier {
 }
 
 /// Connects the Android home-screen widget on phones: taps open their
-/// title, and signing out of every account empties it.
-void startHomeWidget(AppController controller) {
+/// title, signing out of every account empties it, and the app lock hides
+/// its titles.
+void startHomeWidget(AppController controller, AppLockController lock) {
   final widget = ContinueWatchingWidget.instance;
   if (!widget.supported) return;
   HomeWidgetLinks.instance.listen(widget.host);
   widget.follow(controller);
+  widget.followLock(lock);
 }

@@ -18,7 +18,8 @@ import java.util.concurrent.Executors
  * The "继续观看" home-screen widget of the phone build. It draws only the
  * snapshot Flutter writes when the home page loads its continue-watching row and
  * never reaches the server. A snapshot it cannot read leaves the last drawing in
- * place; no snapshot at all shows the empty state.
+ * place; no snapshot at all shows the empty state. While the app lock is on, the
+ * snapshot only says so, and the widget shows "Maokai" and that the lock is on.
  */
 class ContinueWatchingWidget : AppWidgetProvider() {
     override fun onUpdate(context: Context, manager: AppWidgetManager, ids: IntArray) {
@@ -42,7 +43,12 @@ class ContinueWatchingWidget : AppWidgetProvider() {
         val poster: File?,
     )
 
-    private class Snapshot(val accountKey: String, val serverName: String, val entries: List<Entry>)
+    private class Snapshot(
+        val accountKey: String,
+        val serverName: String,
+        val entries: List<Entry>,
+        val locked: Boolean = false,
+    )
 
     private class Slot(val card: Int, val poster: Int, val title: Int, val subtitle: Int, val progress: Int)
 
@@ -61,6 +67,7 @@ class ContinueWatchingWidget : AppWidgetProvider() {
         val file = File(directory, HomeWidgetBridge.SNAPSHOT_FILE)
         if (!file.isFile) return null
         val json = JSONObject(file.readText())
+        if (json.optBoolean("locked")) return Snapshot("", "", emptyList(), locked = true)
         val items = json.getJSONArray("items")
         val entries = (0 until minOf(items.length(), SLOTS.size)).map { index ->
             val item = items.getJSONObject(index)
@@ -81,6 +88,12 @@ class ContinueWatchingWidget : AppWidgetProvider() {
         val views = RemoteViews(context.packageName, R.layout.continue_watching_widget)
         val openApp = openApp(context, widgetId)
         views.setOnClickPendingIntent(R.id.widget_header, openApp)
+        val locked = snapshot?.locked == true
+        // Launchers may reuse the views drawn before, so the title is always set.
+        views.setTextViewText(
+            R.id.widget_title,
+            context.getString(if (locked) R.string.app_name else R.string.widget_title),
+        )
         val server = snapshot?.serverName.orEmpty()
         views.setTextViewText(R.id.widget_server, server)
         views.setViewVisibility(R.id.widget_server, if (server.isEmpty()) View.GONE else View.VISIBLE)
@@ -88,11 +101,14 @@ class ContinueWatchingWidget : AppWidgetProvider() {
         if (snapshot == null || entries.isEmpty()) {
             views.setViewVisibility(R.id.widget_items, View.GONE)
             views.setViewVisibility(R.id.widget_empty, View.VISIBLE)
-            views.setTextViewText(
-                R.id.widget_empty,
-                context.getString(if (snapshot == null) R.string.widget_empty_signed_out else R.string.widget_empty),
-            )
+            val message = when {
+                snapshot == null -> R.string.widget_empty_signed_out
+                locked -> R.string.widget_locked
+                else -> R.string.widget_empty
+            }
+            views.setTextViewText(R.id.widget_empty, context.getString(message))
             views.setOnClickPendingIntent(R.id.widget_empty, openApp)
+            if (locked) forgetEntries(views)
             return views
         }
         views.setViewVisibility(R.id.widget_items, View.VISIBLE)
@@ -119,6 +135,17 @@ class ContinueWatchingWidget : AppWidgetProvider() {
             views.setOnClickPendingIntent(slot.card, openItem(context, widgetId, index, snapshot.accountKey, entry))
         }
         return views
+    }
+
+    /** Drops the titles and posters drawn before, which the hidden cards would keep. */
+    private fun forgetEntries(views: RemoteViews) {
+        for (slot in SLOTS) {
+            views.setViewVisibility(slot.card, View.INVISIBLE)
+            views.setTextViewText(slot.title, "")
+            views.setTextViewText(slot.subtitle, "")
+            views.setContentDescription(slot.card, null)
+            views.setImageViewResource(slot.poster, R.drawable.widget_poster_placeholder)
+        }
     }
 
     /** Decodes a poster at about the size the widget shows it. */

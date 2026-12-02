@@ -1022,7 +1022,8 @@ class NextEpisodeCard extends StatelessWidget {
 
 /// Touch gestures for phones: double-tap to seek or pause, long press for
 /// double speed, horizontal drag to scrub, vertical drag on the right for
-/// volume. A single tap still toggles the controls.
+/// volume and, given [brightness], on the left for screen brightness. A
+/// single tap still toggles the controls.
 class PlayerGestureLayer extends StatefulWidget {
   const PlayerGestureLayer({
     super.key,
@@ -1035,6 +1036,8 @@ class PlayerGestureLayer extends StatefulWidget {
     required this.onTogglePlay,
     required this.onBoost,
     required this.onVolume,
+    this.brightness,
+    this.onBrightness,
     this.boostRate = PlaybackController.boostRate,
     this.scrubPreview,
   });
@@ -1048,6 +1051,11 @@ class PlayerGestureLayer extends StatefulWidget {
   final VoidCallback onTogglePlay;
   final void Function(bool active) onBoost;
   final void Function(double value) onVolume;
+
+  /// The screen brightness from 0 to 1; without it the left half does not
+  /// react to vertical drags.
+  final double Function()? brightness;
+  final void Function(double value)? onBrightness;
   final double boostRate;
 
   /// Shown above the time while a horizontal drag scrubs, e.g. a thumbnail
@@ -1062,6 +1070,9 @@ class PlayerGestureLayer extends StatefulWidget {
   State<PlayerGestureLayer> createState() => _PlayerGestureLayerState();
 }
 
+/// What a vertical drag sets.
+enum _Level { volume, brightness }
+
 class _PlayerGestureLayerState extends State<PlayerGestureLayer> {
   Offset? _tap;
   Timer? _seekReset;
@@ -1072,16 +1083,17 @@ class _PlayerGestureLayerState extends State<PlayerGestureLayer> {
   Duration? _dragOrigin;
   double _dragDx = 0;
   Duration? _scrubTarget;
-  double? _volumeStart;
+  _Level? _level;
+  double _levelStart = 0;
   double _dragDy = 0;
-  double? _volumeShown;
-  Timer? _volumeHide;
+  ({_Level level, double value})? _levelShown;
+  Timer? _levelHide;
   bool _boosting = false;
 
   @override
   void dispose() {
     _seekReset?.cancel();
-    _volumeHide?.cancel();
+    _levelHide?.cancel();
     if (_boosting) widget.onBoost(false);
     super.dispose();
   }
@@ -1145,30 +1157,39 @@ class _PlayerGestureLayerState extends State<PlayerGestureLayer> {
     setState(() => _scrubTarget = null);
   }
 
-  void _volumeStartDrag(DragStartDetails details, double width) {
-    if (details.localPosition.dx < width / 2) {
-      _volumeStart = null;
-      return;
-    }
-    _volumeHide?.cancel();
-    _volumeStart = widget.volume();
+  /// Volume on the right half, brightness on the left.
+  void _levelStartDrag(DragStartDetails details, double width) {
+    final brightness = widget.brightness;
+    _level = details.localPosition.dx >= width / 2
+        ? _Level.volume
+        : brightness == null
+        ? null
+        : _Level.brightness;
+    if (_level == null) return;
+    _levelHide?.cancel();
+    _levelStart = _level == _Level.volume ? widget.volume() : brightness!();
     _dragDy = 0;
   }
 
-  void _volumeUpdate(DragUpdateDetails details, double height) {
-    final start = _volumeStart;
-    if (start == null || height <= 0) return;
+  void _levelUpdate(DragUpdateDetails details, double height) {
+    final level = _level;
+    if (level == null || height <= 0) return;
     _dragDy += details.delta.dy;
-    final value = (start - _dragDy / (height * 0.7)).clamp(0.0, 1.0);
-    widget.onVolume(value);
-    setState(() => _volumeShown = value);
+    final value = (_levelStart - _dragDy / (height * 0.7)).clamp(0.0, 1.0);
+    switch (level) {
+      case _Level.volume:
+        widget.onVolume(value);
+      case _Level.brightness:
+        widget.onBrightness?.call(value);
+    }
+    setState(() => _levelShown = (level: level, value: value));
   }
 
-  void _volumeEnd() {
-    _volumeStart = null;
-    _volumeHide?.cancel();
-    _volumeHide = Timer(const Duration(milliseconds: 700), () {
-      if (mounted) setState(() => _volumeShown = null);
+  void _levelEnd() {
+    _level = null;
+    _levelHide?.cancel();
+    _levelHide = Timer(const Duration(milliseconds: 700), () {
+      if (mounted) setState(() => _levelShown = null);
     });
   }
 
@@ -1185,7 +1206,7 @@ class _PlayerGestureLayerState extends State<PlayerGestureLayer> {
       final size = bounds.biggest;
       final scrub = _scrubTarget;
       final origin = _dragOrigin;
-      final volume = _volumeShown;
+      final level = _levelShown;
       return GestureDetector(
         behavior: HitTestBehavior.opaque,
         onTap: widget.onTap,
@@ -1201,10 +1222,10 @@ class _PlayerGestureLayerState extends State<PlayerGestureLayer> {
           _dragOrigin = null;
           setState(() => _scrubTarget = null);
         },
-        onVerticalDragStart: (details) => _volumeStartDrag(details, size.width),
-        onVerticalDragUpdate: (details) => _volumeUpdate(details, size.height),
-        onVerticalDragEnd: (_) => _volumeEnd(),
-        onVerticalDragCancel: _volumeEnd,
+        onVerticalDragStart: (details) => _levelStartDrag(details, size.width),
+        onVerticalDragUpdate: (details) => _levelUpdate(details, size.height),
+        onVerticalDragEnd: (_) => _levelEnd(),
+        onVerticalDragCancel: _levelEnd,
         child: IgnorePointer(
           child: Stack(
             fit: StackFit.expand,
@@ -1237,16 +1258,28 @@ class _PlayerGestureLayerState extends State<PlayerGestureLayer> {
                     ],
                   ),
                 ),
-              if (volume != null)
+              if (level case (level: _Level.volume, :final value))
                 Center(
                   child: _GesturePill(
-                    icon: volume == 0
+                    icon: value == 0
                         ? Icons.volume_off_rounded
-                        : volume < 0.5
+                        : value < 0.5
                         ? Icons.volume_down_rounded
                         : Icons.volume_up_rounded,
-                    label: '音量 ${(volume * 100).round()}%',
-                    progress: volume,
+                    label: '音量 ${(value * 100).round()}%',
+                    progress: value,
+                  ),
+                ),
+              if (level case (level: _Level.brightness, :final value))
+                Center(
+                  child: _GesturePill(
+                    icon: value < 1 / 3
+                        ? Icons.brightness_low_rounded
+                        : value < 2 / 3
+                        ? Icons.brightness_medium_rounded
+                        : Icons.brightness_high_rounded,
+                    label: '亮度 ${(value * 100).round()}%',
+                    progress: value,
                   ),
                 ),
               if (_boosting)

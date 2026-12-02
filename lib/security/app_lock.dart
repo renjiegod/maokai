@@ -11,6 +11,7 @@ import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import '../cloud/remote.dart';
 import '../diagnostics.dart';
 import '../emby/emby.dart';
+import '../playback/playback_hold.dart';
 import '../playback/playback_remote.dart';
 import '../ui/client_preferences.dart';
 import 'credential_store.dart';
@@ -19,6 +20,9 @@ import 'lock_credential.dart';
 final appLockProvider = Provider<AppLockController>((ref) {
   final lock = AppLockController(onLock: pauseLocalPlayback);
   ref.onDispose(lock.dispose);
+  // Media keys and the media session can't start playback behind the lock.
+  final hold = PlaybackHold.instance..follow(lock, () => lock.locked);
+  ref.onDispose(() => hold.held = false);
   unawaited(lock.load());
   return lock;
 });
