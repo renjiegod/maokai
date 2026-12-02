@@ -4,6 +4,7 @@ import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:maokai/emby/emby.dart';
 import 'package:maokai/playback/audio_focus.dart';
+import 'package:maokai/playback/playback_hold.dart';
 import 'package:maokai/playback/player_engine.dart';
 import 'package:material_ui/material_ui.dart';
 
@@ -73,6 +74,26 @@ void main() {
     await host.send(AudioFocusChange.gain);
     expect(player.playing, isFalse);
   });
+
+  test(
+    'a call that ends behind the lock screen leaves playback paused',
+    () async {
+      await player.open(_title());
+      await host.send(AudioFocusChange.transientLoss);
+      player.playbackHold.held = true;
+      await host.send(AudioFocusChange.gain);
+      expect(player.playing, isFalse);
+      expect(host.holders, isEmpty);
+
+      // Unlocking does not resume either; playing asks for focus again.
+      player.playbackHold.held = false;
+      await host.send(AudioFocusChange.gain);
+      expect(player.playing, isFalse);
+      await player.play();
+      expect(player.playing, isTrue);
+      expect(host.holders, {player.owner});
+    },
+  );
 
   for (final change in [
     AudioFocusChange.loss,
@@ -283,6 +304,9 @@ class _Player extends _Engine with AudioFocusControl {
 
   @override
   final AudioFocusHost audioFocus;
+
+  @override
+  final playbackHold = PlaybackHold(android: false);
 
   String get owner => (audioFocus as _Host).requests.first;
 }

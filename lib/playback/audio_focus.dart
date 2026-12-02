@@ -3,6 +3,7 @@ import 'dart:async';
 import 'package:flutter/services.dart';
 
 import '../emby/models.dart' show recordFailure;
+import 'playback_hold.dart';
 import 'player_engine.dart';
 
 /// How Android answered a request for audio focus.
@@ -87,10 +88,14 @@ enum _Focus {
 /// Requests audio focus while the engine plays and follows what Android asks,
 /// the way ExoPlayer handles movies: another app starting to play, unplugged
 /// headphones and the app leaving the screen pause playback; a call or voice
-/// assistant pauses it until focus comes back; notifications play over a
-/// quieter player. Pausing, stopping or disposing the engine gives focus back.
+/// assistant pauses it until focus comes back, unless the app lock covers
+/// the app by then; notifications play over a quieter player. Pausing,
+/// stopping or disposing the engine gives focus back.
 mixin AudioFocusControl on PlayerEngine {
   AudioFocusHost get audioFocus;
+
+  /// Set while the app lock covers the app.
+  PlaybackHold get playbackHold => PlaybackHold.instance;
 
   /// Volume while another app's sound plays over ours, as in ExoPlayer.
   static const duckVolume = 0.2;
@@ -235,6 +240,11 @@ mixin AudioFocusControl on PlayerEngine {
           }
           if (_focus != _Focus.waiting) return;
           _command++;
+          if (playbackHold.held) {
+            // Stays paused behind the lock screen, as if paused by hand.
+            await _release();
+            return;
+          }
           _focus = _Focus.playing;
           await super.play();
       }
