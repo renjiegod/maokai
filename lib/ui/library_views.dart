@@ -28,6 +28,7 @@ class LibraryStrip extends StatelessWidget {
     required this.onOpen,
     this.showHeading = true,
     this.autofocus = false,
+    this.hidden = const {},
   });
 
   final List<EmbyItem> libraries;
@@ -35,6 +36,9 @@ class LibraryStrip extends StatelessWidget {
   final MediaSelection onOpen;
   final bool showHeading;
   final bool autofocus;
+
+  /// IDs of libraries hidden from the home page, marked as such.
+  final Set<String> hidden;
 
   @override
   Widget build(BuildContext context) => Column(
@@ -81,6 +85,15 @@ class LibraryStrip extends StatelessWidget {
                         maxLines: 2,
                       ),
                     ),
+                    if (hidden.contains(library.id)) ...[
+                      const SizedBox(width: 6),
+                      const Icon(
+                        Icons.visibility_off_outlined,
+                        color: MaokaiColors.muted,
+                        size: 14,
+                        semanticLabel: '首页已隐藏',
+                      ),
+                    ],
                     const SizedBox(width: 7),
                     const Icon(
                       Icons.arrow_forward_ios_rounded,
@@ -122,24 +135,44 @@ class LibrariesView extends StatefulWidget {
 class _LibrariesViewState extends State<LibrariesView> {
   late Future<List<EmbyItem>> _libraries;
   CancelToken? _request;
+  Set<String> _hidden = const {};
+  late final _homeLibraries =
+      widget.scope?.controller.preferences.homeLibraryChanges;
 
   @override
   void initState() {
     super.initState();
     _load();
+    _homeLibraries?.addListener(_reload);
   }
 
   void _load() {
     _request?.cancel();
     final request = CancelToken();
     _request = request;
-    _libraries = widget.api.views(widget.account, cancelToken: request);
+    _libraries = _arrange(
+      widget.api.views(widget.account, cancelToken: request),
+    );
+  }
+
+  /// Libraries in the home page's order. Ones hidden there stay listed
+  /// here, marked, so they can still be opened.
+  Future<List<EmbyItem>> _arrange(Future<List<EmbyItem>> views) async {
+    final libraries = await views;
+    final preferences = widget.scope?.controller.preferences;
+    if (preferences == null) return libraries;
+    final arrangement = await preferences
+        .homeLibraries(widget.account)
+        .catchError((Object _) => const HomeLibraries());
+    _hidden = arrangement.hidden;
+    return arrangement.arrange(libraries);
   }
 
   void _reload() => setState(_load);
 
   @override
   void dispose() {
+    _homeLibraries?.removeListener(_reload);
     _request?.cancel();
     super.dispose();
   }
@@ -199,6 +232,7 @@ class _LibrariesViewState extends State<LibrariesView> {
               onOpen: widget.onLibrary,
               showHeading: false,
               autofocus: widget.television,
+              hidden: _hidden,
             );
           },
         ),
