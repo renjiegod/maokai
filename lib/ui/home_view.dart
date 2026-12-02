@@ -55,6 +55,7 @@ class _HomeViewState extends State<HomeView> {
 
   /// 管理 keeps one focus node while the rows around it are rebuilt.
   final _manageFocus = FocusNode(debugLabel: '管理');
+  final _scroll = ScrollController();
 
   BrowseScope get _scope => widget.scope;
   EmbyApi get _api => _scope.api;
@@ -78,6 +79,7 @@ class _HomeViewState extends State<HomeView> {
     _homeLibraries.removeListener(_rearrange);
     _request?.cancel();
     _manageFocus.dispose();
+    _scroll.dispose();
     super.dispose();
   }
 
@@ -93,23 +95,30 @@ class _HomeViewState extends State<HomeView> {
       television: _scope.television,
     );
     if (!mounted || !_scope.television) return;
-    // The rows show their own failures.
-    await Future.wait([_views, _latest]).then<void>((_) {}, onError: (_) {});
-    if (!mounted) return;
-    WidgetsBinding.instance.addPostFrameCallback((_) {
+    // Waits for the rows: first the libraries, then the 最近添加 rows they
+    // bring. The rows show their own failures.
+    Future<void> settled(Iterable<Future<Object?>> rows) =>
+        Future.wait(rows).then<void>((_) {}, onError: (_) {});
+    await settled([_views, _latest]);
+    await WidgetsBinding.instance.endOfFrame;
+    await settled(_libraryLatest.values);
+    for (var attempt = 0; attempt < 3 && mounted; attempt++) {
+      await WidgetsBinding.instance.endOfFrame;
       if (!mounted) return;
       if (!_manageFocus.hasPrimaryFocus) _manageFocus.requestFocus();
       final button = _manageFocus.context;
-      if (button != null) {
-        unawaited(
-          Scrollable.ensureVisible(
-            button,
-            duration: const Duration(milliseconds: 140),
-            alignmentPolicy: ScrollPositionAlignmentPolicy.keepVisibleAtEnd,
-          ),
+      if (button != null && button.mounted) {
+        await Scrollable.ensureVisible(
+          button,
+          duration: const Duration(milliseconds: 140),
+          alignmentPolicy: ScrollPositionAlignmentPolicy.keepVisibleAtEnd,
         );
+        return;
       }
-    });
+      // Scrolled so far up that the row is not built: 管理 sits at the
+      // end of the page.
+      if (_scroll.hasClients) _scroll.jumpTo(_scroll.position.maxScrollExtent);
+    }
   }
 
   CancelToken get _token => _request ??= CancelToken();
@@ -343,6 +352,7 @@ class _HomeViewState extends State<HomeView> {
           },
           child: ListView(
             key: const PageStorageKey('home-scroll'),
+            controller: _scroll,
             padding: EdgeInsets.fromLTRB(gutter, 22, gutter, 34),
             physics: const AlwaysScrollableScrollPhysics(),
             children: [
