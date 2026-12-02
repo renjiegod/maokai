@@ -327,125 +327,133 @@ class _ServerFormPageState extends State<ServerFormPage> {
       side: const BorderSide(color: MaokaiColors.border),
       borderRadius: BorderRadius.circular(20),
     ),
-    child: Padding(
-      padding: EdgeInsets.all(wide ? 26 : 18),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: [
-          if (widget.initial && !wide) ...[
-            const MaokaiMark(),
-            const SizedBox(height: 25),
-          ],
-          Text(title, style: Theme.of(context).textTheme.headlineMedium),
-          if (widget.initial) const UpdateEntry(),
-          if (_routeOnly) ...[
-            const SizedBox(height: 9),
-            Text(
-              '为 ${widget.existingAccount!.serverName} 保存另一个访问地址或代理。',
-              style: const TextStyle(color: MaokaiColors.muted),
-            ),
-          ],
-          if (!_routeOnly)
-            CloudServerPicker(
-              television: widget.television,
-              onPick: _applySynced,
-            ),
-          const SizedBox(height: 24),
-          _field(
-            _address,
-            '服务器地址',
-            hint: 'https://emby.example.com',
-            first: true,
-            keyboard: TextInputType.url,
-          ),
-          if (!_routeOnly) ...[
-            const SizedBox(height: 13),
-            _field(_username, 'Emby 用户名'),
-            const SizedBox(height: 13),
-            _field(
-              _password,
-              'Emby 密码',
-              secret: true,
-              onComplete: () => _submit(test: false),
-            ),
-          ],
-          const SizedBox(height: 14),
-          SwitchListTile(
-            contentPadding: EdgeInsets.zero,
-            title: const Text('使用 HTTP 代理'),
-            subtitle: const Text('通过电脑上的 Clash 连接此服务器'),
-            value: _useProxy,
-            onChanged: _busy
-                ? null
-                : (value) => setState(() {
-                    _useProxy = value;
-                    _notice = null;
-                    _failure = null;
-                  }),
-          ),
-          if (_useProxy) ...[
-            const SizedBox(height: 10),
-            _field(_proxyHost, '电脑局域网 IP', hint: '192.168.1.20'),
-            const SizedBox(height: 13),
-            _field(
-              _proxyPort,
-              'HTTP 或 Mixed 端口',
-              keyboard: TextInputType.number,
-              inputFormatters: [FilteringTextInputFormatter.digitsOnly],
-            ),
-            const SizedBox(height: 13),
-            _field(_proxyUser, '代理用户名（选填）'),
-            const SizedBox(height: 13),
-            _field(
-              _proxyPassword,
-              '代理密码（选填）',
-              secret: true,
-              onComplete: () => _submit(test: false),
-            ),
-          ],
-          if (_notice != null || _failure != null) ...[
-            const SizedBox(height: 14),
-            Semantics(
-              liveRegion: true,
-              child: Text(
-                _failure?.message ?? _notice!,
-                style: TextStyle(
-                  color: _failure != null
-                      ? Theme.of(context).colorScheme.error
-                      : MaokaiColors.accent,
-                ),
-              ),
-            ),
-            if (_failure case final failure?)
-              Align(
-                alignment: Alignment.centerLeft,
-                child: FailureDetailsButton(failure: failure),
-              ),
-          ],
-          const SizedBox(height: 20),
-          if (_busy) const LinearProgressIndicator(),
-          if (_busy) const SizedBox(height: 12),
-          Wrap(
-            spacing: 10,
-            runSpacing: 10,
-            children: [
-              FilledButton.icon(
-                onPressed: _busy ? null : () => _submit(test: false),
-                icon: Icon(
-                  _routeOnly
-                      ? Icons.route_outlined
-                      : Icons.arrow_forward_rounded,
-                ),
-                label: Text(_routeOnly ? '保存并切换' : '登录'),
-              ),
-              OutlinedButton.icon(
-                onPressed: _busy ? null : () => _submit(test: true),
-                icon: const Icon(Icons.wifi_find_rounded),
-                label: const Text('测试连接'),
+    // Down from the last field or switch goes to 登录, the first button,
+    // rather than to whichever button sits nearest the middle.
+    child: FocusTraversalGroup(
+      policy: LineTraversalPolicy(startOfLine: true),
+      child: Padding(
+        padding: EdgeInsets.all(wide ? 26 : 18),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            if (widget.initial && !wide) ...[
+              const MaokaiMark(),
+              const SizedBox(height: 25),
+            ],
+            Text(title, style: Theme.of(context).textTheme.headlineMedium),
+            if (widget.initial) const UpdateEntry(),
+            if (_routeOnly) ...[
+              const SizedBox(height: 9),
+              Text(
+                '为 ${widget.existingAccount!.serverName} 保存另一个访问地址或代理。',
+                style: const TextStyle(color: MaokaiColors.muted),
               ),
             ],
-          ),
-        ],
+            if (!_routeOnly)
+              CloudServerPicker(
+                television: widget.television,
+                onPick: _applySynced,
+              ),
+            const SizedBox(height: 24),
+            _field(
+              _address,
+              '服务器地址',
+              hint: 'https://emby.example.com',
+              first: true,
+              keyboard: TextInputType.url,
+            ),
+            if (!_routeOnly) ...[
+              const SizedBox(height: 13),
+              _field(_username, 'Emby 用户名'),
+              const SizedBox(height: 13),
+              _field(
+                _password,
+                'Emby 密码',
+                secret: true,
+                onComplete: () => _submit(test: false),
+              ),
+            ],
+            const SizedBox(height: 14),
+            SwitchListTile(
+              contentPadding: EdgeInsets.zero,
+              title: const Text('使用 HTTP 代理'),
+              subtitle: const Text('通过电脑上的 Clash 连接此服务器'),
+              value: _useProxy,
+              onChanged: (value) {
+                if (_busy) return;
+                setState(() {
+                  _useProxy = value;
+                  _notice = null;
+                  _failure = null;
+                });
+              },
+            ),
+            if (_useProxy) ...[
+              const SizedBox(height: 10),
+              _field(_proxyHost, '电脑局域网 IP', hint: '192.168.1.20'),
+              const SizedBox(height: 13),
+              _field(
+                _proxyPort,
+                'HTTP 或 Mixed 端口',
+                keyboard: TextInputType.number,
+                inputFormatters: [FilteringTextInputFormatter.digitsOnly],
+              ),
+              const SizedBox(height: 13),
+              _field(_proxyUser, '代理用户名（选填）'),
+              const SizedBox(height: 13),
+              _field(
+                _proxyPassword,
+                '代理密码（选填）',
+                secret: true,
+                onComplete: () => _submit(test: false),
+              ),
+            ],
+            if (_notice != null || _failure != null) ...[
+              const SizedBox(height: 14),
+              Semantics(
+                liveRegion: true,
+                child: Text(
+                  _failure?.message ?? _notice!,
+                  style: TextStyle(
+                    color: _failure != null
+                        ? Theme.of(context).colorScheme.error
+                        : MaokaiColors.accent,
+                  ),
+                ),
+              ),
+              if (_failure case final failure?)
+                Align(
+                  alignment: Alignment.centerLeft,
+                  child: FailureDetailsButton(failure: failure),
+                ),
+            ],
+            const SizedBox(height: 20),
+            if (_busy) const LinearProgressIndicator(),
+            if (_busy) const SizedBox(height: 12),
+            Wrap(
+              spacing: 10,
+              runSpacing: 10,
+              children: [
+                // The buttons stay enabled while busy, so that a TV remote
+                // keeps its place on them; _submit ignores presses meanwhile.
+                FilledButton.icon(
+                  onPressed: () => _submit(test: false),
+                  icon: Icon(
+                    _routeOnly
+                        ? Icons.route_outlined
+                        : Icons.arrow_forward_rounded,
+                  ),
+                  label: Text(_routeOnly ? '保存并切换' : '登录'),
+                ),
+                OutlinedButton.icon(
+                  onPressed: () => _submit(test: true),
+                  icon: const Icon(Icons.wifi_find_rounded),
+                  label: const Text('测试连接'),
+                ),
+              ],
+            ),
+          ],
+        ),
       ),
     ),
   );

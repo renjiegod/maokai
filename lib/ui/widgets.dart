@@ -265,7 +265,11 @@ void _forgetDirections(FocusNode node) {
 /// there, a control in a scrolling list looks within that list first, and
 /// controls scrolled out of sight count only from within their list.
 class LineTraversalPolicy extends ReadingOrderTraversalPolicy {
-  LineTraversalPolicy({super.requestFocusCallback});
+  LineTraversalPolicy({super.requestFocusCallback, this.startOfLine = false});
+
+  /// Goes to the first control of the next line instead of the closest
+  /// one, as in a form whose last line holds its buttons.
+  final bool startOfLine;
 
   static ScrollableState? _list(FocusNode node) {
     final context = node.context;
@@ -311,12 +315,19 @@ class LineTraversalPolicy extends ReadingOrderTraversalPolicy {
       ];
       if (inside.isNotEmpty) ahead = inside;
     }
+    // Controls of this group come before those around it.
+    final grouped = [
+      for (final node in ahead)
+        if (identical(FocusTraversalGroup.maybeOfNode(node), this)) node,
+    ];
+    if (grouped.isNotEmpty) ahead = grouped;
     if (ahead.isEmpty) return super.inDirection(currentNode, direction);
     double gap(FocusNode node) =>
         up ? from.top - node.rect.bottom : node.rect.top - from.bottom;
     final nearest = ahead.reduce((a, b) => gap(b) < gap(a) ? b : a);
-    double offset(FocusNode node) =>
-        (node.rect.center.dx - from.center.dx).abs();
+    double offset(FocusNode node) => startOfLine
+        ? node.rect.left
+        : (node.rect.center.dx - from.center.dx).abs();
     final target = ahead
         .where((node) => ControlRow._sameLine(node.rect, nearest.rect))
         .reduce((a, b) => offset(b) < offset(a) ? b : a);
