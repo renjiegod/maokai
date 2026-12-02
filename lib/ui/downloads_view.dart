@@ -809,8 +809,9 @@ class _DownloadButtonState extends State<DownloadButton> {
         DownloadState.failed => (Icons.error_outline_rounded, '下载失败'),
         DownloadState.completed => (Icons.download_done_rounded, '已下载'),
       };
+      // Stays enabled while busy, so a remote keeps its place on it.
       return OutlinedButton.icon(
-        onPressed: _busy ? null : () => _pressed(task),
+        onPressed: () => _pressed(task),
         icon: Icon(icon),
         label: Text(label),
       );
@@ -818,6 +819,7 @@ class _DownloadButtonState extends State<DownloadButton> {
   );
 
   Future<void> _pressed(DownloadTask? task) async {
+    if (_busy) return;
     if (task == null) {
       setState(() => _busy = true);
       await _attempt(

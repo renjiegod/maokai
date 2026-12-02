@@ -1010,19 +1010,18 @@ class _MediaDetailPageState extends State<MediaDetailPage> {
               runSpacing: 8,
               children: [
                 if (item.isPlayable) ...[
+                  // The play buttons stay enabled while the player opens,
+                  // so a remote keeps its place on them; _play ignores
+                  // presses meanwhile.
                   FilledButton.icon(
                     autofocus: widget.television,
-                    onPressed: _launching
-                        ? null
-                        : () => _play(item, resume: !played),
+                    onPressed: () => _play(item, resume: !played),
                     icon: const Icon(Icons.play_arrow_rounded),
                     label: Text(canResume ? '继续播放' : '播放'),
                   ),
                   if (canResume)
                     OutlinedButton.icon(
-                      onPressed: _launching
-                          ? null
-                          : () => _play(item, resume: false),
+                      onPressed: () => _play(item, resume: false),
                       icon: const Icon(Icons.restart_alt_rounded),
                       label: const Text('从头播放'),
                     ),
@@ -1198,7 +1197,7 @@ class _MediaDetailPageState extends State<MediaDetailPage> {
             : seriesTarget(data.episodes, next.data!.episode);
         return FilledButton.icon(
           autofocus: widget.television,
-          onPressed: _launching ? null : _playSeries,
+          onPressed: _playSeries,
           icon: const Icon(Icons.play_arrow_rounded),
           label: Text(target?.label ?? '播放'),
         );
