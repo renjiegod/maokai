@@ -348,6 +348,15 @@ class EmbyPage {
   final int? total;
 }
 
+/// An item in a playlist. Removing it needs [entryId], the ID of its place
+/// in the playlist, since a playlist can hold the same item twice.
+class EmbyPlaylistEntry {
+  const EmbyPlaylistEntry({required this.item, required this.entryId});
+
+  final EmbyItem item;
+  final String entryId;
+}
+
 class EmbyItem {
   const EmbyItem({
     required this.id,

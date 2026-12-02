@@ -17,6 +17,11 @@ class EmbyQuery {
     this.resolution,
     this.minRating,
     this.excludeVirtual = true,
+    this.tags = const [],
+    this.officialRatings = const [],
+    this.hasSubtitles,
+    this.isFolder,
+    this.mediaTypes = const [],
   });
 
   final String? parentId;
@@ -45,6 +50,21 @@ class EmbyQuery {
   /// Hides episodes the library lists without a file.
   final bool excludeVirtual;
 
+  /// Tag names; titles with any of them match.
+  final List<String> tags;
+
+  /// Content ratings such as PG-13; titles with any of them match.
+  final List<String> officialRatings;
+
+  /// True keeps titles with subtitles, false those without.
+  final bool? hasSubtitles;
+
+  /// False leaves out folders, series and collections, e.g. for 随机播放.
+  final bool? isFolder;
+
+  /// Emby media types such as Video.
+  final List<String> mediaTypes;
+
   bool get isRandom => sortBy.contains('Random');
 
   /// Equal for queries that ask the server for the same list.
@@ -57,7 +77,10 @@ class EmbyQuery {
       (genreIds.isEmpty ? 0 : 1) +
       (years.isEmpty ? 0 : 1) +
       (resolution == null ? 0 : 1) +
-      (minRating == null ? 0 : 1);
+      (minRating == null ? 0 : 1) +
+      (tags.isEmpty ? 0 : 1) +
+      (officialRatings.isEmpty ? 0 : 1) +
+      (hasSubtitles == null ? 0 : 1);
 
   EmbyQuery copyWith({
     String? parentId,
@@ -77,6 +100,12 @@ class EmbyQuery {
     double? minRating,
     bool clearMinRating = false,
     bool? excludeVirtual,
+    List<String>? tags,
+    List<String>? officialRatings,
+    bool? hasSubtitles,
+    bool clearHasSubtitles = false,
+    bool? isFolder,
+    List<String>? mediaTypes,
   }) => EmbyQuery(
     parentId: parentId ?? this.parentId,
     includeTypes: includeTypes ?? this.includeTypes,
@@ -93,6 +122,11 @@ class EmbyQuery {
     resolution: clearResolution ? null : resolution ?? this.resolution,
     minRating: clearMinRating ? null : minRating ?? this.minRating,
     excludeVirtual: excludeVirtual ?? this.excludeVirtual,
+    tags: tags ?? this.tags,
+    officialRatings: officialRatings ?? this.officialRatings,
+    hasSubtitles: clearHasSubtitles ? null : hasSubtitles ?? this.hasSubtitles,
+    isFolder: isFolder ?? this.isFolder,
+    mediaTypes: mediaTypes ?? this.mediaTypes,
   );
 
   Map<String, Object?> parameters({
@@ -125,6 +159,13 @@ class EmbyQuery {
       'Is4K': resolution == EmbyResolution.uhd ? true : null,
       'MinCommunityRating': minRating,
       'ExcludeLocationTypes': excludeVirtual ? 'Virtual' : null,
+      'Tags': tags.isEmpty ? null : tags.join('|'),
+      'OfficialRatings': officialRatings.isEmpty
+          ? null
+          : officialRatings.join('|'),
+      'HasSubtitles': hasSubtitles,
+      'IsFolder': isFolder,
+      'MediaTypes': mediaTypes.isEmpty ? null : mediaTypes.join(','),
       'Fields': fields,
       'EnableUserData': true,
       'EnableTotalRecordCount': true,
