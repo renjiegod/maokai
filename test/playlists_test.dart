@@ -156,6 +156,8 @@ void main() {
     expect(find.text('共 5 项'), findsOneWidget);
     expect(find.text('沙丘'), findsNWidgets(2));
     expect(find.text('S1E3 · 第 3 集'), findsOneWidget);
+    // Movie rows give the runtime as the detail page does.
+    expect(find.textContaining('2 小时 35 分钟'), findsNWidgets(3));
 
     await tester.tap(find.text('播放全部'));
     await tester.pumpAndSettle();

@@ -9,6 +9,7 @@ import 'package:maokai/emby/emby.dart';
 import 'package:maokai/metadata/ratings.dart';
 import 'package:maokai/subtitles/web_client.dart';
 import 'package:maokai/ui/app_controller.dart';
+import 'package:maokai/ui/detail_widgets.dart';
 import 'package:maokai/ui/external_ratings_view.dart';
 import 'package:maokai/ui/media_detail.dart';
 import 'package:maokai/ui/media_info.dart';
@@ -966,6 +967,16 @@ void main() {
     expect(find.text('9.7'), findsNothing);
     expect(find.text('详细资料'), findsOneWidget);
     expect(Focus.of(tester.element(find.text('播放'))).hasPrimaryFocus, isTrue);
+  });
+
+  test('runtimes round to the nearest minute', () {
+    // The detail page, playlist rows and the player's 选集 panel share it.
+    String seconds(int value) => runtimeLabel(value * 10000000);
+    expect(seconds(90), '2 分钟');
+    expect(seconds(100), '2 分钟');
+    expect(seconds(60), '1 分钟');
+    expect(seconds(155 * 60), '2 小时 35 分钟');
+    expect(seconds(120 * 60), '2 小时');
   });
 
   test('stream labels describe resolution, range, size and channels', () {

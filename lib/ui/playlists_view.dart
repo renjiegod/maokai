@@ -5,6 +5,7 @@ import 'package:dio/dio.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../emby/emby.dart';
+import 'detail_widgets.dart';
 import 'media_widgets.dart';
 import 'navigation.dart';
 import 'play_queue.dart';
@@ -612,12 +613,11 @@ class _EntryRow extends StatelessWidget {
     final compact = !television && MediaQuery.sizeOf(context).width < 600;
     final episode = item.type == 'Episode';
     final runtime = item.runtimeTicks ?? 0;
-    final minutes = runtime ~/ 600000000;
     final caption = episode
         ? episodeLabel(item, withName: true)
         : [
             mediaCaption(item),
-            if (minutes > 0) '$minutes 分钟',
+            if (runtime >= 600000000) runtimeLabel(runtime),
           ].where((part) => part.isNotEmpty).join(' · ');
     final progress = runtime > 0 && !item.userData.played
         ? (item.userData.positionTicks / runtime).clamp(0.0, 1.0).toDouble()
