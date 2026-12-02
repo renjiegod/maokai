@@ -30,6 +30,10 @@ abstract interface class StorageClient {
 abstract interface class StoragePrompts {
   /// The access password of [folder]. [wrong] says the last one was refused.
   Future<String?> folderPassword(String folder, {required bool wrong});
+
+  /// A two-step verification code for signing in. It is used once and never
+  /// saved. [wrong] says the last one was refused.
+  Future<String?> otpCode({required bool wrong});
 }
 
 /// Folder access passwords saved for one connection, by folder path.
@@ -82,8 +86,9 @@ class StorageClientOptions {
   /// client.
   final FolderPasswordStore? folderPasswords;
 
-  /// Asks the user for folder passwords; without it, such folders fail with
-  /// [StorageFolderLocked].
+  /// Asks the user for folder passwords and two-step codes; without it,
+  /// such folders fail with [StorageFolderLocked] and such accounts cannot
+  /// sign in.
   final StoragePrompts? prompts;
 }
 

@@ -11,7 +11,9 @@ import 'stream_server.dart';
 /// signed `/d/` download route.
 ///
 /// Without a username AList is used as a guest. Tokens last about two days;
-/// a 401 code signs in again once.
+/// a 401 code signs in again once. Accounts with two-step verification sign
+/// in with a code from [prompts], asked for again whenever the token has to
+/// be renewed; AList answers a missing or wrong code with 402.
 ///
 /// Folders can have access passwords. AList refuses a missing or wrong one
 /// with code 403 and the same message it uses for folders the account may
@@ -38,13 +40,18 @@ class AListClient extends ProxiedStorageClient {
   final Dio _dio;
   final FolderPasswordStore _folderStore;
 
-  /// Asks for folder passwords; without it locked folders fail with
-  /// [StorageFolderLocked].
+  /// Asks for folder passwords and two-step codes; without it locked
+  /// folders fail with [StorageFolderLocked].
   final StoragePrompts? prompts;
   HttpClient? _http;
   String? _token;
   Future<String>? _signingIn;
   Map<String, String>? _folderPasswords;
+
+  /// Whether the account wants a two-step code. Once known, the code is
+  /// asked for before signing in, since AList counts each refused sign-in
+  /// towards locking the address out for a few minutes.
+  bool _needsOtp = false;
 
   bool get guest => connection.anonymous || connection.username.isEmpty;
 
@@ -228,33 +235,59 @@ class AListClient extends ProxiedStorageClient {
 
   Future<String> _signIn() => _signingIn ??= () async {
     try {
-      final reply = await _post('api/auth/login', {
-        'username': connection.username,
-        'password': _password,
-        'otp_code': '',
-      });
-      final code = _code(reply);
-      if (code != 200) {
-        throw switch (code) {
-          400 || 401 || 403 => const StorageException(
-            EmbyErrorKind.unauthorized,
-            'AList 用户名或密码错误。开启了两步验证的账号无法登录。',
-          ),
-          _ => _failure(code, reply['message']),
-        };
+      var wrong = false;
+      while (true) {
+        final otp = _needsOtp ? await _askOtp(wrong: wrong) : '';
+        final reply = await _post('api/auth/login', {
+          'username': connection.username,
+          'password': _password,
+          'otp_code': otp,
+        });
+        final code = _code(reply);
+        if (code == 402) {
+          // The code is missing or wrong; AList says the same for both.
+          wrong = _needsOtp;
+          _needsOtp = true;
+          continue;
+        }
+        if (code != 200) {
+          throw switch (code) {
+            400 || 401 || 403 => const StorageException(
+              EmbyErrorKind.unauthorized,
+              'AList 用户名或密码错误。',
+            ),
+            429 => const StorageException(
+              EmbyErrorKind.unauthorized,
+              'AList 登录失败次数太多，请过几分钟再试。',
+              statusCode: 429,
+            ),
+            _ => _failure(code, reply['message']),
+          };
+        }
+        final token = embyString(embyObject(reply['data'])['token']);
+        if (token == null) {
+          throw const StorageException(
+            EmbyErrorKind.invalidResponse,
+            'AList 没有返回登录令牌。',
+          );
+        }
+        return _token = token;
       }
-      final token = embyString(embyObject(reply['data'])['token']);
-      if (token == null) {
-        throw const StorageException(
-          EmbyErrorKind.invalidResponse,
-          'AList 没有返回登录令牌。',
-        );
-      }
-      return _token = token;
     } finally {
       _signingIn = null;
     }
   }();
+
+  Future<String> _askOtp({required bool wrong}) async {
+    final code = (await prompts?.otpCode(wrong: wrong))?.trim();
+    if (code == null || code.isEmpty) {
+      throw const StorageException(
+        EmbyErrorKind.unauthorized,
+        '这个 AList 账号开启了两步验证，需要输入验证码才能登录。',
+      );
+    }
+    return code;
+  }
 
   Future<Map<String, dynamic>> _post(
     String api,

@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 
 import 'package:dio/dio.dart';
@@ -96,13 +97,40 @@ class _FakeClient implements StorageClient {
   Future<void> close() async => closed = true;
 }
 
+/// A client that keeps the prompts the page passes in.
+class _PromptedClient extends _FakeClient {
+  _PromptedClient(super.tree);
+
+  StoragePrompts? prompts;
+}
+
+/// A client whose account wants the two-step code `123456`.
+class _OtpClient extends _PromptedClient {
+  _OtpClient(super.tree);
+
+  @override
+  Future<List<StorageEntry>> list(String path) async {
+    var wrong = false;
+    while (true) {
+      final code = await prompts?.otpCode(wrong: wrong);
+      if (code == null) {
+        throw const StorageException(
+          EmbyErrorKind.unauthorized,
+          '这个 AList 账号开启了两步验证，需要输入验证码才能登录。',
+        );
+      }
+      if (code == '123456') return super.list(path);
+      wrong = true;
+    }
+  }
+}
+
 /// A client whose `/加密` folder opens with [password], asked for through the
 /// prompts the page passes in.
-class _LockedClient extends _FakeClient {
+class _LockedClient extends _PromptedClient {
   _LockedClient(super.tree, this.password);
 
   final String password;
-  StoragePrompts? prompts;
   bool unlocked = false;
 
   @override
@@ -119,6 +147,41 @@ class _LockedClient extends _FakeClient {
       }
     }
     return super.list(path);
+  }
+}
+
+/// A share whose root needs a password nobody gives.
+class _RootLockedClient extends _FakeClient {
+  _RootLockedClient() : super(const {});
+
+  @override
+  Future<List<StorageEntry>> list(String path) async =>
+      throw const StorageFolderLocked('/', 'AList 的根目录设置了访问密码，或这个账号无权访问。');
+}
+
+/// A share that never answers.
+class _HangingClient extends _FakeClient {
+  _HangingClient(super.tree);
+
+  @override
+  Future<List<StorageEntry>> list(String path) => Completer<Never>().future;
+}
+
+/// Answers prompts after [delay]: no folder passwords, [code] for codes.
+class _Answers implements StoragePrompts {
+  _Answers({this.code, this.delay = Duration.zero});
+
+  final String? code;
+  final Duration delay;
+
+  @override
+  Future<String?> folderPassword(String folder, {required bool wrong}) async =>
+      null;
+
+  @override
+  Future<String?> otpCode({required bool wrong}) async {
+    await Future<void>.delayed(delay);
+    return code;
   }
 }
 
@@ -163,7 +226,7 @@ _storage(StorageClient client) {
     storage: NetworkStorage(
       repository: StorageRepository(preferences: preferences, secrets: secrets),
       clients: (_, _, options) {
-        if (client is _LockedClient) client.prompts = options.prompts;
+        if (client is _PromptedClient) client.prompts = options.prompts;
         return client;
       },
       smbSupported: false,
@@ -331,6 +394,52 @@ void main() {
         secrets: MemorySecretStore(),
       );
       expect(await repository.connections(), isEmpty);
+    });
+  });
+
+  group('connection test', () {
+    test('reports a locked root as a working connection', () async {
+      final root = _RootLockedClient();
+      expect(
+        await testStorageConnection(_storage(root).storage, _alist, 'pw'),
+        '连接成功。根目录设置了访问密码，打开时输入。',
+      );
+    });
+
+    test('time spent typing a code does not count towards the limit', () async {
+      final setup = _storage(
+        _OtpClient({
+          '/': [_folder('/影视')],
+        }),
+      );
+      final result = await testStorageConnection(
+        setup.storage,
+        _alist,
+        'pw',
+        prompts: _Answers(
+          code: '123456',
+          delay: const Duration(milliseconds: 600),
+        ),
+        limit: const Duration(milliseconds: 300),
+      );
+      expect(result, '连接成功。根目录有 1 个文件夹、0 个视频。');
+
+      final hanging = _storage(_HangingClient({}));
+      await expectLater(
+        testStorageConnection(
+          hanging.storage,
+          _alist,
+          'pw',
+          limit: const Duration(milliseconds: 300),
+        ),
+        throwsA(
+          isA<StorageException>().having(
+            (error) => error.kind,
+            'kind',
+            EmbyErrorKind.timeout,
+          ),
+        ),
+      );
     });
   });
 
@@ -788,6 +897,72 @@ void main() {
         expect(_focusedLabel(tester), '第1集.mkv');
       },
     );
+
+    testWidgets('testing an AList connection asks for the two-step code', (
+      tester,
+    ) async {
+      _phone(tester);
+      final client = _OtpClient({
+        '/': [_folder('/影视')],
+      });
+      final setup = _storage(client);
+      final controller = _controller();
+      addTearDown(controller.dispose);
+      await tester.pumpWidget(
+        _app(
+          NetworkStoragePage(
+            storage: setup.storage,
+            controller: controller,
+            account: _account,
+            television: false,
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('添加网络存储').last);
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('AList'));
+      await tester.pumpAndSettle();
+      await tester.enterText(
+        find.widgetWithText(TextField, '地址'),
+        'alist.local',
+      );
+      await tester.enterText(find.widgetWithText(TextField, '用户名'), 'viewer');
+      await tester.enterText(find.widgetWithText(TextField, '密码'), 'pw');
+      await tester.tap(find.text('测试连接'));
+      await _pumpDialog(tester);
+
+      expect(find.text('两步验证'), findsOneWidget);
+      expect(find.text('验证码只用于这次登录，不会保存。'), findsOneWidget);
+      await tester.enterText(find.widgetWithText(TextField, '验证码'), '12a3');
+      await tester.pump();
+      expect(
+        tester
+            .widget<FilledButton>(find.widgetWithText(FilledButton, '确定'))
+            .onPressed,
+        isNull,
+        reason: 'six digits are needed',
+      );
+      await tester.enterText(find.widgetWithText(TextField, '验证码'), '000000');
+      await tester.pump();
+      await tester.tap(find.widgetWithText(FilledButton, '确定'));
+      await _pumpDialog(tester);
+      expect(find.text('验证码不正确或已过期，请重新输入'), findsOneWidget);
+      await tester.enterText(find.widgetWithText(TextField, '验证码'), '123456');
+      await tester.testTextInput.receiveAction(TextInputAction.done);
+      await tester.pumpAndSettle();
+      expect(find.text('两步验证'), findsNothing);
+      expect(find.text('连接成功。根目录有 1 个文件夹、0 个视频。'), findsOneWidget);
+      await tester.tap(find.text('关闭'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('保存'));
+      await tester.pumpAndSettle();
+      expect(
+        setup.secrets.values.values.join(),
+        isNot(contains('123456')),
+        reason: 'the code is never saved',
+      );
+    });
 
     testWidgets('the edit page forgets saved folder passwords', (tester) async {
       _phone(tester);

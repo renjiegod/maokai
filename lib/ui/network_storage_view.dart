@@ -11,6 +11,7 @@ import '../storage/storage_models.dart';
 import 'app_controller.dart';
 import 'network_storage_browser.dart';
 import 'network_storage_form.dart';
+import 'storage_prompts.dart';
 import 'theme.dart';
 import 'widgets.dart';
 
@@ -155,6 +156,10 @@ class _TimedPrompts implements StoragePrompts {
   Future<String?> folderPassword(String folder, {required bool wrong}) =>
       _ask((prompts) => prompts.folderPassword(folder, wrong: wrong));
 
+  @override
+  Future<String?> otpCode({required bool wrong}) =>
+      _ask((prompts) => prompts.otpCode(wrong: wrong));
+
   /// [future], or a timeout once [limit] has passed outside the prompts.
   Future<T> limit<T>(Future<T> future, Duration limit) {
     final result = Completer<T>();
@@ -185,7 +190,8 @@ String storageErrorMessage(Object error) => switch (error) {
 };
 
 /// Shows the progress and outcome of a connection test. [test] gets the
-/// prompts to pass to the client; folder passwords are not asked for.
+/// prompts to pass to the client: two-step codes are asked for over the
+/// dialog, folder passwords are not.
 Future<void> showStorageTest(
   BuildContext context,
   Future<String> Function(StoragePrompts prompts) test,
@@ -209,6 +215,9 @@ class _TestDialogState extends State<_TestDialog> implements StoragePrompts {
   @override
   Future<String?> folderPassword(String folder, {required bool wrong}) async =>
       null;
+
+  @override
+  Future<String?> otpCode({required bool wrong}) => askOtpCode(this, wrong);
 
   @override
   Widget build(BuildContext context) => AlertDialog(

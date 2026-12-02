@@ -32,17 +32,29 @@ StorageConnection _connection(
   anonymous: anonymous,
 );
 
-/// Answers prompts from a list and records what was asked.
+/// Answers prompts from lists and records what was asked.
 class _Prompts implements StoragePrompts {
-  _Prompts({List<String?> folders = const []}) : _folders = [...folders];
+  _Prompts({List<String?> folders = const [], List<String?> codes = const []})
+    : _folders = [...folders],
+      _codes = [...codes];
 
   final List<String?> _folders;
+  final List<String?> _codes;
   final folders = <({String folder, bool wrong})>[];
+
+  /// Whether each code asked for followed a refused one.
+  final codes = <bool>[];
 
   @override
   Future<String?> folderPassword(String folder, {required bool wrong}) async {
     folders.add((folder: folder, wrong: wrong));
     return _folders.removeAt(0);
+  }
+
+  @override
+  Future<String?> otpCode({required bool wrong}) async {
+    codes.add(wrong);
+    return _codes.removeAt(0);
   }
 }
 
@@ -263,12 +275,14 @@ void main() {
     late List<({String path, String? auth, Map<String, dynamic> body})> calls;
     late int logins;
     late bool expireOnce;
+    late bool lockedOut;
     final media = patternBytes(2048);
 
     setUp(() async {
       calls = [];
       logins = 0;
       expireOnce = false;
+      lockedOut = false;
       server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
       server.listen((request) async {
         final response = request.response;
@@ -295,13 +309,29 @@ void main() {
         calls.add((path: request.uri.path, auth: auth, body: body));
         Object reply;
         if (request.uri.path == '/api/auth/login') {
-          reply = body['password'] == 'secret'
-              ? {
-                  'code': 200,
-                  'message': 'success',
-                  'data': {'token': 'token-${++logins}'},
-                }
-              : {'code': 400, 'message': 'password is incorrect'};
+          if (lockedOut) {
+            reply = {
+              'code': 429,
+              'message':
+                  'Too many unsuccessful sign-in attempts have been made '
+                  'using an incorrect username or password, Try again later.',
+            };
+          } else if (body['password'] != 'secret') {
+            reply = {
+              'code': 400,
+              'message': 'username or password is incorrect',
+            };
+          } else if (body['username'] == 'otp-viewer' &&
+              body['otp_code'] != '123456') {
+            // AList answers a missing and a wrong code alike.
+            reply = {'code': 402, 'message': 'Invalid 2FA code'};
+          } else {
+            reply = {
+              'code': 200,
+              'message': 'success',
+              'data': {'token': 'token-${++logins}'},
+            };
+          }
         } else if (auth != 'token-$logins' && auth != null) {
           reply = {'code': 401, 'message': 'token is invalidated'};
         } else if (expireOnce) {
@@ -585,6 +615,106 @@ void main() {
             (error) => error.folder,
             'folder',
             '/加密/子目录',
+          ),
+        ),
+      );
+    });
+
+    test(
+      'signs in with a two-step code, asking again when the token expires',
+      () async {
+        final store = MemoryFolderPasswordStore();
+        final prompts = _Prompts(codes: ['123456', ' 123456 ']);
+        final client = AListClient(
+          _connection(
+            StorageProtocol.alist,
+            server.port,
+            username: 'otp-viewer',
+          ),
+          password: 'secret',
+          folderPasswords: store,
+          prompts: prompts,
+        );
+        addTearDown(client.close);
+
+        expect(await client.list('/影视'), hasLength(750));
+        final logins = calls
+            .where((call) => call.path == '/api/auth/login')
+            .map((call) => call.body['otp_code']);
+        expect(logins, ['', '123456']);
+        expect(prompts.codes, [false]);
+        expect(calls.last.auth, 'token-1');
+
+        // Renewing the token asks first instead of failing a sign-in.
+        expireOnce = true;
+        await client.list('/');
+        expect(
+          calls
+              .where((call) => call.path == '/api/auth/login')
+              .map((call) => call.body['otp_code']),
+          ['', '123456', '123456'],
+        );
+        expect(prompts.codes, [false, false]);
+        expect(calls.last.auth, 'token-2');
+        expect(store.passwords, isEmpty, reason: 'codes are never saved');
+      },
+    );
+
+    test('a refused two-step code asks again until cancelled', () async {
+      final prompts = _Prompts(codes: ['000000', null]);
+      final client = AListClient(
+        _connection(StorageProtocol.alist, server.port, username: 'otp-viewer'),
+        password: 'secret',
+        prompts: prompts,
+      );
+      addTearDown(client.close);
+      await expectLater(
+        client.list('/'),
+        throwsA(
+          isA<StorageException>()
+              .having((error) => error.kind, 'kind', EmbyErrorKind.unauthorized)
+              .having((error) => error.message, 'message', contains('两步验证')),
+        ),
+      );
+      expect(prompts.codes, [false, true]);
+      expect(
+        calls
+            .where((call) => call.path == '/api/auth/login')
+            .map((call) => call.body['otp_code']),
+        ['', '000000'],
+      );
+
+      final silent = AListClient(
+        _connection(StorageProtocol.alist, server.port, username: 'otp-viewer'),
+        password: 'secret',
+      );
+      addTearDown(silent.close);
+      await expectLater(
+        silent.list('/'),
+        throwsA(
+          isA<StorageException>().having(
+            (error) => error.message,
+            'message',
+            contains('两步验证'),
+          ),
+        ),
+      );
+    });
+
+    test('too many failed sign-ins ask to wait', () async {
+      lockedOut = true;
+      final client = AListClient(
+        _connection(StorageProtocol.alist, server.port),
+        password: 'secret',
+      );
+      addTearDown(client.close);
+      await expectLater(
+        client.list('/'),
+        throwsA(
+          isA<StorageException>().having(
+            (error) => error.message,
+            'message',
+            'AList 登录失败次数太多，请过几分钟再试。',
           ),
         ),
       );
