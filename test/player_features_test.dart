@@ -137,7 +137,7 @@ void main() {
       position: const Duration(minutes: 22, seconds: 1),
     );
     await tester.pump();
-    var prompt = harness.controller.nextPrompt!;
+    final prompt = harness.controller.nextPrompt!;
     expect(prompt.item.id, 'episode-2');
     expect(prompt.secondsLeft, PlaybackController.nextCountdown);
 
@@ -147,27 +147,56 @@ void main() {
       PlaybackController.nextCountdown - 3,
     );
 
-    harness.controller.dismissNext();
-    expect(harness.controller.nextPrompt, isNull);
-    await tester.pump(const Duration(seconds: 20));
-    expect(harness.engine.opens, hasLength(1));
-
-    // Going back before the credits arms the card again.
-    harness.emit(EngineState.playing, position: const Duration(minutes: 15));
-    await tester.pump();
-    harness.emit(
-      EngineState.playing,
-      position: const Duration(minutes: 22, seconds: 30),
-    );
-    await tester.pump();
-    prompt = harness.controller.nextPrompt!;
-    expect(prompt.secondsLeft, PlaybackController.nextCountdown);
     await tester.pump(
-      const Duration(seconds: PlaybackController.nextCountdown),
+      const Duration(seconds: PlaybackController.nextCountdown - 3),
     );
     await tester.pump();
     expect(harness.engine.opens, hasLength(2));
     expect(harness.engine.opens.last.url.path, '/emby/Videos/episode-2/stream');
+    await harness.discard(tester);
+  });
+
+  testWidgets('cancelling the credits card stops only this episode', (
+    tester,
+  ) async {
+    final first = episode(1, chapters: chapters);
+    final harness = _Harness(
+      _Transport(),
+      item: first,
+      queue: [first, episode(2), episode(3)],
+    );
+    final player = harness.controller;
+    await player.begin(resume: false);
+    harness.emit(EngineState.playing, position: const Duration(minutes: 22));
+    await tester.pump();
+    expect(player.nextPrompt?.item.id, 'episode-2');
+
+    player.dismissNext();
+    expect(player.nextPrompt, isNull);
+    expect(player.autoNext, isTrue);
+    await tester.pump(const Duration(seconds: 20));
+    expect(harness.engine.opens, hasLength(1));
+
+    // Seeking out of the credits and reopening the same stream preserve
+    // the choice until the episode is played again or the viewer moves on.
+    harness.emit(EngineState.playing, position: const Duration(minutes: 15));
+    await tester.pump();
+    await player.retry();
+    harness.emit(EngineState.playing, position: const Duration(minutes: 22));
+    await tester.pump();
+    expect(player.nextPrompt, isNull);
+
+    harness.emit(EngineState.ended, position: const Duration(minutes: 24));
+    await tester.pump();
+    expect(harness.engine.opens, hasLength(2));
+    expect(player.item.id, 'episode-1');
+
+    await player.playNext();
+    expect(player.item.id, 'episode-2');
+    harness.emit(EngineState.ended, position: const Duration(minutes: 24));
+    await tester.pump();
+    await tester.pump();
+    expect(player.item.id, 'episode-3');
     await harness.discard(tester);
   });
 
