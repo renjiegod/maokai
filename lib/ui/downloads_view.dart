@@ -237,6 +237,8 @@ class DownloadsPage extends StatefulWidget {
 }
 
 class _DownloadsPageState extends State<DownloadsPage> {
+  final _backFocus = FocusNode(debugLabel: '下载返回');
+
   DownloadManager get _downloads => widget.controller.downloads;
 
   @override
@@ -244,6 +246,12 @@ class _DownloadsPageState extends State<DownloadsPage> {
     super.initState();
     // Sends progress watched offline once the server can be reached.
     unawaited(_downloads.syncProgress());
+  }
+
+  @override
+  void dispose() {
+    _backFocus.dispose();
+    super.dispose();
   }
 
   @override
@@ -256,6 +264,21 @@ class _DownloadsPageState extends State<DownloadsPage> {
         initialIndex: widget.initialTab,
         child: Scaffold(
           appBar: AppBar(
+            leading:
+                widget.television &&
+                    ModalRoute.of(context)?.impliesAppBarDismissal == true
+                ? IconButton(
+                    focusNode: _backFocus,
+                    autofocus:
+                        widget.initialTab == 0 &&
+                        _downloads.loaded &&
+                        _downloads.completed(widget.account.key).isEmpty,
+                    onPressed: () => Navigator.maybePop(context),
+                    tooltip: MaterialLocalizations.of(context)
+                        .backButtonTooltip,
+                    icon: const BackButtonIcon(),
+                  )
+                : null,
             title: const Text('下载'),
             bottom: TabBar(
               tabs: [
@@ -279,6 +302,7 @@ class _DownloadsPageState extends State<DownloadsPage> {
                         controller: widget.controller,
                         account: widget.account,
                         autofocus: widget.television && widget.initialTab == 0,
+                        emptyFocus: widget.television ? _backFocus : null,
                       ),
                       _DownloadQueue(
                         controller: widget.controller,
@@ -299,11 +323,27 @@ class _OfflineLibrary extends StatelessWidget {
     required this.controller,
     required this.account,
     required this.autofocus,
+    required this.emptyFocus,
   });
 
   final AppController controller;
   final EmbyAccount account;
   final bool autofocus;
+  final FocusNode? emptyFocus;
+
+  Future<void> _delete(BuildContext context, DownloadTask task) async {
+    if (!await _confirmDelete(context, task) || !context.mounted) return;
+    final downloads = controller.downloads;
+    await _attempt(context, '删除下载', () => downloads.remove(task));
+    if (emptyFocus case final FocusNode focus
+        when focus.context != null &&
+            context.mounted &&
+            ModalRoute.of(context)?.isCurrent == true &&
+            DefaultTabController.of(context).index == 0 &&
+            downloads.completed(account.key).isEmpty) {
+      focus.requestFocus();
+    }
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -344,6 +384,7 @@ class _OfflineLibrary extends StatelessWidget {
             account: account,
             tasks: group..sort(OfflinePlayback.compareEpisodes),
             autofocus: autofocus && index == 0,
+            onDelete: (task) => _delete(context, task),
           ),
           const SizedBox(height: 12),
         ],
@@ -359,11 +400,13 @@ class _OfflineGroup extends StatelessWidget {
     required this.account,
     required this.tasks,
     required this.autofocus,
+    required this.onDelete,
   });
 
   final AppController controller;
   final EmbyAccount account;
   final List<DownloadTask> tasks;
+  final ValueChanged<DownloadTask> onDelete;
 
   /// Focuses the movie, or the first episode.
   final bool autofocus;
@@ -515,14 +558,7 @@ class _OfflineGroup extends StatelessWidget {
     ),
     IconButton(
       tooltip: '删除',
-      onPressed: () async {
-        if (!await _confirmDelete(context, task) || !context.mounted) return;
-        await _attempt(
-          context,
-          '删除下载',
-          () => controller.downloads.remove(task),
-        );
-      },
+      onPressed: () => onDelete(task),
       icon: const Icon(Icons.delete_outline_rounded),
     ),
   ];

@@ -273,6 +273,56 @@ void main() {
     await harness.close(tester);
   });
 
+  testWidgets('the remote returns to Back when the last download is deleted', (
+    tester,
+  ) async {
+    _size(tester, const Size(960, 540));
+    final harness = _Harness(_Transport()..offline = true);
+    await harness.save([_task(_movie('m1', '沙丘'))]);
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: maokaiTheme(television: true),
+        home: Builder(
+          builder: (context) => Scaffold(
+            body: TextButton(
+              onPressed: () => Navigator.of(context).push<void>(
+                MaterialPageRoute(
+                  builder: (_) => DownloadsPage(
+                    controller: harness.controller,
+                    account: _home,
+                    television: true,
+                  ),
+                ),
+              ),
+              child: const Text('打开下载'),
+            ),
+          ),
+        ),
+      ),
+    );
+    await tester.tap(find.text('打开下载'));
+    await tester.pumpAndSettle();
+    for (final key in [
+      LogicalKeyboardKey.arrowRight,
+      LogicalKeyboardKey.arrowRight,
+      LogicalKeyboardKey.select,
+      LogicalKeyboardKey.arrowRight,
+      LogicalKeyboardKey.select,
+    ]) {
+      await tester.sendKeyEvent(key);
+      await tester.pumpAndSettle();
+    }
+    expect(find.text('还没有下载的影片'), findsOneWidget);
+    expect(
+      Focus.of(tester.element(find.byType(BackButtonIcon))).hasPrimaryFocus,
+      isTrue,
+    );
+    await tester.sendKeyEvent(LogicalKeyboardKey.select);
+    await tester.pumpAndSettle();
+    expect(find.text('打开下载'), findsOneWidget);
+    await harness.close(tester);
+  });
+
   testWidgets('the 已下载 entry stays usable when libraries fail to load', (
     tester,
   ) async {
