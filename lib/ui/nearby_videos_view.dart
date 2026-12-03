@@ -7,6 +7,7 @@ import 'package:material_ui/material_ui.dart';
 import '../emby/emby.dart';
 import '../nearby/discovery.dart';
 import '../nearby/pairing.dart';
+import '../nearby/pairing_store.dart';
 import '../nearby/share_server.dart';
 import '../nearby/sharing.dart';
 import '../storage/network_storage.dart';
@@ -16,7 +17,7 @@ import 'network_storage_browser.dart';
 import 'storage_prompts.dart';
 import 'widgets.dart';
 
-typedef _Connected = ({StorageConnection storage, String password});
+typedef _NearbyResults = (List<NearbyDevice>, List<SavedNearbyDevice>);
 
 final _localAccount = EmbyAccount(
   serverId: 'maokai-local',
@@ -69,11 +70,38 @@ class NearbyVideosPage extends ConsumerStatefulWidget {
 }
 
 class _NearbyVideosPageState extends ConsumerState<NearbyVideosPage> {
-  late Future<List<NearbyDevice>> _devices = _scan();
+  late Future<_NearbyResults> _devices = _scan();
   NearbySharing get _sharing => ref.read(nearbySharingProvider);
+  NearbyPairingStore get _pairings => ref.read(nearbyPairingStoreProvider);
 
-  Future<List<NearbyDevice>> _scan() =>
-      findNearbyDevices(exclude: _sharing.active?.server.endpoints ?? const []);
+  Future<_NearbyResults> _scan() => (
+    findNearbyDevices(exclude: _sharing.active?.server.endpoints ?? const []),
+    _readSaved(),
+  ).wait;
+
+  void _refresh() => setState(() {
+    _devices = _scan();
+  });
+
+  Future<List<SavedNearbyDevice>> _readSaved() async {
+    try {
+      return await _pairings.saved();
+    } on Exception {
+      return const [];
+    }
+  }
+
+  Future<void> _forget(String id) async {
+    try {
+      await _pairings.forget(id);
+      if (mounted) _refresh();
+    } on Exception {
+      if (mounted) {
+        ScaffoldMessenger.of(context)
+            .showSnackBar(const SnackBar(content: Text('无法忘记连接，请重试。')));
+      }
+    }
+  }
 
   Future<void> _openShare() async {
     await Navigator.of(context).push<void>(
@@ -82,15 +110,30 @@ class _NearbyVideosPageState extends ConsumerState<NearbyVideosPage> {
             _SharePage(sharing: _sharing, television: widget.television),
       ),
     );
-    if (mounted) setState(() => _devices = _scan());
+    if (mounted) _refresh();
   }
 
-  Future<void> _open([NearbyDevice? device]) async {
-    final connected = await showDialog<_Connected>(
+  Future<void> _open(
+    List<SavedNearbyDevice> saved, [
+    NearbyDevice? device,
+  ]) async {
+    final connected = await showDialog<NearbyConnection>(
       context: context,
-      builder: (_) => _ConnectDialog(device: device),
+      builder: (_) => _ConnectDialog(device: device, saved: saved),
     );
     if (!mounted || connected == null) return;
+    if (connected.saved case final updated?) {
+      try {
+        await _pairings.remember(updated);
+        if (mounted) _refresh();
+      } on Exception {
+        if (mounted) {
+          ScaffoldMessenger.of(context)
+              .showSnackBar(const SnackBar(content: Text('已连接，无法保存配对。')));
+        }
+      }
+    }
+    if (!mounted) return;
     await Navigator.of(context).push<void>(
       MaterialPageRoute(
         builder: (_) => StorageBrowserPage(
@@ -112,7 +155,7 @@ class _NearbyVideosPageState extends ConsumerState<NearbyVideosPage> {
       actions: [
         IconButton(
           tooltip: '搜索附近设备',
-          onPressed: () => setState(() => _devices = _scan()),
+          onPressed: _refresh,
           icon: const Icon(Icons.refresh_rounded),
         ),
       ],
@@ -135,16 +178,29 @@ class _NearbyVideosPageState extends ConsumerState<NearbyVideosPage> {
             const SizedBox(height: 24),
             const Text('选择同一 Wi-Fi 上正在共享视频的 Maokai 设备。'),
             const SizedBox(height: 12),
-            FutureBuilder<List<NearbyDevice>>(
+            FutureBuilder<_NearbyResults>(
               future: _devices,
               builder: (context, snapshot) {
                 final scanning =
                     snapshot.connectionState != ConnectionState.done;
                 final own =
                     _sharing.active?.server.endpoints ?? const <String>[];
+                final (found, saved) =
+                    snapshot.data ??
+                    (const <NearbyDevice>[], const <SavedNearbyDevice>[]);
+                final foundIds = found.map((device) => device.id).toSet();
+                final foundEndpoints = found
+                    .map((device) => device.endpoint)
+                    .toSet();
+                final pairedIds = saved.map((item) => item.device.id).toSet();
                 final devices = [
-                  for (final device in snapshot.data ?? const <NearbyDevice>[])
+                  for (final device in found)
                     if (!own.contains(device.endpoint)) device,
+                  for (final item in saved)
+                    if (!foundIds.contains(item.device.id) &&
+                        !foundEndpoints.contains(item.device.endpoint) &&
+                        !own.contains(item.device.endpoint))
+                      item.device,
                 ];
                 return Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
@@ -166,23 +222,30 @@ class _NearbyVideosPageState extends ConsumerState<NearbyVideosPage> {
                           _ => Icons.smartphone,
                         }),
                         title: Text(device.name),
-                        subtitle: Text(device.endpoint),
-                        trailing: const Icon(Icons.chevron_right_rounded),
-                        onTap: () => _open(device),
+                        subtitle: Text(
+                          pairedIds.contains(device.id)
+                              ? '${device.endpoint} · 已配对'
+                              : device.endpoint,
+                        ),
+                        trailing: pairedIds.contains(device.id)
+                            ? IconButton(
+                                onPressed: () => _forget(device.id!),
+                                tooltip: '忘记连接',
+                                icon: const Icon(Icons.link_off_rounded),
+                              )
+                            : const Icon(Icons.chevron_right_rounded),
+                        onTap: () => _open(saved, device),
                       ),
+                    const SizedBox(height: 8),
+                    OutlinedButton.icon(
+                      autofocus: widget.television,
+                      onPressed: () => _open(saved),
+                      icon: const Icon(Icons.wifi_outlined),
+                      label: const Text('输入设备地址'),
+                    ),
                   ],
                 );
               },
-            ),
-            const SizedBox(height: 8),
-            Align(
-              alignment: Alignment.centerLeft,
-              child: OutlinedButton.icon(
-                autofocus: widget.television,
-                onPressed: _open,
-                icon: const Icon(Icons.wifi_outlined),
-                label: const Text('输入设备地址'),
-              ),
             ),
           ],
         ),
@@ -192,9 +255,10 @@ class _NearbyVideosPageState extends ConsumerState<NearbyVideosPage> {
 }
 
 class _ConnectDialog extends StatefulWidget {
-  const _ConnectDialog({this.device});
+  const _ConnectDialog({required this.saved, this.device});
 
   final NearbyDevice? device;
+  final List<SavedNearbyDevice> saved;
 
   @override
   State<_ConnectDialog> createState() => _ConnectDialogState();
@@ -204,8 +268,23 @@ class _ConnectDialogState extends State<_ConnectDialog> {
   final _address = TextEditingController();
   final _code = TextEditingController();
   final _codeFocus = FocusNode();
+  NearbyDevice? _codeDevice;
   bool _connecting = false;
   String? _error;
+
+  @override
+  void initState() {
+    super.initState();
+    final device = widget.device;
+    if (device == null) return;
+    if (widget.saved.isNotEmpty &&
+        (device.id == null ||
+            widget.saved.any((item) => item.device.id == device.id))) {
+      _tryConnect(device);
+    } else {
+      _codeDevice = device;
+    }
+  }
 
   @override
   void dispose() {
@@ -217,8 +296,12 @@ class _ConnectDialogState extends State<_ConnectDialog> {
 
   Future<void> _connect() async {
     if (_connecting) return;
-    final device = widget.device ?? NearbyDevice.fromEndpoint(_address.text);
-    if (device == null || _code.text.length != nearbyCodeLength) {
+    final code = _codeDevice == null ? null : _code.text;
+    final device =
+        _codeDevice ??
+        widget.device ??
+        NearbyDevice.fromEndpoint(_address.text);
+    if (device == null || (code != null && code.length != nearbyCodeLength)) {
       setState(
         () => _error = device == null
             ? '请输入共享页面上的局域网地址和端口。'
@@ -226,13 +309,25 @@ class _ConnectDialogState extends State<_ConnectDialog> {
       );
       return;
     }
+    await _tryConnect(device, code: code);
+  }
+
+  Future<void> _tryConnect(NearbyDevice device, {String? code}) async {
     setState(() {
       _error = null;
       _connecting = true;
     });
     try {
-      final result = await connectNearby(device, _code.text);
-      if (mounted) Navigator.of(context).pop(result);
+      final result = code == null
+          ? await resumeNearby(device, widget.saved)
+          : await connectNearby(device, code);
+      if (!mounted) return;
+      if (result == null) {
+        setState(() => _codeDevice = device);
+        _codeFocus.requestFocus();
+      } else {
+        Navigator.of(context).pop(result);
+      }
     } on StorageException catch (error) {
       if (mounted) setState(() => _error = error.message);
     } finally {
@@ -255,9 +350,18 @@ class _ConnectDialogState extends State<_ConnectDialog> {
               child: TextField(
                 controller: _address,
                 autofocus: true,
+                enabled: !_connecting,
                 keyboardType: TextInputType.url,
-                textInputAction: TextInputAction.next,
-                onEditingComplete: _codeFocus.requestFocus,
+                textInputAction: TextInputAction.done,
+                onSubmitted: (_) => _connect(),
+                onChanged: (_) {
+                  if (_codeDevice == null && _error == null) return;
+                  setState(() {
+                    _codeDevice = null;
+                    _code.clear();
+                    _error = null;
+                  });
+                },
                 autocorrect: false,
                 decoration: const InputDecoration(
                   labelText: '设备地址',
@@ -267,22 +371,24 @@ class _ConnectDialogState extends State<_ConnectDialog> {
             ),
             const SizedBox(height: 12),
           ],
-          DpadTextField(
-            child: TextField(
-              controller: _code,
-              focusNode: _codeFocus,
-              autofocus: widget.device != null,
-              keyboardType: TextInputType.number,
-              inputFormatters: [
-                FilteringTextInputFormatter.digitsOnly,
-                LengthLimitingTextInputFormatter(nearbyCodeLength),
-              ],
-              onSubmitted: (_) => _connect(),
-              textInputAction: TextInputAction.done,
-              decoration: const InputDecoration(labelText: '连接码'),
+          if (_codeDevice != null)
+            DpadTextField(
+              child: TextField(
+                controller: _code,
+                focusNode: _codeFocus,
+                autofocus: widget.device != null,
+                keyboardType: TextInputType.number,
+                inputFormatters: [
+                  FilteringTextInputFormatter.digitsOnly,
+                  LengthLimitingTextInputFormatter(nearbyCodeLength),
+                ],
+                onSubmitted: (_) => _connect(),
+                textInputAction: TextInputAction.done,
+                decoration: const InputDecoration(labelText: '连接码'),
+              ),
             ),
-          ),
-          if (_connecting) const LinearProgressIndicator(),
+          if (_connecting)
+            const LinearProgressIndicator(semanticsLabel: '正在连接'),
           if (_error case final error?)
             Padding(
               padding: const EdgeInsets.only(top: 10),
@@ -302,7 +408,10 @@ class _ConnectDialogState extends State<_ConnectDialog> {
         onPressed: () => Navigator.of(context).pop(),
         child: const Text('取消'),
       ),
-      FilledButton(onPressed: _connect, child: const Text('连接')),
+      FilledButton(
+        onPressed: _connecting ? null : _connect,
+        child: const Text('连接'),
+      ),
     ],
   );
 }
@@ -414,6 +523,8 @@ class _SharePage extends StatelessWidget {
                 for (final endpoint in active.server.endpoints) Text(endpoint),
                 const SizedBox(height: 14),
                 const Text('保持 Maokai 打开即可继续共享。你可以返回浏览其他设备。'),
+                if (active.server.deviceId == null)
+                  const Text('本次共享只支持连接码，无法保存配对。'),
                 const SizedBox(height: 14),
                 Align(
                   alignment: Alignment.centerLeft,

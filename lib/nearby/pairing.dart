@@ -5,12 +5,143 @@ import 'dart:io';
 import '../emby/emby.dart';
 import '../storage/storage_models.dart';
 import 'discovery.dart';
+import 'pairing_store.dart';
 import 'share_server.dart';
 
-Future<({StorageConnection storage, String password})> connectNearby(
+typedef NearbyConnection = ({
+  StorageConnection storage,
+  String password,
+  SavedNearbyDevice? saved,
+});
+
+const _invalidResponse = StorageException(
+  EmbyErrorKind.invalidResponse,
+  '设备返回了无法识别的响应。请确认对方已在 Maokai 开启共享。',
+);
+
+const _deviceChanged = StorageException(
+  EmbyErrorKind.invalidAddress,
+  '保存的设备地址已变化。请重新搜索，或输入共享页面上的地址。',
+);
+
+Future<NearbyConnection> connectNearby(NearbyDevice device, String code) async {
+  final body = (await _request(device, 'connect', code: code))!;
+  if (_isSessionPassword(body)) return _connection(device, body);
+  final response = _decode(body);
+  final paired = _identified(device, response);
+  final pairing = NearbyPairing.fromValues(response['pair'], response['key']);
+  final password = response['password'];
+  if (pairing == null || password is! String || !_isSessionPassword(password)) {
+    throw _invalidResponse;
+  }
+  return _connection(
+    paired,
+    password,
+    saved: SavedNearbyDevice(paired, pairing),
+  );
+}
+
+/// A manual address can also reconnect. Its unsigned identity only selects a
+/// candidate key, which must verify a fresh challenge before use.
+Future<NearbyConnection?> resumeNearby(
   NearbyDevice device,
-  String code,
+  List<SavedNearbyDevice> saved,
 ) async {
+  if (saved.isEmpty) return null;
+  if (device.id == null) {
+    final body = await _request(device, 'identity');
+    if (body == null) return null;
+    device = _identified(device, _decode(body));
+  }
+  final remembered = saved
+      .where((item) => item.device.id == device.id)
+      .firstOrNull;
+  if (remembered == null) return null;
+
+  final pairing = remembered.pairing;
+  final challenge = newNearbyId();
+  final body = await _request(
+    device,
+    'identity',
+    query: {'pair': pairing.id, 'challenge': challenge},
+  );
+  if (body == null) throw _deviceChanged;
+  final response = _decode(body);
+  final verified = _identified(device, response);
+  final session = response['session'];
+  final proof = response['proof'];
+  if (session is! String ||
+      !isNearbyId(session) ||
+      proof is! String ||
+      !matchesNearbyProof(pairing.proof(challenge, session), proof)) {
+    throw const StorageException(
+      EmbyErrorKind.unauthorized,
+      '无法验证已配对的设备。请确认共享设备后，忘记连接并重新配对。',
+    );
+  }
+  return _connection(
+    verified,
+    pairing.playbackPassword(session),
+    username: '$nearbyUser-${pairing.id}',
+    saved: remembered.device.endpoint == verified.endpoint
+        ? null
+        : SavedNearbyDevice(verified, pairing),
+  );
+}
+
+NearbyConnection _connection(
+  NearbyDevice device,
+  String password, {
+  String username = nearbyUser,
+  SavedNearbyDevice? saved,
+}) => (
+  storage: StorageConnection(
+    id: 'nearby:${device.endpoint}',
+    name: '${device.name} · ${device.address.address}',
+    protocol: StorageProtocol.webdav,
+    host: device.address.address,
+    port: device.port,
+    path: nearbyRoot,
+    username: username,
+  ),
+  password: password,
+  saved: saved,
+);
+
+NearbyDevice _identified(NearbyDevice device, Map<String, Object?> response) {
+  final id = response['id'];
+  final value = response['kind'];
+  final kind = value is String ? NearbyDeviceKind.fromName(value) : null;
+  if (!isNearbyId(id) || kind == null) throw _invalidResponse;
+  if (device.id != null && device.id != id) throw _deviceChanged;
+  return NearbyDevice.fromEndpoint(
+    device.endpoint,
+    name: kind.label,
+    id: id as String,
+  )!;
+}
+
+bool _isSessionPassword(String value) =>
+    value.length == 36 && _sessionPattern.hasMatch(value);
+
+final _sessionPattern = RegExp(r'^[0-9a-f-]{36}$');
+
+Map<String, Object?> _decode(String body) {
+  try {
+    final decoded = jsonDecode(body);
+    if (decoded is Map<String, Object?>) return decoded;
+  } on FormatException {
+    throw _invalidResponse;
+  }
+  throw _invalidResponse;
+}
+
+Future<String?> _request(
+  NearbyDevice device,
+  String action, {
+  String? code,
+  Map<String, String>? query,
+}) async {
   final client = HttpClient()
     ..connectionTimeout = const Duration(seconds: 5)
     ..findProxy = (_) => 'DIRECT';
@@ -19,15 +150,28 @@ Future<({StorageConnection storage, String password})> connectNearby(
       scheme: 'http',
       host: device.address.address,
       port: device.port,
-      path: '$nearbyRoot/connect',
+      path: '$nearbyRoot/$action',
+      queryParameters: query,
     );
-    final password = await (() async {
-      final request = await client.postUrl(endpoint);
+    return await (() async {
+      final request = await client.openUrl(
+        code == null ? 'GET' : 'POST',
+        endpoint,
+      );
       request.followRedirects = false;
-      request.headers.set(HttpHeaders.authorizationHeader, 'Bearer $code');
+      request.headers.set(HttpHeaders.acceptHeader, 'application/json');
+      if (code != null) {
+        request.headers.set(HttpHeaders.authorizationHeader, 'Bearer $code');
+      }
       final response = await request.close();
-      if (response.statusCode != HttpStatus.ok) {
-        throw switch (response.statusCode) {
+      final status = response.statusCode;
+      if (code == null &&
+          (status == HttpStatus.unauthorized ||
+              status == HttpStatus.notFound)) {
+        return null;
+      }
+      if (status != HttpStatus.ok) {
+        throw switch (status) {
           HttpStatus.unauthorized => const StorageException(
             EmbyErrorKind.unauthorized,
             '连接码不正确。请核对共享设备显示的连接码。',
@@ -44,43 +188,22 @@ Future<({StorageConnection storage, String password})> connectNearby(
       }
       final buffer = <int>[];
       await for (final chunk in response) {
-        if (buffer.length + chunk.length > 36) {
-          throw const FormatException('Invalid share response');
-        }
+        if (buffer.length + chunk.length > 512) throw _invalidResponse;
         buffer.addAll(chunk);
       }
-      final value = ascii.decode(buffer);
-      if (!RegExp(r'^[0-9a-f-]{36}$').hasMatch(value)) {
-        throw const FormatException('Invalid share response');
-      }
-      return value;
+      return ascii.decode(buffer);
     })().timeout(const Duration(seconds: 8));
-    return (
-      storage: StorageConnection(
-        id: 'nearby:${device.endpoint}',
-        name: '${device.name} · ${device.address.address}',
-        protocol: StorageProtocol.webdav,
-        host: device.address.address,
-        port: device.port,
-        path: nearbyRoot,
-        username: nearbyUser,
-      ),
-      password: password,
-    );
   } on FormatException {
-    throw const StorageException(
-      EmbyErrorKind.invalidResponse,
-      '设备返回了无法识别的响应。请确认对方已在 Maokai 开启共享。',
-    );
+    throw _invalidResponse;
   } on TimeoutException {
     throw const StorageException(
       EmbyErrorKind.timeout,
-      '连接超时。请确认设备在同一 Wi-Fi，且共享页面仍打开。',
+      '连接超时。请确认设备在同一 Wi-Fi，且对方已开启共享。',
     );
   } on IOException {
     throw const StorageException(
       EmbyErrorKind.network,
-      '无法连接共享设备。请确认地址正确、设备在同一 Wi-Fi，且共享页面仍打开。',
+      '无法连接。请确认设备在同一 Wi-Fi，且对方已开启共享。',
     );
   } finally {
     client.close(force: true);

@@ -9,11 +9,12 @@ import '../dlna/network.dart';
 import '../storage/storage_models.dart';
 import 'discovery.dart';
 import 'local_video_files.dart';
+import 'pairing_store.dart';
 import 'share_entries.dart';
 import 'share_server.dart';
 
 final nearbySharingProvider = Provider<NearbySharing>((ref) {
-  final sharing = NearbySharing();
+  final sharing = NearbySharing(ref.watch(nearbyPairingStoreProvider));
   ref.onDispose(sharing.dispose);
   return sharing;
 });
@@ -29,12 +30,13 @@ typedef ActiveNearbyShare = ({
 /// Owns the current share for the lifetime of the app, including while its
 /// player or a remote device's folder is open on this device.
 class NearbySharing extends ChangeNotifier {
-  NearbySharing() {
+  NearbySharing(this._pairings) {
     if (Platform.isAndroid) {
       _lifecycle = AppLifecycleListener(onPause: () => unawaited(stop()));
     }
   }
 
+  final NearbyPairingStore _pairings;
   AppLifecycleListener? _lifecycle;
   ActiveNearbyShare? _active;
   bool _busy = false;
@@ -73,11 +75,13 @@ class NearbySharing extends ChangeNotifier {
       server = await NearbyShareServer.start(
         selected,
         await LanNetwork.addresses(),
+        identity: await _shareIdentity(),
       );
       await files.keepAwake();
       announcement = await NearbyAnnouncement.start(
         port: server.port,
         kind: _kind,
+        id: server.deviceId,
       );
       if (_disposed) return;
       _active = (
@@ -104,6 +108,16 @@ class NearbySharing extends ChangeNotifier {
         _busy = false;
         _changed();
       }
+    }
+  }
+
+  Future<NearbyShareIdentity?> _shareIdentity() async {
+    try {
+      return await _pairings.shareIdentity(_kind);
+    } on PlatformException {
+      return null;
+    } on MissingPluginException {
+      return null;
     }
   }
 

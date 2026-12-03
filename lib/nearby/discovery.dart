@@ -8,7 +8,13 @@ import '../dlna/network.dart';
 
 final _group = InternetAddress('239.255.81.71');
 const _discoveryPort = 39821;
-const _prefix = 'MAOKAI-NEARBY/1';
+const _legacyPrefix = 'MAOKAI-NEARBY/1';
+const _prefix = 'MAOKAI-NEARBY/2';
+
+bool isNearbyId(Object? value) =>
+    value is String && value.length == 32 && _idPattern.hasMatch(value);
+
+final _idPattern = RegExp(r'^[0-9a-f]{32}$');
 
 enum NearbyDeviceKind {
   mac('Mac'),
@@ -25,15 +31,20 @@ enum NearbyDeviceKind {
 }
 
 class NearbyDevice {
-  const NearbyDevice._(this.address, this.port, this.name);
+  const NearbyDevice._(this.address, this.port, this.name, {this.id});
 
   final InternetAddress address;
   final int port;
   final String name;
+  final String? id;
 
   String get endpoint => '${address.address}:$port';
 
-  static NearbyDevice? fromEndpoint(String text, {String name = '附近设备'}) {
+  static NearbyDevice? fromEndpoint(
+    String text, {
+    String name = '附近设备',
+    String? id,
+  }) {
     final parts = text.trim().split(':');
     if (parts.length != 2) return null;
     final address = InternetAddress.tryParse(parts[0]);
@@ -45,7 +56,7 @@ class NearbyDevice {
         port > 65535) {
       return null;
     }
-    return NearbyDevice._(address, port, name);
+    return NearbyDevice._(address, port, name, id: id);
   }
 }
 
@@ -59,11 +70,12 @@ class NearbyAnnouncement {
   static Future<NearbyAnnouncement?> start({
     required int port,
     required NearbyDeviceKind kind,
+    String? id,
   }) async {
     await LanNetwork.acquireMulticast();
     try {
       final socket = await LanNetwork.listenMulticast(_group, _discoveryPort);
-      final query = RegExp(r'^MAOKAI-NEARBY/1 [0-9a-f]{8}$');
+      final query = RegExp(r'^MAOKAI-NEARBY/[12] [0-9a-f]{8}$');
       socket.listen((event) {
         if (event != RawSocketEvent.read) return;
         final packet = socket.receive();
@@ -74,9 +86,11 @@ class NearbyAnnouncement {
         }
         final message = ascii.decode(packet.data, allowInvalid: true);
         if (!query.hasMatch(message)) return;
+        final legacy = message.startsWith(_legacyPrefix);
+        if (!legacy && id == null) return;
         try {
           socket.send(
-            ascii.encode('$message $port ${kind.name}'),
+            ascii.encode('$message $port ${kind.name}${legacy ? '' : ' $id'}'),
             packet.address,
             packet.port,
           );
@@ -103,7 +117,9 @@ class NearbyAnnouncement {
 Future<List<NearbyDevice>> findNearbyDevices({
   Iterable<String> exclude = const [],
 }) async {
-  final message = '$_prefix ${const Uuid().v4().substring(0, 8)}';
+  final nonce = const Uuid().v4().substring(0, 8);
+  final message = '$_prefix $nonce';
+  final legacyMessage = '$_legacyPrefix $nonce';
   final devices = <String, NearbyDevice>{};
   final sockets = <RawDatagramSocket>[];
   await LanNetwork.acquireMulticast();
@@ -116,31 +132,38 @@ Future<List<NearbyDevice>> findNearbyDevices({
         socket.listen((event) {
           if (event != RawSocketEvent.read) return;
           final packet = socket.receive();
-          if (packet == null || packet.data.length > 64) return;
+          if (packet == null || packet.data.length > 96) return;
           final reply = ascii.decode(packet.data, allowInvalid: true);
-          if (!reply.startsWith('$message ')) return;
-          final fields = reply.substring(message.length + 1).split(' ');
-          if (fields.length != 2) return;
+          final legacy = reply.startsWith('$legacyMessage ');
+          final expected = legacy ? legacyMessage : message;
+          if (!reply.startsWith('$expected ')) return;
+          final fields = reply.substring(expected.length + 1).split(' ');
+          if (fields.length != (legacy ? 2 : 3)) return;
           final kind = NearbyDeviceKind.fromName(fields[1]);
           if (kind == null) return;
+          final id = legacy ? null : fields[2];
+          if (!legacy && !isNearbyId(id)) return;
           final device = NearbyDevice.fromEndpoint(
             '${packet.address.address}:${fields[0]}',
             name: kind.label,
+            id: id,
           );
-          if (device != null && !exclude.contains(device.endpoint)) {
-            devices[device.endpoint] = device;
-          }
+          if (device == null || exclude.contains(device.endpoint)) return;
+          if (legacy && devices[device.endpoint]?.id != null) return;
+          devices[device.endpoint] = device;
         }, onError: (Object _) => socket.close());
       } on IOException {
         // Try the remaining network interfaces.
       }
     }
     if (sockets.isEmpty) return const [];
-    final query = ascii.encode(message);
+    final queries = [ascii.encode(message), ascii.encode(legacyMessage)];
     for (var attempt = 0; attempt < 3; attempt++) {
       for (final socket in sockets) {
         try {
-          socket.send(query, _group, _discoveryPort);
+          for (final query in queries) {
+            socket.send(query, _group, _discoveryPort);
+          }
         } on SocketException {
           // The interface may have gone down.
         }

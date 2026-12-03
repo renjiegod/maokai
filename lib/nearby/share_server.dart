@@ -10,6 +10,8 @@ import '../dlna/network.dart';
 import '../emby/emby.dart';
 import '../storage/storage_models.dart';
 import '../storage/stream_server.dart';
+import 'discovery.dart';
+import 'pairing_store.dart';
 import 'share_entries.dart';
 
 const nearbyRoot = '/maokai-nearby/v1';
@@ -19,7 +21,7 @@ const nearbyCodeLength = 8;
 /// Serves the explicitly selected files or folder. A short-lived code exchanges
 /// for a session password so incorrect codes cannot interrupt a valid stream.
 class NearbyShareServer {
-  NearbyShareServer._(this._servers, this._root)
+  NearbyShareServer._(this._servers, this._root, this._identity)
     : code = Random.secure()
           .nextInt(100000000)
           .toString()
@@ -27,23 +29,27 @@ class NearbyShareServer {
 
   final List<HttpServer> _servers;
   final SharedFolder _root;
+  final NearbyShareIdentity? _identity;
   final String code;
   final _clock = Stopwatch()..start();
   final _password = const Uuid().v4();
+  final _session = newNearbyId();
   late final _authorization =
       'Basic ${base64Encode(utf8.encode('$nearbyUser:$_password'))}';
   var _invalidCodes = 0;
   var _retryAfter = Duration.zero;
 
   int get port => _servers.first.port;
+  String? get deviceId => _identity?.id;
   List<String> get endpoints => [
     for (final server in _servers) '${server.address.address}:$port',
   ];
 
   static Future<NearbyShareServer> start(
     SharedFolder folder,
-    List<InternetAddress> addresses,
-  ) async {
+    List<InternetAddress> addresses, {
+    NearbyShareIdentity? identity,
+  }) async {
     final servers = <HttpServer>[];
     for (final address in addresses.toSet()) {
       try {
@@ -63,7 +69,7 @@ class NearbyShareServer {
         '无法在局域网开启共享。请确认已连接 Wi-Fi 或有线网络。',
       );
     }
-    final share = NearbyShareServer._(servers, folder);
+    final share = NearbyShareServer._(servers, folder, identity);
     for (final server in servers) {
       server.listen((request) => unawaited(share._serve(request)));
     }
@@ -88,8 +94,14 @@ class NearbyShareServer {
         _connect(request);
         return;
       }
-      if (request.headers[HttpHeaders.authorizationHeader]?.singleOrNull !=
-          _authorization) {
+      if (request.uri.path == '$nearbyRoot/identity' &&
+          request.method == 'GET') {
+        _describe(request);
+        return;
+      }
+      if (!_authorized(
+        request.headers[HttpHeaders.authorizationHeader]?.singleOrNull,
+      )) {
         response.statusCode = HttpStatus.unauthorized;
         return;
       }
@@ -155,8 +167,80 @@ class NearbyShareServer {
       return;
     }
     _invalidCodes = 0;
+    final identity = _identity;
+    if (identity != null &&
+        request.headers.value(HttpHeaders.acceptHeader) == 'application/json') {
+      final pairing = identity.pairing(newNearbyId());
+      response.headers.contentType = ContentType.json;
+      response.write(
+        jsonEncode({
+          'id': identity.id,
+          'kind': identity.kind.name,
+          'pair': pairing.id,
+          'key': pairing.key,
+          'password': _password,
+        }),
+      );
+      return;
+    }
     response.headers.contentType = ContentType.text;
     response.write(_password);
+  }
+
+  void _describe(HttpRequest request) {
+    final response = request.response;
+    final identity = _identity;
+    if (identity == null) {
+      response.statusCode = HttpStatus.notFound;
+      return;
+    }
+    final query = request.uri.queryParameters;
+    final pair = query['pair'];
+    final challenge = query['challenge'];
+    if (query.isNotEmpty && (!isNearbyId(pair) || !isNearbyId(challenge))) {
+      response.statusCode = HttpStatus.badRequest;
+      return;
+    }
+    // Prove possession of the saved key before the client sends any playback
+    // credentials. A captured playback password expires with this share.
+    response.headers.contentType = ContentType.json;
+    response.write(
+      jsonEncode({
+        'id': identity.id,
+        'kind': identity.kind.name,
+        if (pair != null && challenge != null) ...{
+          'session': _session,
+          'proof': identity.pairing(pair).proof(challenge, _session),
+        },
+      }),
+    );
+  }
+
+  bool _authorized(String? authorization) {
+    if (authorization == _authorization) return true;
+    final identity = _identity;
+    if (identity == null ||
+        authorization == null ||
+        !authorization.startsWith('Basic ')) {
+      return false;
+    }
+    try {
+      final credentials = ascii
+          .decode(base64Decode(authorization.substring(6)))
+          .split(':');
+      final username = credentials.first;
+      if (credentials.length != 2 || !username.startsWith('$nearbyUser-')) {
+        return false;
+      }
+      final id = username.substring(nearbyUser.length + 1);
+      if (!isNearbyId(id)) return false;
+      return matchesNearbyProof(
+        identity.pairing(id).playbackPassword(_session),
+        credentials.last,
+      );
+    } on FormatException {
+      return false;
+    }
   }
 
   Future<SharedEntry?> _resolve(List<String> path) async {

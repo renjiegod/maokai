@@ -2,10 +2,14 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
+import 'package:maokai/emby/emby.dart';
 import 'package:maokai/nearby/discovery.dart';
+import 'package:maokai/nearby/pairing.dart';
+import 'package:maokai/nearby/pairing_store.dart';
 import 'package:maokai/nearby/share_entries.dart';
 import 'package:maokai/nearby/share_server.dart';
 import 'package:maokai/storage/storage_models.dart';
+import 'package:maokai/storage/storage_repository.dart';
 import 'package:maokai/storage/stream_server.dart';
 import 'package:maokai/storage/webdav_client.dart';
 
@@ -20,6 +24,15 @@ class _Bytes implements StreamSource {
   @override
   Future<Stream<List<int>>> open(int start, int? end) async =>
       Stream.value(bytes.sublist(start, end == null ? null : end + 1));
+}
+
+/// Route private fixture addresses to loopback even on a runner without LAN.
+class _LoopbackHttp extends HttpOverrides {
+  @override
+  HttpClient createHttpClient(SecurityContext? context) =>
+      super.createHttpClient(context)
+        ..connectionFactory = (uri, _, _) =>
+            Socket.startConnect(InternetAddress.loopbackIPv4, uri.port);
 }
 
 void main() {
@@ -41,6 +54,8 @@ void main() {
   });
 
   test('nearby shares authorize the list and playback independently', () async {
+    final identity = await NearbyPairingStore(secrets: MemorySecretStore())
+        .shareIdentity(NearbyDeviceKind.mac);
     final share = await NearbyShareServer.start(
       SharedFolder(
         '所选视频',
@@ -51,6 +66,7 @@ void main() {
         ],
       ),
       [InternetAddress.loopbackIPv4],
+      identity: identity,
     );
     final connection = StorageConnection(
       id: 'test-nearby',
@@ -167,6 +183,137 @@ void main() {
       throwsA(isA<IOException>()),
     );
   });
+
+  test(
+    'saved pairing works after both apps restart and the endpoint moves',
+    () async {
+      await HttpOverrides.runWithHttpOverrides(() async {
+        final hostSecrets = MemorySecretStore();
+        final viewerSecrets = MemorySecretStore();
+        final folder = SharedFolder(
+          '视频',
+          () async => const [
+            SharedFile('电影.mp4', _Bytes([0, 1, 2, 3])),
+          ],
+        );
+        Future<NearbyShareServer> start({bool legacy = false}) async {
+          final identity = legacy
+              ? null
+              : await NearbyPairingStore(secrets: hostSecrets)
+                    .shareIdentity(NearbyDeviceKind.mac);
+          final server = await NearbyShareServer.start(folder, [
+            InternetAddress.loopbackIPv4,
+          ], identity: identity);
+          addTearDown(server.close);
+          return server;
+        }
+
+        final first = await start();
+        final viewer = NearbyPairingStore(secrets: viewerSecrets);
+        final original = NearbyDevice.fromEndpoint(
+          '192.168.4.20:${first.port}',
+        )!;
+        final paired = await connectNearby(original, first.code);
+        await viewer.remember(paired.saved!);
+
+        // Reload the viewer's saved pairing, as a new process would.
+        final restartedViewer = NearbyPairingStore(secrets: viewerSecrets);
+        final saved = await restartedViewer.saved();
+        expect(saved.single.device.id, first.deviceId);
+        final resumed = (await resumeNearby(original, saved))!;
+        expect(resumed.saved, isNull);
+
+        final second = await start();
+        expect(second.deviceId, first.deviceId);
+        expect(second.port, isNot(first.port));
+        await first.close();
+        final moved = NearbyDevice.fromEndpoint('192.168.4.21:${second.port}')!;
+        final onNewAddress = (await resumeNearby(moved, saved))!;
+        expect(onNewAddress.saved!.device.endpoint, moved.endpoint);
+
+        final stale = WebDavClient(
+          onNewAddress.storage,
+          password: resumed.password,
+        );
+        addTearDown(stale.close);
+        await expectLater(
+          stale.list('/'),
+          throwsA(
+            isA<StorageException>().having(
+              (error) => error.kind,
+              'kind',
+              EmbyErrorKind.unauthorized,
+            ),
+          ),
+        );
+        final client = WebDavClient(
+          onNewAddress.storage,
+          password: onNewAddress.password,
+        );
+        addTearDown(client.close);
+        expect((await client.list('/')).single.name, '电影.mp4');
+
+        await restartedViewer.remember(onNewAddress.saved!);
+        final updated = await restartedViewer.saved();
+        expect(updated.single.device.endpoint, moved.endpoint);
+        final legacy = await start(legacy: true);
+        final legacyDevice = NearbyDevice.fromEndpoint(
+          '192.168.4.22:${legacy.port}',
+        )!;
+        expect(await resumeNearby(legacyDevice, updated), isNull);
+        expect((await connectNearby(legacyDevice, legacy.code)).saved, isNull);
+
+        await restartedViewer.forget(second.deviceId!);
+        expect(await restartedViewer.saved(), isEmpty);
+        expect(
+          await resumeNearby(moved, await restartedViewer.saved()),
+          isNull,
+        );
+      }, _LoopbackHttp());
+    },
+  );
+
+  test('an advertised device ID alone cannot resume a saved pairing', () async {
+    await HttpOverrides.runWithHttpOverrides(() async {
+      final identity = await NearbyPairingStore(secrets: MemorySecretStore())
+          .shareIdentity(NearbyDeviceKind.mac);
+      final impostor = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+      addTearDown(() => impostor.close(force: true));
+      final device = NearbyDevice.fromEndpoint(
+        '192.168.4.20:${impostor.port}',
+        id: identity.id,
+      )!;
+      final pairing = identity.pairing(newNearbyId());
+      final attemptedCredentials = <String?>[];
+      impostor.listen((request) async {
+        attemptedCredentials.add(
+          request.headers.value(HttpHeaders.authorizationHeader),
+        );
+        final session = newNearbyId();
+        request.response.write(
+          jsonEncode({
+            'id': identity.id,
+            'kind': 'mac',
+            'session': session,
+            'proof': pairing.proof(newNearbyId(), session),
+          }),
+        );
+        await request.response.close();
+      });
+      await expectLater(
+        resumeNearby(device, [SavedNearbyDevice(device, pairing)]),
+        throwsA(
+          isA<StorageException>().having(
+            (error) => error.kind,
+            'kind',
+            EmbyErrorKind.unauthorized,
+          ),
+        ),
+      );
+      expect(attemptedCredentials, [null]);
+    }, _LoopbackHttp());
+  });
+
   test(
     'a shared directory lists live subfolders and serves selected media only',
     () async {
