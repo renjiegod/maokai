@@ -461,7 +461,7 @@ class _LibraryShellState extends State<_LibraryShell> {
                   itemBuilder: (context, index) {
                     final section = _sections[index];
                     final selected = index == _section;
-                    return FocusCard(
+                    final destination = FocusCard(
                       television: _television,
                       autofocus: _television && index == 0,
                       focusNode: _television && index == _sections.length - 1
@@ -501,6 +501,15 @@ class _LibraryShellState extends State<_LibraryShell> {
                         ),
                       ),
                     );
+                    return _television && index == 0
+                        ? Shortcuts(
+                            shortcuts: const {
+                              SingleActivator(LogicalKeyboardKey.arrowUp):
+                                  DoNothingAndStopPropagationIntent(),
+                            },
+                            child: destination,
+                          )
+                        : destination;
                   },
                 ),
               ),
