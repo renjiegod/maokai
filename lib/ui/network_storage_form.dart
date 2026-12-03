@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
@@ -39,11 +41,15 @@ class _StorageConnectionFormState extends State<StorageConnectionForm> {
   late final _path = TextEditingController(text: widget.initial?.path);
   late final _username = TextEditingController(text: widget.initial?.username);
   late final _password = TextEditingController(text: widget.password);
+  late final _fields = [_name, _host, _port, _path, _username, _password];
+  late final _fieldChanges = Listenable.merge(_fields);
+  late final Object _initialDraft;
   late bool _https = widget.initial?.https ?? false;
   late bool _anonymous = widget.initial?.anonymous ?? false;
   var _errors = <String, String>{};
   bool _busy = false;
   bool _revealPassword = false;
+  bool _confirmingDiscard = false;
 
   /// The id of the connection, also while a new one is not saved yet.
   late final _id = widget.initial?.id ?? StorageRepository.newId();
@@ -59,6 +65,7 @@ class _StorageConnectionFormState extends State<StorageConnectionForm> {
   @override
   void initState() {
     super.initState();
+    _initialDraft = _draft;
     final initial = widget.initial;
     if (initial?.protocol == StorageProtocol.alist) {
       widget.storage.repository
@@ -122,20 +129,57 @@ class _StorageConnectionFormState extends State<StorageConnectionForm> {
 
   @override
   void dispose() {
-    for (final controller in [
-      _name,
-      _host,
-      _port,
-      _path,
-      _username,
-      _password,
-    ]) {
+    for (final controller in _fields) {
       controller.dispose();
     }
     super.dispose();
   }
 
   bool get _httpsShown => _protocol.supportsHttps;
+
+  Object get _draft => (
+    protocol: _protocol,
+    https: _httpsShown && _https,
+    anonymous: _anonymous,
+    name: _name.text,
+    host: _host.text,
+    port: _port.text,
+    path: _path.text,
+    username: _anonymous ? '' : _username.text,
+    password: _anonymous ? '' : _password.text,
+  );
+
+  Future<void> _confirmDiscard() async {
+    if (_busy || _confirmingDiscard || _draft == _initialDraft) return;
+    _confirmingDiscard = true;
+    try {
+      final discard = await showDialog<bool>(
+        context: context,
+        builder: (context) => AlertDialog(
+          title: const Text('放弃未保存的修改？'),
+          content: const Text('离开后，这次修改将丢失。'),
+          actions: [
+            TextButton(
+              autofocus: true,
+              onPressed: () => Navigator.of(context).pop(false),
+              child: const Text('继续编辑'),
+            ),
+            FilledButton(
+              onPressed: () => Navigator.of(context).pop(true),
+              child: const Text('放弃修改'),
+            ),
+          ],
+        ),
+      );
+      if (mounted &&
+          discard == true &&
+          ModalRoute.of(context)?.isCurrent == true) {
+        Navigator.of(context).pop();
+      }
+    } finally {
+      _confirmingDiscard = false;
+    }
+  }
 
   int get _defaultPort => _protocol.defaultPort(https: _httpsShown && _https);
 
@@ -315,8 +359,15 @@ class _StorageConnectionFormState extends State<StorageConnectionForm> {
     final protocols = {...widget.storage.protocols, _protocol}.toList()
       ..sort((a, b) => a.index - b.index);
     final gap = SizedBox(height: widget.television ? 14 : 12);
-    return PopScope(
-      canPop: !_busy,
+    return ListenableBuilder(
+      listenable: _fieldChanges,
+      builder: (context, child) => PopScope<bool>(
+        canPop: !_busy && _draft == _initialDraft,
+        onPopInvokedWithResult: (didPop, _) {
+          if (!didPop) unawaited(_confirmDiscard());
+        },
+        child: child!,
+      ),
       child: Scaffold(
         appBar: AppBar(
           title: Text(widget.initial == null ? '添加网络存储' : '编辑网络存储'),

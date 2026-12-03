@@ -690,7 +690,68 @@ void main() {
       expect(setup.preferences.values.values.join(), isNot(contains('s3cret')));
     });
 
-    testWidgets('on TV the remote leaves a field editor for its buttons', (
+    testWidgets('leaving an edited connection asks whether to keep the draft', (
+      tester,
+    ) async {
+      _phone(tester);
+      final setup = _storage(_FakeClient(const {}));
+      final repository = setup.storage.repository;
+      await repository.save(_nas, password: 'pw');
+      final controller = _controller();
+      addTearDown(controller.dispose);
+      await tester.pumpWidget(
+        _app(
+          NetworkStoragePage(
+            storage: setup.storage,
+            controller: controller,
+            account: _account,
+            television: false,
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      Future<void> edit() async {
+        await tester.tap(find.byTooltip('更多操作'));
+        await tester.pumpAndSettle();
+        await tester.tap(find.text('编辑'));
+        await tester.pumpAndSettle();
+      }
+
+      final name = find.widgetWithText(TextField, '名称');
+      final confirm = find.text('放弃未保存的修改？');
+      await edit();
+      await tester.enterText(name, '草稿');
+      await tester.pump();
+      await tester.enterText(name, _nas.name);
+      await tester.pumpAndSettle();
+      await tester.binding.handlePopRoute();
+      await tester.pumpAndSettle();
+      expect(confirm, findsNothing);
+      expect(name, findsNothing);
+
+      await edit();
+      await tester.enterText(name, '草稿');
+      await tester.pumpAndSettle();
+      await tester.tap(find.byType(BackButton));
+      await tester.pumpAndSettle();
+      expect(confirm, findsOneWidget);
+      await tester.tap(find.text('继续编辑'));
+      await tester.pumpAndSettle();
+      expect(tester.widget<TextField>(name).controller?.text, '草稿');
+
+      await tester.binding.handlePopRoute();
+      await tester.pumpAndSettle();
+      expect(confirm, findsOneWidget);
+      await tester.tap(find.text('放弃修改'));
+      await tester.pumpAndSettle();
+      expect(confirm, findsNothing);
+      expect(name, findsNothing);
+      expect((await repository.connections()).single.name, _nas.name);
+      expect(await repository.password(_nas.id), 'pw');
+    });
+
+    testWidgets('the TV remote edits a field and confirms before discarding', (
       tester,
     ) async {
       _phone(tester);
@@ -732,6 +793,34 @@ void main() {
             .hasFocus,
         isTrue,
       );
+
+      await tester.enterText(find.byType(EditableText), 'draft.local');
+      for (final key in [
+        LogicalKeyboardKey.arrowDown,
+        LogicalKeyboardKey.arrowRight,
+        LogicalKeyboardKey.select,
+      ]) {
+        await tester.sendKeyEvent(key);
+        await tester.pumpAndSettle();
+      }
+      expect(find.text('draft.local'), findsOneWidget);
+
+      await tester.binding.handlePopRoute();
+      await tester.pumpAndSettle();
+      expect(focused('继续编辑'), isTrue);
+      await tester.binding.handlePopRoute();
+      await tester.pumpAndSettle();
+      expect(find.text('draft.local'), findsOneWidget);
+
+      await tester.binding.handlePopRoute();
+      await tester.pumpAndSettle();
+      await tester.sendKeyEvent(LogicalKeyboardKey.arrowRight);
+      await tester.pumpAndSettle();
+      expect(focused('放弃修改'), isTrue);
+      await tester.sendKeyEvent(LogicalKeyboardKey.select);
+      await tester.pumpAndSettle();
+      expect(find.text('还没有网络存储'), findsOneWidget);
+      expect(await setup.storage.repository.connections(), isEmpty);
     });
 
     testWidgets('a connection can be deleted after confirming', (tester) async {
