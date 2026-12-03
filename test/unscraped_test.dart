@@ -771,6 +771,10 @@ void main() {
       setup: (api) => api.fixes['a'] = _title('a', '甲'),
     );
     expect(_focused(tester, find.text('全部 2')), isTrue);
+    for (var index = 0; index < MissingMetadata.values.length; index++) {
+      await _press(tester, LogicalKeyboardKey.arrowRight);
+    }
+    expect(_focused(tester, find.text('无海报 1')), isTrue);
     await _press(tester, LogicalKeyboardKey.arrowDown);
     expect(_focused(tester, find.text('全部自动刮削')), isTrue);
     await _press(tester, LogicalKeyboardKey.arrowDown);

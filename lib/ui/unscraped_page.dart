@@ -642,6 +642,7 @@ class _UnscrapedPageState extends State<UnscrapedPage> {
           // Left and right stay on each line of the page; past its ends
           // they would jump to the app bar or into the list.
           FocusTraversalGroup(
+            policy: _television ? LineTraversalPolicy() : null,
             child: ControlRow(
               child: Wrap(
                 spacing: 8,
