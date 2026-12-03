@@ -14,6 +14,7 @@ class MainActivity : FlutterActivity() {
     private var player: PlayerBridge? = null
     private var updates: UpdateBridge? = null
     private var dlna: DlnaBridge? = null
+    private var localVideos: LocalVideoFiles? = null
     private var downloads: DownloadBridge? = null
     private var smb: SmbBridge? = null
     private var homeWidgets: HomeWidgetBridge? = null
@@ -27,6 +28,7 @@ class MainActivity : FlutterActivity() {
         network = NetworkBridge(messenger, pool)
         updates = UpdateBridge(this, messenger)
         dlna = DlnaBridge(this, messenger)
+        localVideos = LocalVideoFiles(this, messenger)
         downloads = DownloadBridge(this, messenger)
         smb = SmbBridge(messenger)
         homeWidgets = HomeWidgetBridge(this, messenger).also { it.handleIntent(intent) }
@@ -41,6 +43,8 @@ class MainActivity : FlutterActivity() {
         updates = null
         dlna?.dispose()
         dlna = null
+        localVideos?.dispose()
+        localVideos = null
         downloads?.dispose()
         downloads = null
         smb?.dispose()
@@ -75,6 +79,12 @@ class MainActivity : FlutterActivity() {
         super.onPictureInPictureModeChanged(inPip, newConfig)
         player?.publishPictureInPictureChange()
         playerSystem?.onPictureInPictureModeChanged()
+    }
+
+    override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
+        if (localVideos?.onActivityResult(requestCode, resultCode, data) != true) {
+            super.onActivityResult(requestCode, resultCode, data)
+        }
     }
 
     override fun onNewIntent(intent: Intent) {

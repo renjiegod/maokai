@@ -13,6 +13,7 @@ import 'library_display.dart';
 import 'library_preferences.dart';
 import 'media_widgets.dart';
 import 'navigation.dart';
+import 'nearby_videos_view.dart';
 import 'network_storage_view.dart';
 import 'play_queue.dart';
 import 'playlists_view.dart';
@@ -208,6 +209,11 @@ class _LibrariesViewState extends State<LibrariesView> {
           television: widget.television,
         ),
         if (widget.scope case final scope?) ...[
+          const SizedBox(height: 12),
+          NearbyVideosEntry(
+            controller: scope.controller,
+            television: widget.television,
+          ),
           const SizedBox(height: 12),
           PlaylistsEntry(scope: scope),
         ],

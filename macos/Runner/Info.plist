@@ -29,6 +29,6 @@
 	<key>NSPrincipalClass</key>
 	<string>NSApplication</string>
 	<key>NSLocalNetworkUsageDescription</key>
-	<string>Maokai 需要连接局域网内的 Emby 服务器、HTTP 代理和 DLNA 投屏设备。</string>
+	<string>Maokai 使用局域网连接媒体服务器、投屏和播放附近设备共享的视频。</string>
 </dict>
 </plist>

@@ -4,7 +4,7 @@ import 'dart:io';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 
-/// Local-network helpers shared by the DLNA sender and receiver.
+/// Local-network helpers for discovery and streaming.
 class LanNetwork {
   LanNetwork._();
 
@@ -35,6 +35,43 @@ class LanNetwork {
       // The lock may already be gone with the activity.
     } on MissingPluginException {
       // Tests and older embeddings run without the bridge.
+    }
+  }
+
+  /// Listens on the group on Wi-Fi, Ethernet and other private interfaces.
+  static Future<RawDatagramSocket> listenMulticast(
+    InternetAddress group,
+    int port,
+  ) async {
+    final socket = await RawDatagramSocket.bind(
+      InternetAddress.anyIPv4,
+      port,
+      reuseAddress: true,
+      reusePort: Platform.isMacOS || Platform.isIOS,
+    );
+    try {
+      var joined = false;
+      try {
+        final interfaces = await NetworkInterface.list(
+          type: InternetAddressType.IPv4,
+        );
+        for (final entry in interfaces) {
+          if (!entry.addresses.any(LanNetwork.isPrivate)) continue;
+          try {
+            socket.joinMulticast(group, entry);
+            joined = true;
+          } on OSError {
+            // Some virtual interfaces refuse multicast.
+          }
+        }
+      } on SocketException {
+        // Fall back to the default interface below.
+      }
+      if (!joined) socket.joinMulticast(group);
+      return socket;
+    } catch (_) {
+      socket.close();
+      rethrow;
     }
   }
 

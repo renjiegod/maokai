@@ -6,6 +6,7 @@ import '../diagnostics.dart';
 import '../emby/emby.dart';
 import 'app_controller.dart';
 import 'cloud_view.dart';
+import 'nearby_videos_view.dart';
 import 'storage_prompts.dart' show DpadTextField;
 import 'theme.dart';
 import 'update_view.dart';
@@ -341,7 +342,13 @@ class _ServerFormPageState extends State<ServerFormPage> {
               const SizedBox(height: 25),
             ],
             Text(title, style: Theme.of(context).textTheme.headlineMedium),
-            if (widget.initial) const UpdateEntry(),
+            if (widget.initial) ...[
+              const UpdateEntry(),
+              NearbyVideosEntry(
+                controller: widget.controller,
+                television: widget.television,
+              ),
+            ],
             if (_routeOnly) ...[
               const SizedBox(height: 9),
               Text(

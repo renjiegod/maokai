@@ -1,5 +1,6 @@
 import Cocoa
 import FlutterMacOS
+import UniformTypeIdentifiers
 
 class MainFlutterWindow: NSWindow {
   override func awakeFromNib() {
@@ -56,6 +57,35 @@ class MainFlutterWindow: NSWindow {
         result(nil)
       default:
         result(FlutterMethodNotImplemented)
+      }
+    }
+
+    let localVideos = FlutterMethodChannel(
+      name: "maokai/local_video_files",
+      binaryMessenger: flutterViewController.engine.binaryMessenger)
+    localVideos.setMethodCallHandler { [weak self] call, result in
+      guard call.method == "pick" else {
+        result(FlutterMethodNotImplemented)
+        return
+      }
+      guard let window = self,
+            let arguments = call.arguments as? [String: Any],
+            let extensions = arguments["extensions"] as? [String] else {
+        result(FlutterError(code: "picker", message: "无法打开系统视频选择器。", details: nil))
+        return
+      }
+      let panel = NSOpenPanel()
+      panel.message = "选择要在局域网共享的视频"
+      panel.prompt = "共享"
+      panel.canChooseDirectories = false
+      panel.allowsMultipleSelection = true
+      panel.allowedContentTypes = extensions.compactMap { UTType(filenameExtension: $0) }
+      panel.beginSheetModal(for: window) { response in
+        if response == .OK {
+          result(panel.urls.map { ["name": $0.lastPathComponent, "path": $0.path] })
+        } else {
+          result(nil)
+        }
       }
     }
 

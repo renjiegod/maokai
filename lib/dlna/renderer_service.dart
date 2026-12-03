@@ -241,31 +241,10 @@ class DlnaRendererService extends ChangeNotifier {
 
   Future<void> _listenSsdp() async {
     try {
-      final socket = await RawDatagramSocket.bind(
-        InternetAddress.anyIPv4,
+      final socket = await LanNetwork.listenMulticast(
+        InternetAddress(ssdpGroup),
         ssdpPort,
-        reuseAddress: true,
-        reusePort: Platform.isMacOS || Platform.isIOS,
       );
-      final group = InternetAddress(ssdpGroup);
-      var joined = false;
-      try {
-        final interfaces = await NetworkInterface.list(
-          type: InternetAddressType.IPv4,
-        );
-        for (final entry in interfaces) {
-          if (!entry.addresses.any(LanNetwork.isPrivate)) continue;
-          try {
-            socket.joinMulticast(group, entry);
-            joined = true;
-          } on OSError {
-            // Some virtual interfaces refuse multicast.
-          }
-        }
-      } on SocketException {
-        // Fall back to the default interface below.
-      }
-      if (!joined) socket.joinMulticast(group);
       socket.listen((event) {
         if (event != RawSocketEvent.read) return;
         final datagram = socket.receive();

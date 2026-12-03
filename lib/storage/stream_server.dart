@@ -104,56 +104,7 @@ class StorageStreamServer {
         response.statusCode = HttpStatus.notFound;
         return;
       }
-      if (request.method != 'GET' && request.method != 'HEAD') {
-        response.statusCode = HttpStatus.methodNotAllowed;
-        response.headers.set(HttpHeaders.allowHeader, 'GET, HEAD');
-        return;
-      }
-      final size = target.source.length;
-      final ByteRange? range;
-      try {
-        range = ByteRange.parse(
-          request.headers.value(HttpHeaders.rangeHeader),
-          size,
-        );
-      } on RangeNotSatisfiable {
-        response.statusCode = HttpStatus.requestedRangeNotSatisfiable;
-        response.headers.set(HttpHeaders.contentRangeHeader, 'bytes */$size');
-        return;
-      }
-      response.headers
-        ..contentType = ContentType.parse(storageMimeType(target.name))
-        ..set(HttpHeaders.acceptRangesHeader, size == null ? 'none' : 'bytes');
-      final start = range?.start ?? 0;
-      final end = range?.end ?? (size == null ? null : size - 1);
-      if (range != null) {
-        response.statusCode = HttpStatus.partialContent;
-        response.headers.set(
-          HttpHeaders.contentRangeHeader,
-          'bytes ${range.start}-${range.end}/$size',
-        );
-      }
-      if (end != null) response.contentLength = end - start + 1;
-      if (request.method == 'HEAD' || (end != null && end < start)) return;
-      final Stream<List<int>> body;
-      try {
-        body = await target.source.open(start, end);
-      } catch (error) {
-        response.headers.clear();
-        response.contentLength = 0;
-        response.statusCode = switch (error) {
-          StorageException(kind: EmbyErrorKind.notFound) => HttpStatus.notFound,
-          StorageException(
-            kind: EmbyErrorKind.unauthorized || EmbyErrorKind.forbidden,
-          ) =>
-            HttpStatus.forbidden,
-          StorageException(kind: EmbyErrorKind.timeout) =>
-            HttpStatus.gatewayTimeout,
-          _ => HttpStatus.badGateway,
-        };
-        return;
-      }
-      await response.addStream(body);
+      await serveStreamSource(request, target.source, target.name);
     } catch (_) {
       // The player went away or the share failed mid-file; closing the
       // response below ends the connection and the player reopens it.
@@ -165,6 +116,66 @@ class StorageStreamServer {
       }
     }
   }
+}
+
+/// Writes a seekable file to an HTTP response. The caller authorizes the
+/// request, resolves its source, and closes the response.
+Future<void> serveStreamSource(
+  HttpRequest request,
+  StreamSource source,
+  String name,
+) async {
+  final response = request.response;
+  if (request.method != 'GET' && request.method != 'HEAD') {
+    response.statusCode = HttpStatus.methodNotAllowed;
+    response.headers.set(HttpHeaders.allowHeader, 'GET, HEAD');
+    return;
+  }
+  final size = source.length;
+  final ByteRange? range;
+  try {
+    range = ByteRange.parse(
+      request.headers.value(HttpHeaders.rangeHeader),
+      size,
+    );
+  } on RangeNotSatisfiable {
+    response.statusCode = HttpStatus.requestedRangeNotSatisfiable;
+    response.headers.set(HttpHeaders.contentRangeHeader, 'bytes */$size');
+    return;
+  }
+  response.headers
+    ..contentType = ContentType.parse(storageMimeType(name))
+    ..set(HttpHeaders.acceptRangesHeader, size == null ? 'none' : 'bytes');
+  final start = range?.start ?? 0;
+  final end = range?.end ?? (size == null ? null : size - 1);
+  if (range != null) {
+    response.statusCode = HttpStatus.partialContent;
+    response.headers.set(
+      HttpHeaders.contentRangeHeader,
+      'bytes ${range.start}-${range.end}/$size',
+    );
+  }
+  if (end != null) response.contentLength = end - start + 1;
+  if (request.method == 'HEAD' || (end != null && end < start)) return;
+  final Stream<List<int>> body;
+  try {
+    body = await source.open(start, end);
+  } catch (error) {
+    response.headers.clear();
+    response.contentLength = 0;
+    response.statusCode = switch (error) {
+      StorageException(kind: EmbyErrorKind.notFound) => HttpStatus.notFound,
+      StorageException(
+        kind: EmbyErrorKind.unauthorized || EmbyErrorKind.forbidden,
+      ) =>
+        HttpStatus.forbidden,
+      StorageException(kind: EmbyErrorKind.timeout) =>
+        HttpStatus.gatewayTimeout,
+      _ => HttpStatus.badGateway,
+    };
+    return;
+  }
+  await response.addStream(body);
 }
 
 class _Published {

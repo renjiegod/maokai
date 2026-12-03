@@ -33,6 +33,7 @@ class StorageBrowserPage extends StatefulWidget {
     required this.account,
     required this.television,
     this.play,
+    this.sessionPassword,
   });
 
   final NetworkStorage storage;
@@ -42,6 +43,9 @@ class StorageBrowserPage extends StatefulWidget {
   final bool television;
   final StoragePlayer? play;
 
+  /// Password for a temporary nearby share, kept only while this page is open.
+  final String? sessionPassword;
+
   @override
   State<StorageBrowserPage> createState() => _StorageBrowserPageState();
 }
@@ -50,10 +54,15 @@ class _StorageBrowserPageState extends State<StorageBrowserPage>
     with StoragePromptDialogs {
   // Folder passwords are asked for over this page, also while the player is
   // open on top of it.
-  late final Future<StorageClient> _client = widget.storage.open(
-    widget.connection,
-    prompts: this,
-  );
+  late final Future<StorageClient> _client = _connect();
+
+  Future<StorageClient> _connect() async {
+    if (widget.sessionPassword case final password?) {
+      return widget.storage.connect(widget.connection, password, prompts: this);
+    }
+    return widget.storage.open(widget.connection, prompts: this);
+  }
+
   final _cache = <String, List<StorageEntry>>{};
   String _path = '/';
   late Future<List<StorageEntry>> _listing;
