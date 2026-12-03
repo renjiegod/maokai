@@ -82,17 +82,17 @@ class MainActivity : FlutterActivity() {
     }
 
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
-        if (localVideos?.onActivityResult(requestCode, resultCode, data) != true) {
-            super.onActivityResult(requestCode, resultCode, data)
-        }
+        if (updates?.onActivityResult(requestCode, resultCode, data) == true ||
+            localVideos?.onActivityResult(requestCode, resultCode, data) == true) return
+        super.onActivityResult(requestCode, resultCode, data)
     }
 
     override fun onRequestPermissionsResult(
         requestCode: Int, permissions: Array<out String>, grantResults: IntArray,
     ) {
-        if (localVideos?.onRequestPermissionsResult(requestCode, grantResults) != true) {
-            super.onRequestPermissionsResult(requestCode, permissions, grantResults)
-        }
+        if (updates?.onRequestPermissionsResult(requestCode, grantResults) == true ||
+            localVideos?.onRequestPermissionsResult(requestCode, grantResults) == true) return
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults)
     }
 
     override fun onNewIntent(intent: Intent) {

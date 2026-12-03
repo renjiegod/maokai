@@ -28,7 +28,7 @@ final updateControllerProvider = Provider<UpdateController>((ref) {
   return updates;
 });
 
-enum UpdateInstallPhase { preparing, downloading, verifying, opening }
+enum UpdateInstallPhase { preparing, downloading, verifying, opening, saving }
 
 class UpdateController extends ChangeNotifier {
   UpdateController(this._client, {this._fallback}) : _source = _client;
@@ -139,7 +139,11 @@ class UpdateController extends ChangeNotifier {
     }
   }
 
-  Future<void> install() async {
+  Future<void> install() => _applyUpdate(save: false);
+
+  Future<void> saveApk() => _applyUpdate(save: true);
+
+  Future<void> _applyUpdate({required bool save}) async {
     final target = release;
     if (_disposed || target == null || checking || installing != null) return;
     installing = UpdateInstallPhase.preparing;
@@ -148,13 +152,27 @@ class UpdateController extends ChangeNotifier {
     progress = 0;
     _changed();
     try {
-      if (Platform.isAndroid &&
+      if (!save &&
+          Platform.isAndroid &&
           await _channel.invokeMethod<bool>('prepare') != true) {
         installMessage = '请在系统设置中允许 Maokai 安装未知应用，返回后重试。';
         return;
       }
       final file = await _download(target);
       if (_disposed) return;
+      final arguments = {'path': file.path, 'version': target.version};
+      if (save) {
+        installing = UpdateInstallPhase.saving;
+        _changed();
+        final location = await _channel.invokeMethod<String>(
+          'saveApk',
+          arguments,
+        );
+        installMessage = location == null
+            ? '已取消保存。'
+            : '已保存 $location。请在电视文件管理器中打开 APK 并选择更新。';
+        return;
+      }
       installing = UpdateInstallPhase.opening;
       _changed();
       if (Platform.isWindows) {
@@ -169,15 +187,17 @@ class UpdateController extends ChangeNotifier {
           if (!installed) '/PORTABLEUPDATE=1',
         ], mode: ProcessStartMode.detached);
       } else {
-        await _channel.invokeMethod<void>('install', {
-          'path': file.path,
-          'version': target.version,
-        });
+        await _channel.invokeMethod<void>('install', arguments);
       }
       installMessage = '已打开安装程序，请在系统窗口中继续。';
     } catch (error, stack) {
       if (!_disposed) {
-        installError = _diagnostic(error, stack, '安装应用更新', '无法完成更新，请重试。');
+        installError = _diagnostic(
+          error,
+          stack,
+          save ? '保存更新安装包' : '安装应用更新',
+          save ? '无法保存安装包，请重试。' : '无法完成更新，请重试。',
+        );
       }
     } finally {
       installing = null;

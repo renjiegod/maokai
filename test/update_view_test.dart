@@ -14,8 +14,17 @@ final _lines = [
         '没有编号时按片名和年份查找。',
 ];
 
-UpdateController _controller() {
-  final updates = UpdateController(UpdateClient(_manifest.toString()))
+class _RecordingUpdateController extends UpdateController {
+  _RecordingUpdateController() : super(UpdateClient(_manifest.toString()));
+
+  bool saveRequested = false;
+
+  @override
+  Future<void> saveApk() async => saveRequested = true;
+}
+
+_RecordingUpdateController _controller() {
+  final updates = _RecordingUpdateController()
     ..version = '0.5.2'
     ..release = selectUpdate(
       {
@@ -62,7 +71,9 @@ void main() {
     await tester.pumpWidget(
       ProviderScope(
         overrides: [updateControllerProvider.overrideWithValue(updates)],
-        child: const MaterialApp(home: Scaffold(body: UpdateEntry())),
+        child: const MaterialApp(
+          home: Scaffold(body: UpdateEntry(television: true)),
+        ),
       ),
     );
     await tester.tap(find.text('新版 0.6.0'));
@@ -73,6 +84,7 @@ void main() {
     expect(_focusedText(), '检查更新');
     expect(screen.contains(tester.getRect(find.text('检查更新')).center), isTrue);
     expect(screen.contains(tester.getRect(find.text('下载并安装')).center), isTrue);
+    expect(screen.contains(tester.getRect(find.text('保存 APK')).center), isTrue);
     expect(
       tester.getRect(find.text(_lines.last)).top,
       greaterThan(540),
@@ -82,6 +94,13 @@ void main() {
     await tester.sendKeyEvent(LogicalKeyboardKey.arrowRight);
     await tester.pumpAndSettle();
     expect(_focusedText(), '下载并安装');
+
+    await tester.sendKeyEvent(LogicalKeyboardKey.arrowRight);
+    await tester.pumpAndSettle();
+    expect(_focusedText(), '保存 APK');
+    await tester.sendKeyEvent(LogicalKeyboardKey.select);
+    await tester.pumpAndSettle();
+    expect(updates.saveRequested, isTrue);
 
     // Down walks through the notes and scrolls the last line into view.
     for (var i = 0; i < _lines.length; i++) {
@@ -96,7 +115,7 @@ void main() {
       await tester.sendKeyEvent(LogicalKeyboardKey.arrowUp);
       await tester.pumpAndSettle();
     }
-    expect(_focusedText(), anyOf('检查更新', '下载并安装'));
+    expect(_focusedText(), anyOf('检查更新', '下载并安装', '保存 APK'));
     expect(screen.contains(tester.getRect(find.text('检查更新')).center), isTrue);
   });
 }

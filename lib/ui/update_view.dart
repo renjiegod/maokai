@@ -1,5 +1,6 @@
 import 'dart:async';
 
+import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
 
@@ -8,9 +9,14 @@ import 'theme.dart';
 import 'widgets.dart';
 
 class UpdateEntry extends ConsumerWidget {
-  const UpdateEntry({super.key, this.noticeOnly = false});
+  const UpdateEntry({
+    super.key,
+    this.noticeOnly = false,
+    this.television = appFlavor == 'tv',
+  });
 
   final bool noticeOnly;
+  final bool television;
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
@@ -29,9 +35,11 @@ class UpdateEntry extends ConsumerWidget {
           ),
           title: Text(release == null ? '应用更新' : '新版 ${release.version}'),
           trailing: const Icon(Icons.chevron_right_rounded),
-          onTap: () => Navigator.of(
-            context,
-          ).push<void>(MaterialPageRoute(builder: (_) => const _UpdatePage())),
+          onTap: () => Navigator.of(context).push<void>(
+            MaterialPageRoute(
+              builder: (_) => _UpdatePage(television: television),
+            ),
+          ),
         );
       },
     );
@@ -39,7 +47,9 @@ class UpdateEntry extends ConsumerWidget {
 }
 
 class _UpdatePage extends ConsumerStatefulWidget {
-  const _UpdatePage();
+  const _UpdatePage({required this.television});
+
+  final bool television;
 
   @override
   ConsumerState<_UpdatePage> createState() => _UpdatePageState();
@@ -71,6 +81,7 @@ class _UpdatePageState extends ConsumerState<_UpdatePage> {
                 '正在下载 ${(updates.progress * 100).floor()}%',
               UpdateInstallPhase.verifying => '正在校验安装包…',
               UpdateInstallPhase.opening => '正在打开安装程序…',
+              UpdateInstallPhase.saving => '正在保存 APK…',
               null when updates.checking => '正在检查更新…',
               null when updates.installMessage != null =>
                 updates.installMessage!,
@@ -134,6 +145,11 @@ class _UpdatePageState extends ConsumerState<_UpdatePage> {
                               onPressed: busy ? null : updates.install,
                               icon: const Icon(Icons.download_rounded),
                               label: const Text('下载并安装'),
+                            ),
+                          if (release != null && widget.television)
+                            OutlinedButton(
+                              onPressed: busy ? null : updates.saveApk,
+                              child: const Text('保存 APK'),
                             ),
                         ],
                       ),

@@ -23,6 +23,7 @@ internal class UpdateBridge(private val activity: Activity, messenger: BinaryMes
     )
     private val manager = activity.packageManager
     private val appId = activity.packageName
+    private val apkStorage = UpdateApkStorage(activity)
 
     init {
         channel.setMethodCallHandler { call, result ->
@@ -47,6 +48,16 @@ internal class UpdateBridge(private val activity: Activity, messenger: BinaryMes
                         val uri = FileProvider.getUriForFile(activity, "$appId.updates", apk)
                         launch(Intent(Intent.ACTION_INSTALL_PACKAGE).setData(uri)
                             .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION), result)
+                    }
+                    "saveApk" -> {
+                        if (!BuildConfig.IS_TV) {
+                            result.notImplemented()
+                        } else {
+                            val version = call.argument<String>("version")
+                            require(version != null && EXPORT_VERSION.matches(version)) { "安装包版本无效。" }
+                            val apk = verifiedApk(call.argument<String>("path"), version)
+                            apkStorage.save(apk, "Maokai-TV-$version.apk", result)
+                        }
                     }
                     else -> result.notImplemented()
                 }
@@ -91,5 +102,18 @@ internal class UpdateBridge(private val activity: Activity, messenger: BinaryMes
         }
     }
 
-    fun dispose() = channel.setMethodCallHandler(null)
+    fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) =
+        apkStorage.onActivityResult(requestCode, resultCode, data)
+
+    fun onRequestPermissionsResult(requestCode: Int, grantResults: IntArray) =
+        apkStorage.onRequestPermissionsResult(requestCode, grantResults)
+
+    fun dispose() {
+        channel.setMethodCallHandler(null)
+        apkStorage.dispose()
+    }
+
+    private companion object {
+        val EXPORT_VERSION = Regex("[0-9]{1,9}[.][0-9]{1,9}[.][0-9]{1,9}")
+    }
 }
