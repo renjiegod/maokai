@@ -23,6 +23,7 @@ class PlaybackController extends ChangeNotifier {
     required this.originalOnly,
     required this.bitrate,
     bool autoplay = true,
+    this._nextDismissed = false,
     DateTime Function()? clock,
     this.direct,
   }) : queue = _orderedQueue(item, queue),
@@ -120,7 +121,7 @@ class PlaybackController extends ChangeNotifier {
   /// The load that opens paused because the sleep timer ran out while it was
   /// still starting, such as the next episode after the credits.
   int? _sleepHold;
-  bool _nextDismissed = false;
+  bool _nextDismissed;
   int _nextLeft = 0;
   Timer? _nextTicker;
 
@@ -175,6 +176,11 @@ class PlaybackController extends ChangeNotifier {
   }
 
   EmbyItem? get nextItem => hasNext ? queue[index + 1] : null;
+
+  /// Whether the viewer stopped automatic advance for this playback.
+  bool get nextDismissed => _nextDismissed;
+
+  bool get _canAutoAdvance => autoNext && !_nextDismissed;
 
   /// The next episode while the closing credits run, with the seconds left
   /// before it starts when it will start by itself.
@@ -376,7 +382,7 @@ class PlaybackController extends ChangeNotifier {
   /// Plays the next episode now, from the next-episode card.
   Future<void> playNext() => moveEpisode(1);
 
-  /// Hides the next-episode card and stops its countdown for this title.
+  /// Hides the card and lets this episode finish without advancing.
   void dismissNext() {
     _nextDismissed = true;
     _stopNextCountdown();
@@ -417,6 +423,7 @@ class PlaybackController extends ChangeNotifier {
       if (!_current(generation)) return;
 
       _pendingLoad = null;
+      if (entry.id != item.id) _nextDismissed = false;
       item = entry;
       if (_attachedItem != entry.id) {
         _attached = const [];
@@ -427,7 +434,6 @@ class PlaybackController extends ChangeNotifier {
       directMedia = null;
       boosted = false;
       _nextShown = false;
-      _nextDismissed = false;
       _stopNextCountdown();
       snapshot = PlayerSnapshot(
         generation: generation,
@@ -722,7 +728,7 @@ class PlaybackController extends ChangeNotifier {
       if (sleep.consumeEndOfItem()) {
         sleepPaused = true;
         unawaited(_releaseAttempt(keepDisplay: true));
-      } else if (autoNext && hasNext) {
+      } else if (_canAutoAdvance && hasNext) {
         unawaited(moveEpisode(1));
       } else {
         unawaited(_releaseAttempt(keepDisplay: true));
@@ -744,17 +750,12 @@ class PlaybackController extends ChangeNotifier {
         now >= start &&
         now < duration;
     if (!inCredits) {
-      // Seeking back before the credits arms the card again.
-      if (start == null || now < start - const Duration(seconds: 5)) {
-        _nextDismissed = false;
-      }
       _nextShown = false;
       _stopNextCountdown();
       return;
     }
     _nextShown = true;
-    final counting =
-        autoNext && sleep.mode != SleepMode.endOfItem && !_nextDismissed;
+    final counting = _canAutoAdvance && sleep.mode != SleepMode.endOfItem;
     if (!counting) {
       _stopNextCountdown();
     } else if (_nextTicker == null && snapshot.state == EngineState.playing) {
@@ -1118,6 +1119,7 @@ class PlaybackController extends ChangeNotifier {
 
   Future<void> toggle() async {
     if (_finished) {
+      _nextDismissed = false;
       await _reopen(Duration.zero, play: true);
     } else {
       final playing = snapshot.state == EngineState.playing;

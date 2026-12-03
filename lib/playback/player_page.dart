@@ -41,6 +41,7 @@ class PlayerPage extends StatefulWidget {
     required this.item,
     this.queue = const [],
     this.autoplay = true,
+    this.nextDismissed = false,
     this.resume = true,
     this.originalOnly = false,
     this.bitrate,
@@ -58,6 +59,9 @@ class PlayerPage extends StatefulWidget {
   final EmbyItem item;
   final List<EmbyItem> queue;
   final bool autoplay;
+
+  /// Carries a cancelled countdown through a switch of playback kernel.
+  final bool nextDismissed;
   final bool resume;
   final bool originalOnly;
   final int? bitrate;
@@ -89,6 +93,7 @@ class PlayerPage extends StatefulWidget {
         item: player.item,
         queue: player.queue,
         autoplay: player.autoNext,
+        nextDismissed: player.nextDismissed,
         resume: resume,
         originalOnly: originalOnly,
         bitrate: bitrate,
@@ -160,6 +165,7 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
       item: widget.item,
       queue: widget.queue,
       autoplay: widget.autoplay,
+      nextDismissed: widget.nextDismissed,
       originalOnly: widget.originalOnly,
       bitrate: widget.bitrate,
       direct: widget.direct,
