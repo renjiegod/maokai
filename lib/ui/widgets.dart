@@ -151,10 +151,18 @@ class DialogOption extends StatelessWidget {
 /// At either end they leave only sideways and only the page's scrolling
 /// list, such as for the navigation rail beside it; otherwise they stop.
 class ControlRow extends StatelessWidget {
-  const ControlRow({super.key, required this.child, this.acrossLines = false});
+  const ControlRow({
+    super.key,
+    required this.child,
+    this.acrossLines = false,
+    this.leftTarget,
+  });
 
   final Widget child;
   final bool acrossLines;
+
+  /// Where Left goes once there is no preceding control on this line.
+  final FocusNode? leftTarget;
 
   /// Whether [a] and [b] share a line. Controls overlapping vertically do,
   /// even when a focus border shifts one by a pixel.
@@ -187,7 +195,7 @@ class ControlRow extends StatelessWidget {
     final next = index + step;
     final target = next >= 0 && next < items.length
         ? items[next]
-        : _beside(row, focused, step);
+        : (step < 0 ? leftTarget : null) ?? _beside(row, focused, step);
     if (target != null) {
       _forgetDirections(focused);
       target.requestFocus();
