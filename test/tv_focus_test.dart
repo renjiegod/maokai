@@ -102,8 +102,10 @@ void main() {
     tester.view.physicalSize = const Size(960, 540);
     tester.view.devicePixelRatio = 1;
     addTearDown(tester.view.reset);
-    Widget button(String label) =>
-        TextButton(onPressed: () {}, child: Text(label));
+    final settings = FocusNode();
+    addTearDown(settings.dispose);
+    Widget button(String label, {FocusNode? focusNode}) =>
+        TextButton(focusNode: focusNode, onPressed: () {}, child: Text(label));
     await tester.pumpWidget(
       MaterialApp(
         theme: maokaiTheme(television: true),
@@ -122,7 +124,12 @@ void main() {
               // A navigation rail beside the page's list.
               SizedBox(
                 width: 120,
-                child: ListView(children: [button('首页'), button('设置')]),
+                child: ListView(
+                  children: [
+                    button('首页'),
+                    button('设置', focusNode: settings),
+                  ],
+                ),
               ),
               Expanded(
                 child: ListView(
@@ -132,6 +139,8 @@ void main() {
                     ),
                     const SizedBox(height: 40),
                     button('第一行'),
+                    const SizedBox(height: 120),
+                    ControlRow(leftTarget: settings, child: button('码率')),
                   ],
                 ),
               ),
@@ -169,6 +178,11 @@ void main() {
     // The rail beside the list is on the same line.
     await press(LogicalKeyboardKey.arrowLeft);
     expect(focused(), '首页');
+
+    Focus.of(tester.element(find.text('码率'))).requestFocus();
+    await tester.pumpAndSettle();
+    await press(LogicalKeyboardKey.arrowLeft);
+    expect(focused(), '设置');
   });
 
   test('TV focus highlights follow focus alone until restored', () {

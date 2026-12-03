@@ -24,12 +24,14 @@ class SettingsView extends StatefulWidget {
     required this.account,
     required this.television,
     this.active = true,
+    this.navigationFocus,
   });
 
   final AppController controller;
   final EmbyAccount account;
   final bool television;
   final bool active;
+  final FocusNode? navigationFocus;
 
   @override
   State<SettingsView> createState() => _SettingsViewState();
@@ -255,6 +257,7 @@ class _SettingsViewState extends State<SettingsView> {
             ),
             const SeekThumbnailSwitch(),
             ControlRow(
+              leftTarget: widget.navigationFocus,
               child: ListTile(
                 contentPadding: EdgeInsets.zero,
                 title: const Text('串流码率上限'),
@@ -286,6 +289,7 @@ class _SettingsViewState extends State<SettingsView> {
             ),
             if (PlayerEngines.platform.android)
               ControlRow(
+                leftTarget: widget.navigationFocus,
                 child: ListTile(
                   contentPadding: EdgeInsets.zero,
                   title: const Text('播放内核'),

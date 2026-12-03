@@ -199,6 +199,7 @@ class _LibraryShellState extends State<_LibraryShell> {
 
   final _opened = <int>{0};
   final _storage = PageStorageBucket();
+  final _settingsFocus = FocusNode(debugLabel: '设置导航');
   int _section = 0;
   int _revision = 0;
   bool _launching = false;
@@ -223,6 +224,7 @@ class _LibraryShellState extends State<_LibraryShell> {
       RemotePlayback.instance.launcher = null;
     }
     HomeWidgetLinks.instance.removeListener(_openWidgetLink);
+    _settingsFocus.dispose();
     super.dispose();
   }
 
@@ -355,6 +357,7 @@ class _LibraryShellState extends State<_LibraryShell> {
       account: _account,
       television: _television,
       active: _section == index,
+      navigationFocus: _television ? _settingsFocus : null,
     ),
   };
 
@@ -461,6 +464,9 @@ class _LibraryShellState extends State<_LibraryShell> {
                     return FocusCard(
                       television: _television,
                       autofocus: _television && index == 0,
+                      focusNode: _television && index == _sections.length - 1
+                          ? _settingsFocus
+                          : null,
                       onTap: () => _select(index),
                       radius: 11,
                       child: Container(
