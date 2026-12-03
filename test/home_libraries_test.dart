@@ -200,6 +200,17 @@ void main() {
     Focus.of(tester.element(find.text('管理'))).requestFocus();
     await tester.pumpAndSettle();
 
+    await pressKey(tester, LogicalKeyboardKey.arrowLeft);
+    expect(isFocused(manage), isTrue);
+    final docs = find.descendant(
+      of: find.byType(HomeLibraryStrip),
+      matching: find.text('纪录片'),
+    );
+    Focus.of(tester.element(docs)).requestFocus();
+    await tester.pumpAndSettle();
+    await pressKey(tester, LogicalKeyboardKey.arrowUp);
+    expect(isFocused(manage), isTrue);
+
     /// 管理 has the focus, shows on the screen, and the remote moves on.
     Future<void> onManage(String reason) async {
       expect(isFocused(manage), isTrue, reason: reason);

@@ -325,6 +325,11 @@ class _HomeViewState extends State<HomeView> {
   @override
   Widget build(BuildContext context) {
     final gutter = pageGutter(context, _scope.television);
+    final refresh = IconButton(
+      onPressed: _refresh,
+      icon: const Icon(Icons.refresh_rounded),
+      tooltip: '刷新首页',
+    );
     return FutureBuilder<bool>(
       future: _unreachable,
       builder: (context, unreachable) {
@@ -357,11 +362,12 @@ class _HomeViewState extends State<HomeView> {
               PageHeading(
                 title: '首页',
                 subtitle: _account.serverName,
-                action: IconButton(
-                  onPressed: _refresh,
-                  icon: const Icon(Icons.refresh_rounded),
-                  tooltip: '刷新首页',
-                ),
+                action: _scope.television
+                    ? FocusTraversalGroup(
+                        policy: LineTraversalPolicy(startOfLine: true),
+                        child: refresh,
+                      )
+                    : refresh,
               ),
               const SizedBox(height: 22),
               FutureBuilder<List<List<EmbyItem>>>(

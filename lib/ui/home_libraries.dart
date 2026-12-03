@@ -1,6 +1,7 @@
 import 'dart:async';
 
 import 'package:dio/dio.dart';
+import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../emby/emby.dart';
@@ -108,43 +109,59 @@ class HomeLibraryStrip extends StatelessWidget {
   final FocusNode? manageFocus;
 
   @override
-  Widget build(BuildContext context) => Column(
-    crossAxisAlignment: CrossAxisAlignment.start,
-    children: [
-      ShelfHeader(
-        title: '媒体库',
-        television: scope.television,
-        trailing: TextButton.icon(
-          focusNode: manageFocus,
-          onPressed: () => unawaited(
-            onManage?.call() ??
-                openHomeLibraries(
-                  context,
-                  controller: scope.controller,
-                  account: scope.account,
-                  television: scope.television,
-                ),
-          ),
-          icon: const Icon(Icons.tune_rounded, size: 18),
-          label: const Text('管理'),
-        ),
+  Widget build(BuildContext context) {
+    final manage = TextButton.icon(
+      focusNode: manageFocus,
+      onPressed: () => unawaited(
+        onManage?.call() ??
+            openHomeLibraries(
+              context,
+              controller: scope.controller,
+              account: scope.account,
+              television: scope.television,
+            ),
       ),
-      const SizedBox(height: 10),
-      if (libraries.isEmpty)
-        const Text(
-          '媒体库都已在首页隐藏，可以在「管理」里重新显示。',
-          style: TextStyle(color: MaokaiColors.muted),
-        )
-      else
-        LibraryStrip(
-          libraries: libraries,
+      icon: const Icon(Icons.tune_rounded, size: 18),
+      label: const Text('管理'),
+    );
+    final strip = Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        ShelfHeader(
+          title: '媒体库',
           television: scope.television,
-          onOpen: onOpen,
-          onMenu: onMenu,
-          showHeading: false,
+          trailing: scope.television
+              ? Shortcuts(
+                  shortcuts: const {
+                    SingleActivator(LogicalKeyboardKey.arrowLeft):
+                        DoNothingAndStopPropagationIntent(),
+                    SingleActivator(LogicalKeyboardKey.arrowRight):
+                        DoNothingAndStopPropagationIntent(),
+                  },
+                  child: manage,
+                )
+              : manage,
         ),
-    ],
-  );
+        const SizedBox(height: 10),
+        if (libraries.isEmpty)
+          const Text(
+            '媒体库都已在首页隐藏，可以在「管理」里重新显示。',
+            style: TextStyle(color: MaokaiColors.muted),
+          )
+        else
+          LibraryStrip(
+            libraries: libraries,
+            television: scope.television,
+            onOpen: onOpen,
+            onMenu: onMenu,
+            showHeading: false,
+          ),
+      ],
+    );
+    return scope.television
+        ? FocusTraversalGroup(policy: LineTraversalPolicy(), child: strip)
+        : strip;
+  }
 }
 
 /// Hides, orders and pins one account's libraries on the home page. Every
