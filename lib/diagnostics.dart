@@ -45,7 +45,7 @@ class AppDiagnostic implements Exception {
     'platform': Platform.operatingSystem,
     'version': const String.fromEnvironment(
       'APP_VERSION',
-      defaultValue: '0.8.0',
+      defaultValue: '0.9.0',
     ),
     'operation': operation,
     'code': code,
