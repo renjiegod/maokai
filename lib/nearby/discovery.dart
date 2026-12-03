@@ -10,6 +10,20 @@ final _group = InternetAddress('239.255.81.71');
 const _discoveryPort = 39821;
 const _prefix = 'MAOKAI-NEARBY/1';
 
+enum NearbyDeviceKind {
+  mac('Mac'),
+  phone('Android 手机'),
+  tv('Android TV'),
+  windows('Windows');
+
+  const NearbyDeviceKind(this.label);
+
+  final String label;
+
+  static NearbyDeviceKind? fromName(String value) =>
+      values.where((kind) => kind.name == value).firstOrNull;
+}
+
 class NearbyDevice {
   const NearbyDevice._(this.address, this.port, this.name);
 
@@ -44,7 +58,7 @@ class NearbyAnnouncement {
 
   static Future<NearbyAnnouncement?> start({
     required int port,
-    required bool mac,
+    required NearbyDeviceKind kind,
   }) async {
     await LanNetwork.acquireMulticast();
     try {
@@ -62,7 +76,7 @@ class NearbyAnnouncement {
         if (!query.hasMatch(message)) return;
         try {
           socket.send(
-            ascii.encode('$message $port ${mac ? 'mac' : 'phone'}'),
+            ascii.encode('$message $port ${kind.name}'),
             packet.address,
             packet.port,
           );
@@ -86,7 +100,9 @@ class NearbyAnnouncement {
   }
 }
 
-Future<List<NearbyDevice>> findNearbyDevices() async {
+Future<List<NearbyDevice>> findNearbyDevices({
+  Iterable<String> exclude = const [],
+}) async {
   final message = '$_prefix ${const Uuid().v4().substring(0, 8)}';
   final devices = <String, NearbyDevice>{};
   final sockets = <RawDatagramSocket>[];
@@ -105,17 +121,15 @@ Future<List<NearbyDevice>> findNearbyDevices() async {
           if (!reply.startsWith('$message ')) return;
           final fields = reply.substring(message.length + 1).split(' ');
           if (fields.length != 2) return;
-          final name = switch (fields[1]) {
-            'mac' => 'Mac',
-            'phone' => 'Android 手机',
-            _ => null,
-          };
-          if (name == null) return;
+          final kind = NearbyDeviceKind.fromName(fields[1]);
+          if (kind == null) return;
           final device = NearbyDevice.fromEndpoint(
             '${packet.address.address}:${fields[0]}',
-            name: name,
+            name: kind.label,
           );
-          if (device != null) devices[device.endpoint] = device;
+          if (device != null && !exclude.contains(device.endpoint)) {
+            devices[device.endpoint] = device;
+          }
         }, onError: (Object _) => socket.close());
       } on IOException {
         // Try the remaining network interfaces.

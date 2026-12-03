@@ -3,6 +3,7 @@ import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:maokai/nearby/discovery.dart';
+import 'package:maokai/nearby/share_entries.dart';
 import 'package:maokai/nearby/share_server.dart';
 import 'package:maokai/storage/storage_models.dart';
 import 'package:maokai/storage/stream_server.dart';
@@ -41,11 +42,14 @@ void main() {
 
   test('nearby shares authorize the list and playback independently', () async {
     final share = await NearbyShareServer.start(
-      [
-        (name: '假日 & 家庭.mp4', source: const _Bytes([0, 1, 2, 3, 4, 5])),
-        (name: '假日 & 家庭.mp4', source: const _Bytes([6, 7])),
-        (name: 'private.txt', source: const _Bytes([8, 9])),
-      ],
+      SharedFolder(
+        '所选视频',
+        () async => const [
+          SharedFile('假日 & 家庭.mp4', _Bytes([0, 1, 2, 3, 4, 5])),
+          SharedFile('假日 & 家庭.mp4', _Bytes([6, 7])),
+          SharedFile('private.txt', _Bytes([8, 9])),
+        ],
+      ),
       [InternetAddress.loopbackIPv4],
     );
     final connection = StorageConnection(
@@ -163,4 +167,94 @@ void main() {
       throwsA(isA<IOException>()),
     );
   });
+  test(
+    'a shared directory lists live subfolders and serves selected media only',
+    () async {
+      final fixture = await Directory.systemTemp.createTemp('maokai-share-');
+      addTearDown(() => fixture.delete(recursive: true));
+      final folder = await Directory('${fixture.path}/shared').create();
+      final shows = await Directory('${folder.path}/剧集 #1').create();
+      final outside = await Directory('${fixture.path}/private').create();
+      final outsideFile = await File('${outside.path}/private.mp4')
+          .writeAsBytes([92, 93]);
+      await File('${shows.path}/第一集.mp4').writeAsBytes([12, 14, 16, 18, 20]);
+      await File('${shows.path}/第一集.srt').writeAsString('subtitle');
+      await File('${shows.path}/private.txt').writeAsString('hidden');
+      if (!Platform.isWindows) {
+        await Link('${folder.path}/other').create(outside.path);
+        await Link('${shows.path}/other.mp4').create(outsideFile.path);
+      }
+
+      final root = await shareLocalFolder(folder.path);
+      final server = await NearbyShareServer.start(root, [
+        InternetAddress.loopbackIPv4,
+      ]);
+      addTearDown(server.close);
+      final http = HttpClient();
+      addTearDown(() => http.close(force: true));
+      final url = Uri.parse(
+        'http://127.0.0.1:${server.port}$nearbyRoot/connect',
+      );
+      final pair = await http.postUrl(url);
+      pair.headers.set(
+        HttpHeaders.authorizationHeader,
+        'Bearer ${server.code}',
+      );
+      final response = await pair.close();
+      expect(response.statusCode, HttpStatus.ok);
+      final password = await ascii.decodeStream(response);
+
+      final client = WebDavClient(
+        StorageConnection(
+          id: 'folder',
+          name: '共享目录',
+          protocol: StorageProtocol.webdav,
+          host: '127.0.0.1',
+          port: server.port,
+          path: nearbyRoot,
+          username: nearbyUser,
+        ),
+        password: password,
+      );
+      addTearDown(client.close);
+      final folders = await client.list('/');
+      expect(folders.map((entry) => entry.name), ['剧集 #1']);
+      final series = folders.single;
+      expect(series.isDirectory, isTrue);
+      final media = await client.list(series.path);
+      expect(
+        media.map((entry) => entry.name),
+        unorderedEquals(['第一集.mp4', '第一集.srt']),
+      );
+      expect(media.firstWhere((entry) => entry.isVideo).size, 5);
+      await File('${shows.path}/第二集.mp4').writeAsBytes([21, 22, 23]);
+      final refreshed = await client.list(series.path);
+      expect(refreshed.any((entry) => entry.name == '第二集.mp4'), isTrue);
+
+      final published = await client.stream(
+        media.firstWhere((entry) => entry.isVideo),
+      );
+      final seek = await http.getUrl(published.url);
+      seek.headers.set(HttpHeaders.rangeHeader, 'bytes=2-');
+      final ranged = await seek.close();
+      expect(ranged.statusCode, HttpStatus.partialContent);
+      expect(await ranged.expand((bytes) => bytes).toList(), [16, 18, 20]);
+
+      for (final suffix in [
+        'other/private.mp4',
+        '${Uri.encodeComponent(series.name)}/other.mp4',
+        '%2E%2E/private/private.mp4',
+        '${Uri.encodeComponent(series.name)}%2F..%2Fprivate/private.mp4',
+      ]) {
+        final get = await http.getUrl(url.resolve(suffix));
+        get.headers.set(
+          HttpHeaders.authorizationHeader,
+          'Basic ${base64Encode(utf8.encode('$nearbyUser:$password'))}',
+        );
+        final denied = await get.close();
+        expect(denied.statusCode, HttpStatus.notFound);
+        await denied.drain<void>();
+      }
+    },
+  );
 }

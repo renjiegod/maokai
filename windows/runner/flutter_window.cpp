@@ -2,10 +2,63 @@
 
 #include <flutter/method_channel.h>
 #include <flutter/standard_method_codec.h>
+#include <shobjidl.h>
+#include <wrl/client.h>
 
 #include <optional>
+#include <utility>
 
 #include "flutter/generated_plugin_registrant.h"
+#include "utils.h"
+
+namespace {
+
+void PickVideoFolder(
+    HWND owner,
+    std::unique_ptr<flutter::MethodResult<flutter::EncodableValue>> result) {
+  using flutter::EncodableMap;
+  using flutter::EncodableValue;
+  using Microsoft::WRL::ComPtr;
+
+  ComPtr<IFileOpenDialog> dialog;
+  HRESULT status = CoCreateInstance(
+      CLSID_FileOpenDialog, nullptr, CLSCTX_INPROC_SERVER,
+      IID_PPV_ARGS(dialog.GetAddressOf()));
+  if (SUCCEEDED(status)) {
+    FILEOPENDIALOGOPTIONS options;
+    status = dialog->GetOptions(&options);
+    if (SUCCEEDED(status)) {
+      status = dialog->SetOptions(options | FOS_PICKFOLDERS | FOS_FORCEFILESYSTEM |
+                                   FOS_NOCHANGEDIR | FOS_PATHMUSTEXIST);
+    }
+  }
+  if (SUCCEEDED(status)) {
+    status = dialog->Show(owner);
+  }
+  if (status == HRESULT_FROM_WIN32(ERROR_CANCELLED)) {
+    result->Success();
+    return;
+  }
+  ComPtr<IShellItem> selection;
+  if (SUCCEEDED(status)) {
+    status = dialog->GetResult(selection.GetAddressOf());
+  }
+  PWSTR path = nullptr;
+  if (SUCCEEDED(status)) {
+    status = selection->GetDisplayName(SIGDN_FILESYSPATH, &path);
+  }
+  if (FAILED(status) || path == nullptr) {
+    result->Error("picker");
+    return;
+  }
+  std::unique_ptr<wchar_t, decltype(&CoTaskMemFree)> selected_path(
+      path, CoTaskMemFree);
+  result->Success(EncodableValue(EncodableMap{
+      {EncodableValue("path"), EncodableValue(Utf8FromUtf16(selected_path.get()))},
+  }));
+}
+
+}  // namespace
 
 FlutterWindow::FlutterWindow(const flutter::DartProject& project)
     : project_(project) {}
@@ -44,6 +97,17 @@ bool FlutterWindow::OnCreate() {
          EncodableValue("Maokai-Windows-x64-Setup.exe")},
     }));
   });
+  flutter::MethodChannel<flutter::EncodableValue> local_videos(
+      flutter_controller_->engine()->messenger(), "maokai/local_video_files",
+      &flutter::StandardMethodCodec::GetInstance());
+  local_videos.SetMethodCallHandler([this](const auto& call, auto result) {
+    if (call.method_name() == "pickFolder") {
+      PickVideoFolder(GetHandle(), std::move(result));
+      return;
+    }
+    result->NotImplemented();
+  });
+
   SetChildContent(flutter_controller_->view()->GetNativeWindow());
 
   flutter_controller_->engine()->SetNextFrameCallback([&]() {

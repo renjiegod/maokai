@@ -10,24 +10,23 @@ import '../dlna/network.dart';
 import '../emby/emby.dart';
 import '../storage/storage_models.dart';
 import '../storage/stream_server.dart';
+import 'share_entries.dart';
 
 const nearbyRoot = '/maokai-nearby/v1';
 const nearbyUser = 'maokai';
 const nearbyCodeLength = 8;
 
-typedef SharedVideo = ({String name, StreamSource source});
-
-/// Serves only the explicitly selected videos. A short-lived code exchanges
+/// Serves the explicitly selected files or folder. A short-lived code exchanges
 /// for a session password so incorrect codes cannot interrupt a valid stream.
 class NearbyShareServer {
-  NearbyShareServer._(this._servers, this._videos)
+  NearbyShareServer._(this._servers, this._root)
     : code = Random.secure()
           .nextInt(100000000)
           .toString()
           .padLeft(nearbyCodeLength, '0');
 
   final List<HttpServer> _servers;
-  final Map<String, StreamSource> _videos;
+  final SharedFolder _root;
   final String code;
   final _clock = Stopwatch()..start();
   final _password = const Uuid().v4();
@@ -40,34 +39,11 @@ class NearbyShareServer {
   List<String> get endpoints => [
     for (final server in _servers) '${server.address.address}:$port',
   ];
-  Iterable<String> get videos => _videos.keys;
 
   static Future<NearbyShareServer> start(
-    List<SharedVideo> videos,
+    SharedFolder folder,
     List<InternetAddress> addresses,
   ) async {
-    final entries = <String, StreamSource>{};
-    for (final video in videos) {
-      final name = video.name.replaceAll(RegExp(r'[/\\\x00-\x1f]'), '_');
-      final extension = storageExtension(name);
-      if (!videoExtensions.contains(extension) ||
-          (video.source.length ?? 0) <= 0) {
-        continue;
-      }
-      final dot = name.lastIndexOf('.');
-      var displayName = name;
-      for (var n = 2; entries.containsKey(displayName); n++) {
-        displayName =
-            '${name.substring(0, dot)} ($n).${name.substring(dot + 1)}';
-      }
-      entries[displayName] = video.source;
-    }
-    if (entries.isEmpty) {
-      throw const StorageException(
-        EmbyErrorKind.invalidInput,
-        '没有可共享的视频。请选择已保存到本机的视频文件。',
-      );
-    }
     final servers = <HttpServer>[];
     for (final address in addresses.toSet()) {
       try {
@@ -87,7 +63,7 @@ class NearbyShareServer {
         '无法在局域网开启共享。请确认已连接 Wi-Fi 或有线网络。',
       );
     }
-    final share = NearbyShareServer._(servers, entries);
+    final share = NearbyShareServer._(servers, folder);
     for (final server in servers) {
       server.listen((request) => unawaited(share._serve(request)));
     }
@@ -95,7 +71,6 @@ class NearbyShareServer {
   }
 
   Future<void> close() async {
-    _videos.clear();
     await Future.wait(_servers.map((server) => server.close(force: true)));
   }
 
@@ -118,27 +93,40 @@ class NearbyShareServer {
         response.statusCode = HttpStatus.unauthorized;
         return;
       }
-      final path = request.uri.pathSegments;
-      if (request.method == 'PROPFIND' && request.uri.path == '$nearbyRoot/') {
-        response.statusCode = 207; // WebDAV Multi-Status
-        response.headers.contentType = ContentType(
-          'application',
-          'xml',
-          charset: 'utf-8',
-        );
-        response.write(_listing());
-        return;
-      }
-      final name =
-          path.length == 3 && path[0] == 'maokai-nearby' && path[1] == 'v1'
-          ? path[2]
-          : null;
-      final source = _videos[name];
-      if (source == null || name == null) {
+      if (!request.uri.path.startsWith('$nearbyRoot/')) {
         response.statusCode = HttpStatus.notFound;
         return;
       }
-      await serveStreamSource(request, source, name);
+      final path = request.uri.pathSegments.skip(2).toList();
+      if (path.lastOrNull == '') path.removeLast();
+      final SharedEntry? entry;
+      try {
+        entry = await _resolve(path);
+        if (entry is SharedFolder && request.method == 'PROPFIND') {
+          final children = sharedChildren(await entry.list());
+          response.statusCode = 207; // WebDAV Multi-Status
+          response.headers.contentType = ContentType(
+            'application',
+            'xml',
+            charset: 'utf-8',
+          );
+          response.write(_listing(path, children));
+          return;
+        }
+      } on StorageException catch (error) {
+        response.statusCode = error.kind == EmbyErrorKind.forbidden
+            ? HttpStatus.forbidden
+            : HttpStatus.notFound;
+        return;
+      } on IOException {
+        response.statusCode = HttpStatus.notFound;
+        return;
+      }
+      if (entry is! SharedFile) {
+        response.statusCode = HttpStatus.notFound;
+        return;
+      }
+      await serveStreamSource(request, entry.source, entry.name);
     } catch (_) {
       // The client may have cancelled a seek or exited playback.
     } finally {
@@ -171,32 +159,51 @@ class NearbyShareServer {
     response.write(_password);
   }
 
-  String _listing() {
+  Future<SharedEntry?> _resolve(List<String> path) async {
+    SharedEntry? entry = _root;
+    for (final name in path) {
+      if (entry is! SharedFolder) return null;
+      entry = sharedChildren(await entry.list())[name];
+    }
+    return entry;
+  }
+
+  String _listing(List<String> path, Map<String, SharedEntry> entries) {
+    final base = [...Uri.parse(nearbyRoot).pathSegments, ...path];
     final xml = XmlBuilder();
     xml.processing('xml', 'version="1.0" encoding="utf-8"');
     xml.element(
       'multistatus',
       namespaceUris: {null: 'DAV:'},
       nest: () {
-        for (final entry in _videos.entries) {
+        for (final MapEntry(key: name, value: entry) in entries.entries) {
+          final directory = entry is SharedFolder;
+          final href = Uri(pathSegments: ['', ...base, name, if (directory) ''])
+              .toString();
           xml.element(
             'response',
             nest: () {
-              xml.element(
-                'href',
-                nest: '$nearbyRoot/${Uri.encodeComponent(entry.key)}',
-              );
+              xml.element('href', nest: href);
               xml.element(
                 'propstat',
                 nest: () {
                   xml.element(
                     'prop',
                     nest: () {
-                      xml.element('resourcetype');
                       xml.element(
-                        'getcontentlength',
-                        nest: entry.value.length.toString(),
+                        'resourcetype',
+                        nest: () {
+                          if (directory) xml.element('collection');
+                        },
                       );
+                      if (entry case SharedFile(source: final source)) {
+                        if (source.length case final int length) {
+                          xml.element(
+                            'getcontentlength',
+                            nest: length.toString(),
+                          );
+                        }
+                      }
                     },
                   );
                   xml.element('status', nest: 'HTTP/1.1 200 OK');
