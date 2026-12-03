@@ -148,6 +148,8 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
   bool get _desktop => Platform.isMacOS || Platform.isWindows;
   bool get _tv => Platform.isAndroid && appFlavor == 'tv';
 
+  bool get _hasEmbySession => _player.account.token.isNotEmpty;
+
   /// Phones get double-tap, long-press and drag gestures on the video.
   bool get _touchGestures => Platform.isAndroid && !_tv;
 
@@ -693,7 +695,8 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
               if (plan?.reason case final String reason)
                 if (RegExp(r'^[a-zA-Z0-9 _,]+$').hasMatch(reason))
                   '转码原因  $reason',
-              '线路  ${connectionRouteLabel(_player.account.route)}',
+              if (_hasEmbySession)
+                '线路  ${connectionRouteLabel(_player.account.route)}',
             ].join('\n'),
           ),
           actions: [
@@ -1188,22 +1191,24 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
                                     onPressed: _info,
                                     child: Text(plan.mode.label),
                                   ),
-                                if (!_tv)
-                                  IconButton(
-                                    tooltip: '投屏到 DLNA 设备',
-                                    onPressed: _castToDlna,
-                                    icon: const Icon(Icons.cast_rounded),
+                                if (_hasEmbySession) ...[
+                                  if (!_tv)
+                                    IconButton(
+                                      tooltip: '投屏到 DLNA 设备',
+                                      onPressed: _castToDlna,
+                                      icon: const Icon(Icons.cast_rounded),
+                                    ),
+                                  TextButton.icon(
+                                    onPressed: _switchingRoute
+                                        ? null
+                                        : _chooseRoute,
+                                    icon: const Icon(
+                                      Icons.route_outlined,
+                                      size: 18,
+                                    ),
+                                    label: const Text('线路'),
                                   ),
-                                TextButton.icon(
-                                  onPressed: _switchingRoute
-                                      ? null
-                                      : _chooseRoute,
-                                  icon: const Icon(
-                                    Icons.route_outlined,
-                                    size: 18,
-                                  ),
-                                  label: const Text('线路'),
-                                ),
+                                ],
                               ],
                             ),
                           ),
