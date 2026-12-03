@@ -327,9 +327,13 @@ class _MediaDetailPageState extends State<MediaDetailPage> {
     EmbyItem item, {
     List<EmbyItem> queue = const [],
     bool resume = true,
+    String? episodeRowSeason,
   }) async {
     if (_launching) return;
-    setState(() => _launching = true);
+    _launching = true;
+    // The next-up season may change while playing; leave the focused
+    // episode on screen when the remote returns to the detail page.
+    if (widget.television) _seasonId ??= episodeRowSeason;
     try {
       final seriesId = item.seriesId;
       if (queue.isEmpty && seriesId != null) {
@@ -359,7 +363,7 @@ class _MediaDetailPageState extends State<MediaDetailPage> {
       });
       widget.onChanged();
     } finally {
-      if (mounted) setState(() => _launching = false);
+      _launching = false;
     }
   }
 
@@ -369,21 +373,21 @@ class _MediaDetailPageState extends State<MediaDetailPage> {
     if (_launching) return;
     final series = _series;
     if (series == null) return;
-    setState(() => _launching = true);
+    _launching = true;
     _SeriesData data;
     try {
       data = await series;
     } catch (error, stack) {
       final failure = recordFailure(error, stack, operation: '读取剧集列表');
       if (mounted) {
-        setState(() => _launching = false);
+        _launching = false;
         showFailure(context, failure);
       }
       return;
     }
     final next = await _nextUp;
     if (!mounted) return;
-    setState(() => _launching = false);
+    _launching = false;
     final target = seriesTarget(data.episodes, next?.episode);
     if (target == null) {
       showMessage(context, '这部剧还没有可播放的剧集');
@@ -504,7 +508,11 @@ class _MediaDetailPageState extends State<MediaDetailPage> {
     ].join(' · ');
   }
 
-  Future<void> _episodeActions(EmbyItem episode, _SeriesData data) async {
+  Future<void> _episodeActions(
+    EmbyItem episode,
+    _SeriesData data,
+    String? season,
+  ) async {
     final played = episode.userData.played;
     final resumable = !played && episode.userData.positionTicks > 0;
     final choice = await showDialog<String>(
@@ -541,9 +549,19 @@ class _MediaDetailPageState extends State<MediaDetailPage> {
     if (!mounted) return;
     switch (choice) {
       case 'play':
-        await _play(episode, queue: data.episodes, resume: !played);
+        await _play(
+          episode,
+          queue: data.episodes,
+          resume: !played,
+          episodeRowSeason: season,
+        );
       case 'restart':
-        await _play(episode, queue: data.episodes, resume: false);
+        await _play(
+          episode,
+          queue: data.episodes,
+          resume: false,
+          episodeRowSeason: season,
+        );
       case 'played':
         await _setPlayed(episode, value: !played);
       case 'details':
@@ -1291,17 +1309,18 @@ class _MediaDetailPageState extends State<MediaDetailPage> {
                 children: [
                   Expanded(
                     child: GestureDetector(
-                      onLongPress: () => _episodeActions(item, data),
+                      onLongPress: () => _episodeActions(item, data, selected),
                       child: FocusCard(
                         television: widget.television,
                         label: episodeLabel(item, withName: true),
-                        onTap: _launching
-                            ? null
-                            : () => _play(
-                                item,
-                                queue: data.episodes,
-                                resume: !item.userData.played,
-                              ),
+                        // _play guards a second launch without dropping the
+                        // remote's focus from this row.
+                        onTap: () => _play(
+                          item,
+                          queue: data.episodes,
+                          resume: !item.userData.played,
+                          episodeRowSeason: selected,
+                        ),
                         child: _EpisodeRow(
                           api: _api,
                           account: _account,
@@ -1315,7 +1334,7 @@ class _MediaDetailPageState extends State<MediaDetailPage> {
                   const SizedBox(width: 4),
                   IconButton(
                     tooltip: '更多操作',
-                    onPressed: () => _episodeActions(item, data),
+                    onPressed: () => _episodeActions(item, data, selected),
                     icon: const Icon(Icons.more_vert_rounded),
                   ),
                 ],
