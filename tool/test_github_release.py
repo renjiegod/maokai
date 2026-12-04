@@ -3,7 +3,9 @@ from pathlib import Path
 import shutil
 import struct
 import tempfile
+from types import SimpleNamespace
 import unittest
+from unittest import mock
 from zipfile import ZipFile
 
 import github_release
@@ -11,6 +13,7 @@ from github_release import collect, fixed_file_version, server_manifest, verify_
 from release import ASSETS, ROOT, bump_version, read_version
 
 COMMIT = "3233e804500b1ac514eb84fc352e8e1fa3b94794"
+RUN_URL = "https://github.com/renjiegod/maokai/actions/runs/42"
 
 
 def pe(machine, extra=b""):
@@ -65,6 +68,70 @@ class ReceiptTest(unittest.TestCase):
         with self.assertRaises(ValueError):
             collect(self.packages)
 
+    def test_draft_retry_uploads_only_missing_or_mismatched_files(self):
+        _, _, _, files = collect(self.packages)
+        hashes = {path.name: (path.stat().st_size, github_release.file_hash(path)) for path in files}
+        checksums = self.packages / "SHA256SUMS"
+        checksums.write_text("".join(f"{digest}  {name}\n" for name, (_, digest) in sorted(hashes.items())))
+        hashes[checksums.name] = (checksums.stat().st_size, github_release.file_hash(checksums))
+        assets = [{"name": name, "size": size, "digest": f"sha256:{digest}", "state": "uploaded"}
+                  for name, (size, digest) in hashes.items()]
+        notes = self.packages / "notes.md"
+        notes.write_text("Release notes\n")
+        complete = {"isDraft": True, "targetCommitish": COMMIT, "assets": assets, "url": "https://example.test/draft"}
+        partial = {**complete, "assets": [*assets[1:-1], {**assets[-1], "state": "starter"}]}
+        with mock.patch.multiple(github_release, require_main=mock.DEFAULT, require_new_version=mock.DEFAULT,
+                                 run=mock.DEFAULT, release_view=mock.DEFAULT, version_at=mock.DEFAULT) as fakes:
+            fakes["version_at"].return_value = ("0.3.0", 4)
+            fakes["release_view"].side_effect = [partial, complete]
+            github_release.upload_draft(self.packages, notes)
+        upload = fakes["run"].call_args.args
+        self.assertEqual(upload[:4], ("gh", "release", "upload", "v0.3.0"))
+        self.assertEqual([Path(path).name for path in upload[7:]], [files[0].name, "SHA256SUMS"])
+
+
+class PublishGateTest(unittest.TestCase):
+    def test_unfinished_or_failed_main_ci_leaves_the_release_draft(self):
+        assets = [
+            {"name": name, "size": 1, "state": "uploaded", "digest": "sha256:" + "0" * 64}
+            for name in [*(name for names in ASSETS.values() for name in names), "SHA256SUMS"]
+        ]
+        draft = {"isDraft": True, "targetCommitish": COMMIT, "assets": assets}
+        for ci in (None, {"status": "in_progress"}, {"status": "completed", "conclusion": "failure"}):
+            with self.subTest(ci=ci):
+                with mock.patch.multiple(github_release, require_main=mock.DEFAULT, release_view=mock.DEFAULT,
+                                         main_ci_run=mock.DEFAULT, run=mock.DEFAULT, server_push=mock.DEFAULT) as fakes:
+                    fakes["release_view"].return_value = draft
+                    fakes["main_ci_run"].return_value = {"html_url": RUN_URL, **ci} if ci else None
+                    with self.assertRaisesRegex(ValueError, "main CI"):
+                        github_release.publish_release("v0.3.0", wait=0)
+                    fakes["run"].assert_not_called()
+                    fakes["server_push"].assert_not_called()
+
+    def test_ship_stops_at_a_failed_macos_launch_check(self):
+        with tempfile.TemporaryDirectory() as folder:
+            work = Path(folder).resolve()
+            notes = work / "notes.md"
+            notes.write_text("Release notes\n")
+            args = SimpleNamespace(ref=COMMIT, work_dir=work, notes=notes, wait=40)
+            with mock.patch.multiple(github_release, commit_sha=mock.DEFAULT, version_at=mock.DEFAULT,
+                                     require_main=mock.DEFAULT, release_view=mock.DEFAULT,
+                                     require_new_version=mock.DEFAULT, prepare_packages=mock.DEFAULT,
+                                     run=mock.DEFAULT, upload_draft=mock.DEFAULT, publish_release=mock.DEFAULT) as fakes:
+                fakes["commit_sha"].return_value = COMMIT
+                fakes["version_at"].return_value = ("0.3.0", 4)
+                fakes["release_view"].return_value = None
+                fakes["prepare_packages"].return_value = work / "packages"
+                fakes["run"].side_effect = ValueError("macOS launch failed")
+                with mock.patch.object(github_release.platform, "system", return_value="Darwin"), \
+                     mock.patch.object(github_release.platform, "machine", return_value="arm64"):
+                    with self.assertRaisesRegex(ValueError, "macOS launch failed"):
+                        github_release.ship(args)
+                fakes["prepare_packages"].assert_called_once_with(work, COMMIT, "0.3.0", 4, 40)
+                self.assertIn("check-macos", fakes["run"].call_args.args)
+                fakes["upload_draft"].assert_not_called()
+                fakes["publish_release"].assert_not_called()
+
 
 class WindowsTest(unittest.TestCase):
     def setUp(self):
@@ -94,6 +161,17 @@ class WindowsTest(unittest.TestCase):
             verify_windows(*self.make(fixed_file_version("0.2.0", 3), machine=0x14C), "0.2.0", 3)
         with self.assertRaises(ValueError):
             verify_windows(*self.make(fixed_file_version("0.2.0", 3), files=("data/app.so",)), "0.2.0", 3)
+
+    def test_main_ci_artifact_is_used_while_other_jobs_run(self):
+        artifact = {"id": 55, "expired": False}
+        responses = [
+            {"workflow_runs": [{"id": 42, "status": "in_progress", "html_url": RUN_URL}]},
+            {"artifacts": [artifact]},
+        ]
+        with mock.patch.object(github_release, "gh_api", side_effect=responses) as api:
+            self.assertEqual(github_release.windows_source(COMMIT, wait=0), (42, artifact))
+        self.assertIn(f"event=push&head_sha={COMMIT}", api.call_args_list[0].args[0])
+        self.assertEqual(api.call_count, 2)
 
 
 class ServerManifestTest(unittest.TestCase):

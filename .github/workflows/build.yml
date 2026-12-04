@@ -14,16 +14,11 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, macos-latest, windows-2025]
+        os: [ubuntu-latest, macos-latest]
     steps:
       - uses: actions/checkout@v6
         with:
           persist-credentials: false
-      - if: runner.os == 'Linux'
-        uses: actions/setup-java@v5
-        with:
-          distribution: temurin
-          java-version: '17'
       - uses: subosito/flutter-action@v2
         with:
           flutter-version: '3.50.0'
@@ -34,12 +29,44 @@ jobs:
           flutter analyze --no-pub
           flutter test --no-pub
           python3 -m unittest discover -s tool -p 'test_*.py'
-          flutter build apk --no-pub --release --flavor mobile --split-per-abi
-          flutter build apk --no-pub --release --flavor tv --split-per-abi
-      - if: runner.os == 'Linux'
-        run: ./gradlew :app:testMobileDebugUnitTest :app:testTvDebugUnitTest
-        working-directory: android
       - if: runner.os == 'macOS'
         run: flutter build macos --no-pub --release
-      - if: runner.os == 'Windows'
-        run: flutter build windows --no-pub --release
+
+  android:
+    name: Android (${{ matrix.flavor }})
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - flavor: mobile
+            test-task: testMobileDebugUnitTest
+          - flavor: tv
+            test-task: testTvDebugUnitTest
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: '17'
+          cache: gradle
+      - uses: subosito/flutter-action@v2
+        with:
+          flutter-version: '3.50.0'
+          cache: true
+      - run: flutter pub get --enforce-lockfile
+      - run: flutter build apk --no-pub --release --flavor "$FLAVOR" --split-per-abi
+        env:
+          FLAVOR: ${{ matrix.flavor }}
+      - run: ./gradlew ":app:$TEST_TASK"
+        working-directory: android
+        env:
+          TEST_TASK: ${{ matrix.test-task }}
+
+  windows:
+    uses: ./.github/workflows/windows-package.yml
+    with:
+      ref: ${{ github.sha }}
+      package: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}

@@ -155,16 +155,16 @@ Android 更新沿用已安装版本的签名。`android/release-certificate.sha2
 
 ### 分发安装包
 
-正式版发布到 [GitHub Releases](https://github.com/renjiegod/maokai/releases)，由 `tool/github_release.py` 完成，需要已登录的 `gh`：
+正式版发布到 [GitHub Releases](https://github.com/renjiegod/maokai/releases)。在发布提交推送到 `main` 后，在能构建 Android 和 macOS 的 Apple Silicon Mac 上运行 `ship`。需要已登录的 `gh`。
 
 ```sh
-# 发布提交已推送到 main，Android 和 macOS 已在该提交上构建到 packages/
-python3 tool/github_release.py windows --ref <发布提交> --output packages  # GitHub Actions 构建并核对 Windows 包
-python3 tool/github_release.py draft --packages packages --notes notes.md  # 上传安装包和 SHA256SUMS 到草稿
-python3 tool/github_release.py publish vX.Y.Z --wait 30                     # CI 通过后发布，并推送到 maokai-server
+python3 tool/github_release.py ship --ref <发布提交> \
+  --work-dir /private/tmp/maokai-vX.Y.Z.noindex --notes /path/to/notes.md
 ```
 
-`draft` 要求三端的版本号、构建号和源码提交一致，且构建时工作区干净、提交已合并到 `main`、版本高于当前正式版；上传后核对 GitHub 记录的 SHA-256。`publish` 等待该提交的 CI 全部通过后转为正式版，再把版本信息推送到 [maokai-server](https://github.com/renjiegod/maokai-server)（服务器访问不了 GitHub）。推送失败可重试 `server-push vX.Y.Z`，管理口令取 `MAOKAI_ADMIN_TOKEN` 或钥匙串 `maokai-server-admin`。
+`ship` 用隔离的 Git worktree 并行构建 Android 和 macOS，同时下载 `main` CI 已产出的 Windows 安装包。若旧提交缺少 Windows 产物，或产物已过期，工具会改用独立打包任务。工具检查 macOS DMG 能否启动，上传安装包和 `SHA256SUMS`，再核对 GitHub 记录的大小和 SHA-256。发布提交在 `main` 上的整套 CI 通过后，工具才公开 Release 并同步 [maokai-server](https://github.com/renjiegod/maokai-server)。管理口令取 `MAOKAI_ADMIN_TOKEN` 或钥匙串 `maokai-server-admin`。
+
+终端显示各阶段的状态，本机构建详细输出保存在工作目录的 `logs/`。重试同一条命令会复用版本、构建号和提交一致的安装包，以及大小和 SHA-256 已匹配的草稿文件。GitHub 已公开该版本时，重试可直接恢复服务器同步。`--wait` 默认等待 40 分钟。也可以单独运行 `windows --ref <发布提交> --output <打包目录>`、`draft --packages <打包目录> --notes <说明文件>`、`publish vX.Y.Z --wait 40` 或 `server-push vX.Y.Z`。
 
 使用自有静态文件服务器时，在构建时指定 `--update-url`，再运行下方的发布命令，将 `--root` 设为 `latest.json` 所在的目录。
 

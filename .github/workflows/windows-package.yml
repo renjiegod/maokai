@@ -1,15 +1,26 @@
 name: Windows packages
 run-name: Windows packages ${{ inputs.ref }}
 
-# Builds the Windows installer and portable ZIP for a release commit.
-# Started by `python3 tool/github_release.py windows --ref <commit>`, which
-# downloads the artifact, verifies it and adds it to the release packages.
+# Reuse the Windows CI build for packages. Manual dispatch supports older
+# commits whose main CI run produced no artifact or whose artifact expired.
 on:
+  workflow_call:
+    inputs:
+      ref:
+        type: string
+        required: true
+      package:
+        type: boolean
+        required: true
   workflow_dispatch:
     inputs:
       ref:
         description: Full commit SHA to package
         required: true
+      package:
+        description: Upload the installer and portable ZIP
+        type: boolean
+        default: true
 
 permissions:
   contents: read
@@ -35,6 +46,7 @@ jobs:
       - run: flutter pub get --enforce-lockfile
       - run: flutter build windows --no-pub --release
       - name: Package Windows
+        if: inputs.package
         shell: pwsh
         run: |
           $release = 'build/windows/x64/runner/Release'
@@ -57,9 +69,13 @@ jobs:
           & $inno "/DAppVersion=$version" "/O$output" windows/packaging/Maokai.iss
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - uses: actions/upload-artifact@v6
+        if: inputs.package
         with:
           name: maokai-windows-x64
           path: |
             package/Maokai-Windows-x64.zip
             package/Maokai-Windows-x64-Setup.exe
           if-no-files-found: error
+          compression-level: 0
+          overwrite: true
+          retention-days: 7
