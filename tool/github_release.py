@@ -61,7 +61,7 @@ def gh_api(path):
                 raise
         except subprocess.CalledProcessError as error:
             retryable = re.search(
-                r"timeout|connection reset|unexpected EOF|HTTP (?:429|50[0234])",
+                r"timeout|timed out|connection reset|unexpected EOF|HTTP (?:429|50[0234])",
                 error.stderr or "", re.IGNORECASE,
             )
             if attempt == 2 or not retryable:
@@ -435,8 +435,8 @@ def publish_release(tag, wait):
     require_main(commit)
     wait_for_ci(commit, wait)
     require_new_version(tag)
-    tagged = gh_api_or_none(f"repos/{REPO}/commits/{quote(f'refs/tags/{tag}', safe='')}")
-    if tagged and tagged["sha"] != commit:
+    tagged = gh_api_or_none(f"repos/{REPO}/git/ref/tags/{quote(tag, safe='')}")
+    if tagged is not None and commit_sha(f"refs/tags/{tag}") != commit:
         raise ValueError(f"标签 {tag} 未指向已通过 CI 的 {commit[:7]}。")
     run("gh", "release", "edit", tag, "-R", REPO, "--draft=false", "--latest", timeout=45)
     print(f"已发布：https://github.com/{REPO}/releases/tag/{tag}", flush=True)

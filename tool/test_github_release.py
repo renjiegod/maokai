@@ -91,22 +91,36 @@ class ReceiptTest(unittest.TestCase):
 
 
 class PublishGateTest(unittest.TestCase):
-    def test_unfinished_or_failed_main_ci_leaves_the_release_draft(self):
+    def setUp(self):
         assets = [
             {"name": name, "size": 1, "state": "uploaded", "digest": "sha256:" + "0" * 64}
-            for name in [*(name for names in ASSETS.values() for name in names), "SHA256SUMS"]
+            for name in {name for names in ASSETS.values() for name in names} | {"SHA256SUMS"}
         ]
-        draft = {"isDraft": True, "targetCommitish": COMMIT, "assets": assets}
+        self.draft = {"isDraft": True, "targetCommitish": COMMIT, "assets": assets}
+
+    def test_unfinished_or_failed_main_ci_leaves_the_release_draft(self):
         for ci in (None, {"status": "in_progress"}, {"status": "completed", "conclusion": "failure"}):
             with self.subTest(ci=ci):
                 with mock.patch.multiple(github_release, require_main=mock.DEFAULT, release_view=mock.DEFAULT,
                                          main_ci_run=mock.DEFAULT, run=mock.DEFAULT, server_push=mock.DEFAULT) as fakes:
-                    fakes["release_view"].return_value = draft
+                    fakes["release_view"].return_value = self.draft
                     fakes["main_ci_run"].return_value = {"html_url": RUN_URL, **ci} if ci else None
                     with self.assertRaisesRegex(ValueError, "main CI"):
                         github_release.publish_release("v0.3.0", wait=0)
                     fakes["run"].assert_not_called()
                     fakes["server_push"].assert_not_called()
+
+    def test_promotion_allows_a_draft_without_a_git_tag(self):
+        with mock.patch.multiple(github_release, require_main=mock.DEFAULT, require_new_version=mock.DEFAULT,
+                                 main_ci_run=mock.DEFAULT, release_view=mock.DEFAULT, run=mock.DEFAULT,
+                                 gh_api_or_none=mock.DEFAULT, server_push=mock.DEFAULT) as fakes:
+            fakes["release_view"].return_value = self.draft
+            fakes["main_ci_run"].return_value = {"status": "completed", "conclusion": "success", "html_url": RUN_URL}
+            fakes["gh_api_or_none"].return_value = None
+            github_release.publish_release("v0.3.0", wait=0)
+            fakes["gh_api_or_none"].assert_called_once_with(f"repos/{github_release.REPO}/git/ref/tags/v0.3.0")
+            self.assertIn("--draft=false", fakes["run"].call_args.args)
+            fakes["server_push"].assert_called_once_with("v0.3.0", allow_older=False)
 
     def test_ship_stops_at_a_failed_macos_launch_check(self):
         with tempfile.TemporaryDirectory() as folder:
