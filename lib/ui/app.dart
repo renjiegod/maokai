@@ -6,6 +6,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../cloud/cloud_controller.dart';
 import '../cloud/remote.dart';
+import '../cloud/remote_catalog.dart';
 import '../dlna/dlna_player_page.dart';
 import '../dlna/receiver_settings.dart';
 import '../dlna/renderer_service.dart';
@@ -153,6 +154,8 @@ class _MaokaiAppState extends ConsumerState<MaokaiApp> {
             controller: controller,
             account: account,
             television: television,
+            cloud: ref.read(cloudControllerProvider),
+            lock: lock,
           );
         },
       ),
@@ -166,11 +169,15 @@ class _LibraryShell extends StatefulWidget {
     required this.controller,
     required this.account,
     required this.television,
+    required this.cloud,
+    required this.lock,
   });
 
   final AppController controller;
   final EmbyAccount account;
   final bool television;
+  final CloudController cloud;
+  final AppLockController lock;
 
   @override
   State<_LibraryShell> createState() => _LibraryShellState();
@@ -200,6 +207,7 @@ class _LibraryShellState extends State<_LibraryShell> {
   final _opened = <int>{0};
   final _storage = PageStorageBucket();
   final _settingsFocus = FocusNode(debugLabel: '设置导航');
+  RemoteCatalogHost? _catalog;
   int _section = 0;
   int _revision = 0;
   bool _launching = false;
@@ -212,6 +220,18 @@ class _LibraryShellState extends State<_LibraryShell> {
   void initState() {
     super.initState();
     RemotePlayback.instance.launcher = _playFromRemote;
+    if (_television) {
+      _catalog = RemoteCatalogHost(
+        api: _controller.api,
+        activeAccount: () {
+          final active = _controller.account;
+          return mounted && active?.key == _account.key ? active : null;
+        },
+        isLocked: () => widget.lock.loading || widget.lock.locked,
+        open: _openFromRemoteCatalog,
+      );
+      widget.cloud.catalogHost = _catalog;
+    }
     // Continues unfinished downloads and sends progress watched offline.
     unawaited(_controller.downloads.start());
     HomeWidgetLinks.instance.addListener(_openWidgetLink);
@@ -222,6 +242,9 @@ class _LibraryShellState extends State<_LibraryShell> {
   void dispose() {
     if (RemotePlayback.instance.launcher == _playFromRemote) {
       RemotePlayback.instance.launcher = null;
+    }
+    if (_catalog != null && identical(widget.cloud.catalogHost, _catalog)) {
+      widget.cloud.catalogHost = null;
     }
     HomeWidgetLinks.instance.removeListener(_openWidgetLink);
     _settingsFocus.dispose();
@@ -254,6 +277,31 @@ class _LibraryShellState extends State<_LibraryShell> {
       throw RemoteFailure('无法读取影片信息：${error.message}');
     }
     if (!item.isPlayable) throw const RemoteFailure('这个条目不能直接播放。');
+    await _launchRemotePlayer(account, item, position: position);
+  }
+
+  Future<void> _openFromRemoteCatalog(
+    EmbyAccount account,
+    EmbyItem item, {
+    required bool play,
+    required VoidCallback checkReady,
+  }) async {
+    if (play) {
+      await _launchRemotePlayer(account, item, checkReady: checkReady);
+      return;
+    }
+    if (!mounted) throw const RemoteFailure('电视暂时无法打开详情。');
+    checkReady();
+    Navigator.of(context).popUntil((route) => route.isFirst);
+    unawaited(openItem(context, _scope.withAccount(account), item));
+  }
+
+  Future<void> _launchRemotePlayer(
+    EmbyAccount account,
+    EmbyItem item, {
+    Duration? position,
+    VoidCallback? checkReady,
+  }) async {
     var queue = const <EmbyItem>[];
     final seriesId = item.seriesId;
     if (seriesId != null) {
@@ -264,6 +312,7 @@ class _LibraryShellState extends State<_LibraryShell> {
       }
     }
     if (!mounted) throw const RemoteFailure('这台设备暂时无法播放。');
+    checkReady?.call();
     Navigator.of(context).popUntil((route) => route.isFirst);
     unawaited(
       openPlayer(

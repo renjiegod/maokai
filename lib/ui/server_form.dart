@@ -348,6 +348,15 @@ class _ServerFormPageState extends State<ServerFormPage> {
                 controller: widget.controller,
                 television: widget.television,
               ),
+              if (!widget.television)
+                Align(
+                  alignment: Alignment.centerLeft,
+                  child: TextButton.icon(
+                    onPressed: () => openRemoteDevices(context, false),
+                    icon: const Icon(Icons.settings_remote_rounded),
+                    label: const Text('遥控其他设备'),
+                  ),
+                ),
             ],
             if (_routeOnly) ...[
               const SizedBox(height: 9),

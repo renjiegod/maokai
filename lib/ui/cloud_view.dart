@@ -7,10 +7,12 @@ import '../cloud/cloud_api.dart';
 import '../cloud/cloud_controller.dart';
 import '../cloud/cloud_sync.dart';
 import '../cloud/remote.dart';
+import '../cloud/remote_catalog.dart' show remoteCatalogVersion;
 import '../dlna/upnp.dart';
 import '../emby/emby.dart';
 import 'app_controller.dart';
 import 'dlna_view.dart';
+import 'remote_catalog_view.dart';
 import 'theme.dart';
 import 'storage_prompts.dart' show DpadTextField;
 import 'widgets.dart';
@@ -592,10 +594,14 @@ class RemoteDevicesPage extends ConsumerWidget {
           listenable: cloud,
           builder: (context, _) {
             if (!cloud.signedIn) {
-              return const PageMessage(
+              return PageMessage(
                 icon: Icons.cloud_off_rounded,
                 title: '未登录 Maokai 账号',
-                description: '在设置中登录后，才能遥控其他设备。',
+                description: '在手机和电视上登录同一个 Maokai 账号。',
+                action: FilledButton(
+                  onPressed: () => openCloudLogin(context, television),
+                  child: const Text('登录 Maokai 账号'),
+                ),
               );
             }
             if (cloud.connection != CloudConnection.online) {
@@ -725,14 +731,38 @@ class _RemoteControlPageState extends ConsumerState<RemoteControlPage> {
                     title: '设备已离线',
                     description: '等它重新连上 Maokai 服务器后再试。',
                   )
-                : _panel(context, device.state ?? const RemoteState()),
+                : _panel(context, cloud, device),
           ),
         );
       },
     );
   }
 
-  Widget _panel(BuildContext context, RemoteState state) {
+  void _openCatalog(BuildContext context, CloudController cloud) {
+    final navigator = Navigator.of(context);
+    final controls = ModalRoute.of(context);
+    navigator.push<void>(
+      MaterialPageRoute(
+        builder: (_) => RemoteCatalogView(
+          cloud: cloud,
+          deviceId: widget.deviceId,
+          showControls: () =>
+              navigator.popUntil((route) => route == controls || route.isFirst),
+        ),
+      ),
+    );
+  }
+
+  Widget _panel(
+    BuildContext context,
+    CloudController cloud,
+    CloudDevice device,
+  ) {
+    final state = device.state ?? const RemoteState();
+    final canBrowse =
+        cloud.kind != 'tv' &&
+        device.kind == 'tv' &&
+        state.catalogVersion == remoteCatalogVersion;
     final active = state.active;
     final duration = state.duration;
     final position = state.positionAt(DateTime.now());
@@ -745,6 +775,16 @@ class _RemoteControlPageState extends ConsumerState<RemoteControlPage> {
     return ListView(
       padding: const EdgeInsets.fromLTRB(22, 28, 22, 28),
       children: [
+        if (canBrowse) ...[
+          Center(
+            child: FilledButton.tonalIcon(
+              onPressed: () => _openCatalog(context, cloud),
+              icon: const Icon(Icons.video_library_outlined),
+              label: const Text('浏览电视媒体库'),
+            ),
+          ),
+          const SizedBox(height: 24),
+        ],
         Text(
           active ? state.title ?? '未知影片' : '没有在播放',
           textAlign: TextAlign.center,
@@ -830,7 +870,7 @@ class _RemoteControlPageState extends ConsumerState<RemoteControlPage> {
             label: const Text('停止播放'),
           ),
         ),
-        if (!active) ...[
+        if (!active && !canBrowse) ...[
           const SizedBox(height: 24),
           const Text(
             '在影片详情页点击「投放」，即可在这台设备上播放。',

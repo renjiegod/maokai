@@ -14,6 +14,8 @@ class RemoteState {
     this.duration = Duration.zero,
     this.hasPrevious = false,
     this.hasNext = false,
+    this.catalogVersion,
+    this.catalogReady = false,
     this.at,
   });
 
@@ -26,6 +28,8 @@ class RemoteState {
   final Duration duration;
   final bool hasPrevious;
   final bool hasNext;
+  final int? catalogVersion;
+  final bool catalogReady;
 
   /// When the state was received, for extrapolating the position while playing.
   final DateTime? at;
@@ -51,6 +55,8 @@ class RemoteState {
     'durationMs': duration.inMilliseconds,
     'hasPrevious': hasPrevious,
     'hasNext': hasNext,
+    'catalogVersion': ?catalogVersion,
+    if (catalogVersion != null) 'catalogReady': catalogReady,
   };
 
   static RemoteState? fromJson(Object? value, {DateTime? at}) {
@@ -78,6 +84,10 @@ class RemoteState {
       duration: ms('durationMs'),
       hasPrevious: value['hasPrevious'] == true,
       hasNext: value['hasNext'] == true,
+      catalogVersion: value['catalogVersion'] is int
+          ? value['catalogVersion'] as int
+          : null,
+      catalogReady: value['catalogReady'] == true,
       at: at,
     );
   }

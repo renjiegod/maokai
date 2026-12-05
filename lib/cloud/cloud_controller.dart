@@ -17,6 +17,7 @@ import '../updates/update_controller.dart';
 import 'cloud_api.dart';
 import 'cloud_sync.dart';
 import 'remote.dart';
+import 'remote_catalog.dart';
 
 final cloudControllerProvider = Provider<CloudController>((ref) {
   final updates = ref.read(updateControllerProvider);
@@ -58,6 +59,7 @@ class CloudController extends ChangeNotifier {
   final CloudApi api;
   final AppController app;
   final RemotePlayback playback;
+  RemoteCatalogHost? _catalogHost;
   final Future<String?> Function()? appVersion;
   final CredentialStore _secrets;
   final SharedPreferencesAsync? _preferences;
@@ -92,7 +94,7 @@ class CloudController extends ChangeNotifier {
   bool _connecting = false;
   Timer? _reconnect;
   Duration _backoff = const Duration(seconds: 1);
-  final _pending = <String, Completer<void>>{};
+  final _pending = <String, ({String target, Completer<Object?> done})>{};
   RemoteState? _sentState;
   DateTime _sentAt = DateTime.fromMillisecondsSinceEpoch(0);
   Timer? _stateTimer;
@@ -100,6 +102,14 @@ class CloudController extends ChangeNotifier {
   bool _disposed = false;
 
   bool get signedIn => _token != null && user != null;
+
+  RemoteCatalogHost? get catalogHost => _catalogHost;
+
+  set catalogHost(RemoteCatalogHost? host) {
+    if (identical(_catalogHost, host)) return;
+    _catalogHost = host;
+    _sendState();
+  }
 
   String get kind =>
       Platform.isAndroid ? (appFlavor == 'tv' ? 'tv' : 'phone') : 'desktop';
@@ -709,8 +719,8 @@ class CloudController extends ChangeNotifier {
     _frames = null;
     if (socket != null) unawaited(socket.close());
     for (final pending in _pending.values) {
-      if (!pending.isCompleted) {
-        pending.completeError(const RemoteFailure('与 Maokai 服务器的连接已断开。'));
+      if (!pending.done.isCompleted) {
+        pending.done.completeError(const RemoteFailure('与 Maokai 服务器的连接已断开。'));
       }
     }
     _pending.clear();
@@ -768,13 +778,14 @@ class CloudController extends ChangeNotifier {
       case 'command':
         unawaited(_execute(message));
       case 'result':
-        final pending = _pending.remove(message['id']);
-        if (pending != null && !pending.isCompleted) {
+        final pending = _pending[message['id']];
+        if (pending != null && message['from'] == pending.target) {
+          _pending.remove(message['id']);
           if (message['ok'] == true) {
-            pending.complete();
+            pending.done.complete(message['data']);
           } else {
             final text = message['message'];
-            pending.completeError(
+            pending.done.completeError(
               RemoteFailure(
                 text is String && text.isNotEmpty ? text : '目标设备未能执行指令。',
               ),
@@ -784,8 +795,8 @@ class CloudController extends ChangeNotifier {
       case 'error':
         final pending = _pending.remove(message['id']);
         final text = message['message'];
-        if (pending != null && !pending.isCompleted) {
-          pending.completeError(
+        if (pending != null) {
+          pending.done.completeError(
             RemoteFailure(text is String ? text : '遥控指令发送失败。'),
           );
         }
@@ -809,24 +820,45 @@ class CloudController extends ChangeNotifier {
     final id = message['id'];
     final from = message['from'];
     final command = message['command'];
-    if (id is! String || from is! String || command is! String) return;
-    final args = message['args'];
-    var ok = true;
-    var text = '';
-    try {
-      await playback.execute(command, {
-        if (args is Map)
-          for (final entry in args.entries) '${entry.key}': entry.value,
-      });
-    } on RemoteFailure catch (failure) {
-      ok = false;
-      text = failure.message;
-    } catch (error, stack) {
-      ok = false;
-      final failure = recordFailure(error, stack, operation: '执行遥控指令');
-      text = failure.message;
+    final socket = _socket;
+    final token = _token;
+    if (id is! String ||
+        from is! String ||
+        command is! String ||
+        token == null) {
+      return;
     }
-    _send({'type': 'result', 'id': id, 'to': from, 'ok': ok, 'message': text});
+    final rawArgs = message['args'];
+    final args = {if (rawArgs is Map<String, Object?>) ...rawArgs};
+    Map<String, Object?>? data;
+    String? errorMessage;
+    try {
+      final catalogCommand = RemoteCatalogCommand.byName[command];
+      if (catalogCommand == null) {
+        await playback.execute(command, args);
+      } else {
+        final host = catalogHost;
+        if (host == null) throw const RemoteFailure('目标设备尚未打开 Emby 媒体库。');
+        data = await host.execute(catalogCommand, args);
+      }
+    } on RemoteFailure catch (failure) {
+      errorMessage = failure.message;
+    } catch (error, stack) {
+      final failure = recordFailure(error, stack, operation: '执行遥控指令');
+      errorMessage = failure.message;
+    }
+    if (_socket != socket || _token != token) return;
+    final replyMessage = errorMessage ?? '';
+    _send({
+      'type': 'result',
+      'id': id,
+      'to': from,
+      'ok': errorMessage == null,
+      'message': utf8.encode(replyMessage).length <= 512
+          ? replyMessage
+          : String.fromCharCodes(replyMessage.runes.take(128)),
+      'data': ?data,
+    });
   }
 
   /// Sends [command] to another device and waits for it to finish.
@@ -835,22 +867,43 @@ class CloudController extends ChangeNotifier {
     String command, [
     Map<String, Object?> args = const {},
   ]) async {
+    await _request(target, command, args);
+  }
+
+  Future<Map<String, Object?>> requestCatalog(
+    String target,
+    RemoteCatalogCommand command,
+    Map<String, Object?> args,
+  ) async {
+    final data = await _request(target, command.name, args);
+    if (data is Map<String, Object?>) return data;
+    throw const RemoteFailure('遥控服务器未返回媒体资料，请确认服务端已更新。');
+  }
+
+  Future<Object?> _request(
+    String target,
+    String command,
+    Map<String, Object?> args,
+  ) async {
     if (_socket == null) {
       throw const RemoteFailure('未连接 Maokai 服务器，请稍后重试。');
     }
     final id = const Uuid().v4();
-    final done = Completer<void>();
-    _pending[id] = done;
-    _send({
-      'type': 'command',
-      'id': id,
-      'to': target,
-      'command': command,
-      if (args.isNotEmpty) 'args': args,
-    });
+    final done = Completer<Object?>();
+    _pending[id] = (target: target, done: done);
     try {
-      await done.future.timeout(
-        command == 'playItem' ? _commandTimeout * 2 : _commandTimeout,
+      _send({
+        'type': 'command',
+        'id': id,
+        'to': target,
+        'command': command,
+        if (args.isNotEmpty) 'args': args,
+      });
+      return await done.future.timeout(
+        command == 'playItem' ||
+                RemoteCatalogCommand.byName.containsKey(command)
+            ? _commandTimeout * 2
+            : _commandTimeout,
       );
     } on TimeoutException {
       throw const RemoteFailure('目标设备没有响应。');
@@ -884,7 +937,16 @@ class CloudController extends ChangeNotifier {
     final state = playback.state;
     _sentState = state;
     _sentAt = DateTime.now();
-    _send({'type': 'state', 'state': state.toJson()});
+    _send({
+      'type': 'state',
+      'state': {
+        ...state.toJson(),
+        if (kind == 'tv') ...{
+          'catalogVersion': remoteCatalogVersion,
+          'catalogReady': catalogHost != null,
+        },
+      },
+    });
   }
 
   @override

@@ -292,6 +292,8 @@ void main() {
         position: Duration(seconds: 10),
         duration: Duration(seconds: 15),
         hasNext: true,
+        catalogVersion: 1,
+        catalogReady: true,
       );
       final received = RemoteState.fromJson(
         jsonDecode(jsonEncode(sent.toJson())),
@@ -299,6 +301,8 @@ void main() {
       )!;
       expect(received.title, '电影');
       expect(received.hasNext, isTrue);
+      expect(received.catalogVersion, 1);
+      expect(received.catalogReady, isTrue);
       expect(
         received.positionAt(at.add(const Duration(seconds: 3))),
         const Duration(seconds: 13),
