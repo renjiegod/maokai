@@ -11,6 +11,7 @@ import 'package:uuid/uuid.dart';
 
 import '../diagnostics.dart';
 import '../emby/emby.dart';
+import '../network/global_proxy.dart';
 import '../security/credential_store.dart';
 import '../ui/app_controller.dart';
 import '../updates/update_controller.dart';
@@ -48,7 +49,9 @@ class CloudController extends ChangeNotifier {
   }) : _secrets = CredentialStore(
          secureStorage ?? const FlutterSecureStorage(),
        ),
-       playback = playback ?? RemotePlayback.instance;
+       playback = playback ?? RemotePlayback.instance {
+    globalProxy.addListener(_onProxyChanged);
+  }
 
   static const _tokenKey = 'maokai_cloud_token';
   static const _userKey = 'maokai_cloud_user';
@@ -653,6 +656,14 @@ class CloudController extends ChangeNotifier {
     unawaited(_runSync());
   }
 
+  void _onProxyChanged() {
+    if (!signedIn || _disposed) return;
+    _closeSocket();
+    peers = const {};
+    _backoff = const Duration(seconds: 1);
+    unawaited(_connect());
+  }
+
   Future<void> _connect() async {
     final token = _token;
     if (token == null || _socket != null || _connecting || _disposed) return;
@@ -660,12 +671,17 @@ class CloudController extends ChangeNotifier {
     _reconnect?.cancel();
     connection = CloudConnection.connecting;
     _changed();
+    final proxyRevision = globalProxy.revision;
+    final client = globalProxy.httpClient();
     try {
       final socket = await WebSocket.connect(
         api.webSocketUri.toString(),
         headers: {'authorization': 'Bearer $token'},
+        customClient: client,
       ).timeout(const Duration(seconds: 15));
-      if (_disposed || _token != token) {
+      if (_disposed ||
+          _token != token ||
+          proxyRevision != globalProxy.revision) {
         unawaited(socket.close());
         return;
       }
@@ -682,6 +698,7 @@ class CloudController extends ChangeNotifier {
       _sentState = null;
       _sendState();
     } catch (error) {
+      if (proxyRevision != globalProxy.revision) return;
       connection = CloudConnection.offline;
       if ('$error'.contains('401')) {
         try {
@@ -697,8 +714,10 @@ class CloudController extends ChangeNotifier {
       }
       _scheduleReconnect();
     } finally {
+      client.close(force: true);
       _connecting = false;
       _changed();
+      if (proxyRevision != globalProxy.revision) unawaited(_connect());
     }
   }
 
@@ -952,6 +971,7 @@ class CloudController extends ChangeNotifier {
   @override
   void dispose() {
     _disposed = true;
+    globalProxy.removeListener(_onProxyChanged);
     app.removeListener(_scheduleLocalCheck);
     playback.removeListener(_onPlaybackChanged);
     _lifecycle?.dispose();

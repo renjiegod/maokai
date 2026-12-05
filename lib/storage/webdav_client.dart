@@ -6,6 +6,7 @@ import 'package:flutter/foundation.dart';
 import 'package:xml/xml.dart';
 
 import '../emby/emby.dart';
+import '../network/global_proxy.dart';
 import 'storage_client.dart';
 import 'storage_models.dart';
 import 'stream_server.dart';
@@ -105,7 +106,7 @@ class WebDavClient extends ProxiedStorageClient {
     StorageEntry file, {
     List<StorageEntry> subtitles = const [],
   }) {
-    final http = _http ??= HttpClient()
+    final http = _http ??= globalProxy.httpClient()
       ..connectionTimeout = const Duration(seconds: 12);
     StreamSource source(StorageEntry entry) => HttpStreamSource(
       http,

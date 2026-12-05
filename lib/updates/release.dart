@@ -5,6 +5,8 @@ import 'package:crypto/crypto.dart';
 import 'package:dio/dio.dart';
 import 'package:path/path.dart' as p;
 
+import '../network/global_proxy.dart';
+
 class UpdateRelease {
   const UpdateRelease({
     required this.version,
@@ -231,7 +233,7 @@ class UpdateClient {
     this.retryDelay = const Duration(seconds: 2),
   }) : _dio =
            dio ??
-           Dio(
+           globalProxy.dio(
              BaseOptions(
                connectTimeout: const Duration(seconds: 12),
                receiveTimeout: const Duration(seconds: 30),

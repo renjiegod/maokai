@@ -3,6 +3,7 @@ import 'dart:io';
 import 'package:dio/dio.dart';
 
 import '../emby/emby.dart';
+import '../network/global_proxy.dart';
 import 'storage_client.dart';
 import 'storage_models.dart';
 import 'stream_server.dart';
@@ -122,7 +123,7 @@ class AListClient extends ProxiedStorageClient {
     StorageEntry file, {
     List<StorageEntry> subtitles = const [],
   }) async {
-    final http = _http ??= HttpClient()
+    final http = _http ??= globalProxy.httpClient()
       ..connectionTimeout = const Duration(seconds: 12);
     // A fresh look-up gives the current signature and size.
     final info = await _unlocked(

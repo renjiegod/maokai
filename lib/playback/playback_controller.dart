@@ -5,6 +5,7 @@ import 'package:flutter/foundation.dart';
 
 import '../diagnostics.dart';
 import '../emby/emby.dart';
+import '../network/global_proxy.dart';
 import 'direct_media.dart';
 import 'playback_plan.dart';
 import 'player_engine.dart';
@@ -572,7 +573,7 @@ class PlaybackController extends ChangeNotifier {
             diagnosticId: id,
             url: negotiated.url,
             route: media == null
-                ? attemptAccount.route
+                ? globalProxy.routeFor(attemptAccount.route)
                 : EmbyRoute(baseUri: media.url),
             headers:
                 media?.headers ??
@@ -818,7 +819,7 @@ class PlaybackController extends ChangeNotifier {
   }
 
   Map<String, Object?> get _playbackContext => {
-    ...account.route.diagnosticContext,
+    ...globalProxy.routeFor(account.route).diagnosticContext,
     'engine': engine.runtimeType.toString(),
     'generation': _generation,
     'delivery': ?plan?.mode.name,

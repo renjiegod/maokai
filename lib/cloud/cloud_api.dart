@@ -3,6 +3,8 @@ import 'dart:io';
 
 import 'package:dio/dio.dart';
 
+import '../network/global_proxy.dart';
+
 import 'remote.dart';
 
 /// maokai-server base URL. Builds can point elsewhere with
@@ -180,7 +182,7 @@ class CloudApi {
     : base = cloudBaseUri(baseUrl),
       _dio =
           dio ??
-          Dio(
+          globalProxy.dio(
             BaseOptions(
               connectTimeout: const Duration(seconds: 10),
               sendTimeout: const Duration(seconds: 20),

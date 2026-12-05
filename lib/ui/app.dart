@@ -13,6 +13,7 @@ import '../dlna/renderer_service.dart';
 import '../playback/playback_remote.dart';
 import '../emby/emby.dart';
 import '../home_widget/continue_watching.dart';
+import '../network/global_proxy.dart';
 import '../security/app_lock.dart';
 import '../updates/update_controller.dart';
 import 'app_controller.dart';
@@ -596,11 +597,18 @@ class _LibraryShellState extends State<_LibraryShell> {
                               overflow: TextOverflow.ellipsis,
                               maxLines: 1,
                             ),
-                            Text(
-                              _account.route.proxy == null ? '直连' : 'HTTP 代理',
-                              style: const TextStyle(
-                                fontSize: 11,
-                                color: MaokaiColors.muted,
+                            ListenableBuilder(
+                              listenable: globalProxy,
+                              builder: (context, _) => Text(
+                                globalProxy.active != null
+                                    ? '全局代理'
+                                    : _account.route.proxy == null
+                                    ? '直连'
+                                    : 'HTTP 代理',
+                                style: const TextStyle(
+                                  fontSize: 11,
+                                  color: MaokaiColors.muted,
+                                ),
                               ),
                             ),
                           ],

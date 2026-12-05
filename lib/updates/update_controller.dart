@@ -1,5 +1,6 @@
 import 'dart:io';
 
+import 'package:dio/dio.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -8,6 +9,7 @@ import 'package:path_provider/path_provider.dart';
 
 import '../cloud/cloud_api.dart';
 import '../diagnostics.dart';
+import '../network/global_proxy.dart';
 import 'release.dart';
 
 final updateControllerProvider = Provider<UpdateController>((ref) {
@@ -279,6 +281,8 @@ class UpdateController extends ChangeNotifier {
       stackTrace: stack,
       context: {
         'installedVersion': ?version,
+        if (globalProxy.active != null) 'route': 'global_http_proxy',
+        if (error is DioException) 'transportCode': error.type.name,
         'targetVersion': ?release?.version,
         'installPhase': ?installing?.name,
       },

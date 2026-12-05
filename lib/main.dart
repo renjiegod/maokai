@@ -8,6 +8,7 @@ import 'package:window_manager/window_manager.dart';
 
 import 'diagnostics.dart';
 import 'emby/models.dart';
+import 'network/global_proxy.dart';
 import 'ui/app.dart';
 import 'ui/widgets.dart';
 
@@ -44,6 +45,7 @@ Future<void> _start() async {
       await windowManager.setMinimumSize(const Size(680, 480));
       await windowManager.setTitle('Maokai');
     }
+    await globalProxy.load();
     runApp(const ProviderScope(child: MaokaiApp()));
   } catch (error, stack) {
     final failure = recordFailure(

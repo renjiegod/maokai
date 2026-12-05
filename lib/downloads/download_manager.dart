@@ -11,6 +11,7 @@ import 'package:path_provider/path_provider.dart';
 
 import '../diagnostics.dart';
 import '../emby/emby.dart';
+import '../network/global_proxy.dart';
 import '../playback/subtitle_cues.dart' show isTextSubtitleCodec;
 import 'download_models.dart';
 import 'download_repository.dart';
@@ -943,7 +944,7 @@ class DownloadManager extends ChangeNotifier {
     int offset,
     CancelToken cancel,
   ) async {
-    final dio = _client(account.route);
+    final dio = _client(globalProxy.routeFor(account.route));
     var target = uri;
     var trusted = true;
     for (var hop = 0; hop <= 5; hop++) {

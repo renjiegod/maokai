@@ -7,7 +7,8 @@ import '../emby/emby.dart';
 import 'app_controller.dart';
 import 'cloud_view.dart';
 import 'nearby_videos_view.dart';
-import 'storage_prompts.dart' show DpadTextField;
+import 'global_proxy_view.dart';
+import 'tv_field_editor.dart';
 import 'theme.dart';
 import 'update_view.dart';
 import 'widgets.dart';
@@ -213,7 +214,7 @@ class _ServerFormPageState extends State<ServerFormPage> {
             : () async {
                 final value = await showDialog<String>(
                   context: context,
-                  builder: (_) => _TvFieldEditor(
+                  builder: (_) => TvFieldEditor(
                     label: label,
                     initial: controller.text,
                     hint: hint,
@@ -343,7 +344,8 @@ class _ServerFormPageState extends State<ServerFormPage> {
             ],
             Text(title, style: Theme.of(context).textTheme.headlineMedium),
             if (widget.initial) ...[
-              const UpdateEntry(),
+              UpdateEntry(television: widget.television),
+              GlobalProxyEntry(television: widget.television),
               NearbyVideosEntry(
                 controller: widget.controller,
                 television: widget.television,
@@ -472,69 +474,6 @@ class _ServerFormPageState extends State<ServerFormPage> {
         ),
       ),
     ),
-  );
-}
-
-class _TvFieldEditor extends StatefulWidget {
-  const _TvFieldEditor({
-    required this.label,
-    required this.initial,
-    required this.hint,
-    required this.secret,
-    required this.keyboard,
-    required this.inputFormatters,
-  });
-
-  final String label;
-  final String initial;
-  final String? hint;
-  final bool secret;
-  final TextInputType? keyboard;
-  final List<TextInputFormatter>? inputFormatters;
-
-  @override
-  State<_TvFieldEditor> createState() => _TvFieldEditorState();
-}
-
-class _TvFieldEditorState extends State<_TvFieldEditor> {
-  late final _input = TextEditingController(text: widget.initial);
-
-  @override
-  void dispose() {
-    _input.dispose();
-    super.dispose();
-  }
-
-  void _accept() => Navigator.of(context).pop(_input.text);
-
-  @override
-  Widget build(BuildContext context) => AlertDialog(
-    title: Text(widget.label),
-    content: SizedBox(
-      width: 440,
-      // Once Back hides the keyboard, down reaches 取消 and 完成.
-      child: DpadTextField(
-        child: TextField(
-          controller: _input,
-          autofocus: true,
-          obscureText: widget.secret,
-          enableSuggestions: !widget.secret,
-          autocorrect: false,
-          keyboardType: widget.keyboard,
-          inputFormatters: widget.inputFormatters,
-          textInputAction: TextInputAction.done,
-          onSubmitted: (_) => _accept(),
-          decoration: InputDecoration(hintText: widget.hint),
-        ),
-      ),
-    ),
-    actions: [
-      TextButton(
-        onPressed: () => Navigator.of(context).pop(),
-        child: const Text('取消'),
-      ),
-      FilledButton(onPressed: _accept, child: const Text('完成')),
-    ],
   );
 }
 

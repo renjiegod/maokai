@@ -2,11 +2,13 @@ import 'package:dio/dio.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../emby/emby.dart';
+import '../network/global_proxy.dart';
 import 'widgets.dart';
 
 String connectionRouteLabel(EmbyRoute route) {
   final proxy = route.proxy;
-  return proxy == null ? '直连' : 'HTTP 代理 · ${proxy.host}:${proxy.port}';
+  final saved = proxy == null ? '直连' : 'HTTP 代理 · ${proxy.host}:${proxy.port}';
+  return globalProxy.active == null ? saved : '全局代理 · $saved';
 }
 
 typedef _RouteProbe = ({EmbyRoute route, Future<Duration> latency});
@@ -46,6 +48,7 @@ class _ConnectionRoutesState extends State<ConnectionRoutes> {
   @override
   void initState() {
     super.initState();
+    globalProxy.addListener(_onProxyChanged);
     _refresh();
   }
 
@@ -59,6 +62,10 @@ class _ConnectionRoutesState extends State<ConnectionRoutes> {
         widget.revision != oldWidget.revision) {
       _refresh();
     }
+  }
+
+  void _onProxyChanged() {
+    if (widget.active) setState(_refresh);
   }
 
   void _cancelProbes() {
@@ -185,7 +192,9 @@ class _ConnectionRoutesState extends State<ConnectionRoutes> {
       isThreeLine: true,
       selected: selected,
       leading: Icon(
-        route.proxy == null ? Icons.language : Icons.lan_outlined,
+        globalProxy.routeFor(route).proxy == null
+            ? Icons.language
+            : Icons.lan_outlined,
         color: colors.primary,
       ),
       title: Text(
@@ -243,6 +252,7 @@ class _ConnectionRoutesState extends State<ConnectionRoutes> {
 
   @override
   void dispose() {
+    globalProxy.removeListener(_onProxyChanged);
     _cancelProbes();
     super.dispose();
   }

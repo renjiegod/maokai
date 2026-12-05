@@ -3,6 +3,8 @@ import 'dart:convert';
 import 'dart:io';
 import 'dart:typed_data';
 
+import '../network/global_proxy.dart';
+
 /// A desktop browser identity, for sites that turn other clients away.
 const desktopUserAgent =
     'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 '
@@ -108,10 +110,10 @@ class IoWebClient implements WebClient {
   IoWebClient({this._timeout = const Duration(seconds: 20)});
 
   final Duration _timeout;
-  late final HttpClient _client = HttpClient()
-    ..connectionTimeout = const Duration(seconds: 12)
-    ..findProxy = ((_) => 'DIRECT')
-    ..userAgent = desktopUserAgent;
+  late final HttpClient _client =
+      globalProxy.httpClient(directWhenDisabled: true)
+        ..connectionTimeout = const Duration(seconds: 12)
+        ..userAgent = desktopUserAgent;
 
   @override
   Future<WebResponse> get(

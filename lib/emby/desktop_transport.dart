@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:io';
 
+import '../network/global_proxy.dart';
 import 'models.dart';
 
 /// Creates the desktop HTTP client for metadata and for the media relay.
@@ -8,32 +9,7 @@ HttpClient createDesktopHttpClient(EmbyRoute route) {
   final proxy = route.proxy;
   if (proxy == null) return HttpClient()..findProxy = (_) => 'DIRECT';
 
-  proxy.validate();
-  final username = proxy.username;
-  final password = proxy.password;
-  final hasCredentials = username != null || password != null;
-  if (hasCredentials &&
-      (username == null ||
-          username.isEmpty ||
-          password == null ||
-          password.isEmpty ||
-          _unsupportedCredential(username) ||
-          _unsupportedCredential(password))) {
-    throw const EmbyException(
-      EmbyErrorKind.invalidAddress,
-      '桌面 HTTP Basic 代理需要非空用户名和密码。凭据不能包含分号、控制字符或前后空白。',
-    );
-  }
-
-  final host = proxy.host;
-  final authority = host.contains(':') && !host.startsWith('[')
-      ? '[$host]:${proxy.port}'
-      : '$host:${proxy.port}';
-  // dart:io sends CONNECT credentials directly from the proxy directive.
-  // The directive belongs to this client only and must stay out of logs.
-  final directive = hasCredentials
-      ? 'PROXY $username:$password@$authority'
-      : 'PROXY $authority';
+  final directive = httpProxyDirective(proxy);
   return HttpClient()..findProxy = (_) => directive;
 }
 
@@ -72,6 +48,3 @@ EmbyException? desktopTransportFailure(Object? error, {required bool proxied}) {
   }
   return null;
 }
-
-bool _unsupportedCredential(String value) =>
-    value.trim() != value || RegExp(r'[;\x00-\x1f\x7f]').hasMatch(value);

@@ -11,6 +11,7 @@ import 'cloud_view.dart';
 import 'connection_routes.dart';
 import 'dlna_view.dart';
 import 'downloads_view.dart';
+import 'global_proxy_view.dart';
 import 'home_libraries.dart';
 import 'server_form.dart';
 import 'theme.dart';
@@ -205,6 +206,7 @@ class _SettingsViewState extends State<SettingsView> {
             label: const Text('添加线路'),
           ),
           children: [
+            GlobalProxyEntry(television: widget.television),
             ConnectionRoutes(
               api: _controller.api,
               store: _controller.store,

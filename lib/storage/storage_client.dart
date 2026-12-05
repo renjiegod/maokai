@@ -3,6 +3,7 @@ import 'dart:io';
 import 'package:dio/dio.dart';
 
 import '../emby/emby.dart';
+import '../network/global_proxy.dart';
 import 'storage_models.dart';
 import 'stream_server.dart';
 
@@ -148,7 +149,7 @@ String uriHost(String host) => host.startsWith('[') && host.endsWith(']')
     ? host.substring(1, host.length - 1)
     : host;
 
-Dio storageDio() => Dio(
+Dio storageDio() => globalProxy.dio(
   BaseOptions(
     connectTimeout: const Duration(seconds: 10),
     sendTimeout: const Duration(seconds: 15),

@@ -6,6 +6,7 @@ import 'package:flutter/foundation.dart';
 
 import '../diagnostics.dart';
 import '../emby/emby.dart';
+import '../network/global_proxy.dart';
 import '../ui/client_preferences.dart';
 import 'bif.dart';
 import 'playback_controller.dart';
@@ -189,7 +190,7 @@ class SeekThumbnails extends ChangeNotifier {
     final revision = _revision;
     final account = player.account;
     _route = account.route;
-    final context = account.route.diagnosticContext;
+    final context = globalProxy.routeFor(account.route).diagnosticContext;
     final token = CancelToken();
     _request = token;
     try {

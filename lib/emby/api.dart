@@ -5,6 +5,7 @@ import 'dart:typed_data';
 import 'package:dio/dio.dart';
 
 import '../diagnostics.dart';
+import '../network/global_proxy.dart';
 import 'maintenance.dart';
 import 'models.dart';
 import 'query.dart';
@@ -1326,7 +1327,7 @@ class EmbyApi {
       <(String, String, String?), Future<Duration>>{};
 
   Future<void> _verifyRestoredRoute(EmbyAccount account) async {
-    final route = account.route;
+    final route = globalProxy.routeFor(account.route);
     final key = (account.serverId, route.key, route.proxy?.password);
     final probe = _verifiedRestoredRoutes.putIfAbsent(
       key,
@@ -1389,7 +1390,7 @@ class EmbyApi {
     bool ignoreNotFound = false,
   }) async {
     final elapsed = Stopwatch()..start();
-    var effectiveRoute = route;
+    var effectiveRoute = globalProxy.routeFor(route);
     var stage = 'prepare_request';
     var redirects = 0;
     EmbyTransportResponse? received;
@@ -1464,7 +1465,7 @@ class EmbyApi {
                   : publicBase;
               final publicRoute = EmbyRoute(
                 baseUri: allowedBase,
-                proxy: route.proxy,
+                proxy: effectiveRoute.proxy,
               );
               if (publicRoute.allows(next)) effectiveRoute = publicRoute;
             }

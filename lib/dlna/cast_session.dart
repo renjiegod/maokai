@@ -6,6 +6,7 @@ import 'package:flutter/foundation.dart';
 import '../cloud/remote.dart';
 import '../diagnostics.dart';
 import '../emby/emby.dart';
+import '../network/global_proxy.dart';
 import '../playback/desktop_media_source.dart';
 import '../playback/playback_plan.dart';
 import '../playback/session_reporter.dart';
@@ -252,7 +253,8 @@ class DlnaCastSession extends ChangeNotifier implements RemotePlayable {
       stage = 'stream_url';
       final media = _withExtension(negotiated);
       final rendererHost = device.location.host;
-      final relay = account.route.proxy != null || media.scheme == 'https';
+      final route = globalProxy.routeFor(account.route);
+      final relay = route.proxy != null || media.scheme == 'https';
       viaRelay = relay;
       final Uri url;
       if (relay) {
@@ -273,7 +275,7 @@ class DlnaCastSession extends ChangeNotifier implements RemotePlayable {
           );
         }
         final source = DesktopMediaSource(
-          route: account.route,
+          route: route,
           headers: api.mediaHeaders(account, media),
           diagnosticId: id,
           bindAddress: InternetAddress.anyIPv4,

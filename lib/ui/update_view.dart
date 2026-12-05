@@ -5,6 +5,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../updates/update_controller.dart';
+import 'global_proxy_view.dart';
 import 'theme.dart';
 import 'widgets.dart';
 
@@ -102,6 +103,10 @@ class _UpdatePageState extends ConsumerState<_UpdatePage> {
                       Text(
                         'Maokai ${updates.version ?? ''}'.trimRight(),
                         style: Theme.of(context).textTheme.headlineSmall,
+                      ),
+                      GlobalProxyEntry(
+                        television: widget.television,
+                        enabled: !busy,
                       ),
                       if (status != null) ...[
                         const SizedBox(height: 12),
