@@ -100,12 +100,14 @@ class EmbyStore {
     return _accounts(syncOwner: owner);
   });
 
-  Future<EmbyAccount?> activeAccount() => _queued(() async {
+  Future<EmbyAccount?> activeAccount() => _queued(_activeAccount);
+
+  Future<EmbyAccount?> _activeAccount() async {
     final current = await _setting('active_account');
     final available = await _accounts();
     return available.where((account) => account.key == current).firstOrNull ??
         available.firstOrNull;
-  });
+  }
 
   Future<void> saveAccount(EmbyAccount account, {int? syncOwner}) => _queued(
     () => _saveAccount(account, [account.route], syncOwner, activate: true),
@@ -247,21 +249,42 @@ class EmbyStore {
     return (account: account, routes: [...saved, ...missing]);
   });
 
-  Future<void> setActive(EmbyAccount account) => _queued(() async {
-    await _database.transaction(() async {
-      if (!await _accountExists(account) ||
-          !await _routeExists(account.serverId, account.route.key)) {
-        throw const EmbyException(EmbyErrorKind.notFound, '找不到这个已保存的账号或连接线路。');
-      }
-      await _database.customStatement(
-        '''
+  Future<void> setActive(EmbyAccount account) => _setActive(account);
+
+  Future<void> selectSavedRoute(
+    EmbyAccount account, {
+    required String expectedRoute,
+  }) => _setActive(account, expectedRoute: expectedRoute);
+
+  Future<void> _setActive(EmbyAccount account, {String? expectedRoute}) =>
+      _queued(() async {
+        await _database.transaction(() async {
+          if (expectedRoute != null) {
+            final current = await _activeAccount();
+            if (current?.key != account.key ||
+                current?.route.key != expectedRoute) {
+              throw const EmbyException(
+                EmbyErrorKind.invalidInput,
+                '当前账号或线路已变更，请刷新设置后重试。',
+              );
+            }
+          }
+          if (!await _accountExists(account) ||
+              !await _routeExists(account.serverId, account.route.key)) {
+            throw const EmbyException(
+              EmbyErrorKind.notFound,
+              '找不到这个已保存的账号或连接线路。',
+            );
+          }
+          await _database.customStatement(
+            '''
         UPDATE emby_accounts SET route_id = ? WHERE server_id = ? AND user_id = ?
       ''',
-        [account.route.key, account.serverId, account.userId],
-      );
-      await _setSetting('active_account', account.key);
-    });
-  });
+            [account.route.key, account.serverId, account.userId],
+          );
+          await _setSetting('active_account', account.key);
+        });
+      });
 
   Future<void> removeAccount(EmbyAccount account) => _queued(() async {
     final unusedRouteIds = <String>[];

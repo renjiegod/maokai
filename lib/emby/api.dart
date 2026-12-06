@@ -1390,6 +1390,7 @@ class EmbyApi {
     bool ignoreNotFound = false,
   }) async {
     final elapsed = Stopwatch()..start();
+    final proxyRevision = globalProxy.revision;
     var effectiveRoute = globalProxy.routeFor(route);
     var stage = 'prepare_request';
     var redirects = 0;
@@ -1484,6 +1485,17 @@ class EmbyApi {
           (error.kind == EmbyErrorKind.cancelled ||
               (ignoreNotFound && error.kind == EmbyErrorKind.notFound))) {
         rethrow;
+      }
+      if (proxyRevision == globalProxy.revision &&
+          globalProxy.active != null &&
+          error is EmbyException &&
+          const {
+            EmbyErrorKind.proxyUnreachable,
+            EmbyErrorKind.proxyAuth,
+            EmbyErrorKind.network,
+            EmbyErrorKind.timeout,
+          }.contains(error.kind)) {
+        globalProxy.checkAfterFailure();
       }
       _throwFailure(
         error,

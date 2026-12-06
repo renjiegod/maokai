@@ -6,6 +6,7 @@ import '../diagnostics.dart';
 import '../emby/emby.dart';
 import 'app_controller.dart';
 import 'cloud_view.dart';
+import 'diagnostic_reporting_view.dart';
 import 'nearby_videos_view.dart';
 import 'global_proxy_view.dart';
 import 'tv_field_editor.dart';
@@ -346,6 +347,7 @@ class _ServerFormPageState extends State<ServerFormPage> {
             if (widget.initial) ...[
               UpdateEntry(television: widget.television),
               GlobalProxyEntry(television: widget.television),
+              DiagnosticReportingEntry(television: widget.television),
               NearbyVideosEntry(
                 controller: widget.controller,
                 television: widget.television,

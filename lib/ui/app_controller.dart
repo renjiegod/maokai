@@ -9,6 +9,7 @@ import '../downloads/download_manager.dart';
 import '../downloads/download_repository.dart';
 import '../emby/emby.dart';
 import '../metadata/ratings.dart';
+import '../network/global_proxy.dart';
 import '../playback/engine_factory.dart';
 import 'admin_access.dart';
 import 'client_preferences.dart';
@@ -41,7 +42,10 @@ class AppController extends ChangeNotifier {
     this._downloads,
     ExternalRatings? ratings,
   }) : preferences = preferences ?? ClientPreferences(),
-       ratings = ratings ?? ExternalRatings();
+       ratings = ratings ?? ExternalRatings() {
+    globalProxy.addListener(_networkChanged);
+    globalProxy.connection.addListener(_proxyConnectionChanged);
+  }
 
   final EmbyApi api;
   final EmbyStore store;
@@ -81,6 +85,7 @@ class AppController extends ChangeNotifier {
   AppDiagnostic? startupError;
   int connectionVersion = 0;
   bool _disposed = false;
+  ProxyConnection _proxyConnection = globalProxy.connection.value;
 
   void _changed() {
     if (!_disposed) notifyListeners();
@@ -126,9 +131,29 @@ class AppController extends ChangeNotifier {
     await _activate(authenticated);
   }
 
-  Future<void> select(EmbyAccount selected) async {
-    await store.setActive(selected);
-    await _activate(selected);
+  Future<void> select(EmbyAccount selected, {String? expectedRoute}) async {
+    if (expectedRoute == null) {
+      await store.setActive(selected);
+      await _activate(selected);
+    } else {
+      await store.selectSavedRoute(selected, expectedRoute: expectedRoute);
+      await refreshAccounts();
+    }
+  }
+
+  void _networkChanged() {
+    if (account == null) return;
+    connectionVersion++;
+    _changed();
+  }
+
+  void _proxyConnectionChanged() {
+    final previous = _proxyConnection;
+    _proxyConnection = globalProxy.connection.value;
+    if (previous == ProxyConnection.reconnecting &&
+        _proxyConnection == ProxyConnection.reachable) {
+      _networkChanged();
+    }
   }
 
   Future<void> _activate(EmbyAccount selected) async {
@@ -192,6 +217,8 @@ class AppController extends ChangeNotifier {
   @override
   void dispose() {
     _disposed = true;
+    globalProxy.removeListener(_networkChanged);
+    globalProxy.connection.removeListener(_proxyConnectionChanged);
     _downloads?.dispose();
     administrators.dispose();
     api.close();

@@ -1,10 +1,18 @@
 import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
+import '../cloud/remote.dart';
 import '../emby/models.dart';
 import '../network/global_proxy.dart';
 import 'tv_field_editor.dart';
 import 'widgets.dart';
+
+String proxyConnectionLabel(ProxyConnection state) => switch (state) {
+  ProxyConnection.disabled => '已关闭',
+  ProxyConnection.checking => '正在检测',
+  ProxyConnection.reachable => '已连接',
+  ProxyConnection.reconnecting => '自动重连中',
+};
 
 class GlobalProxyEntry extends StatelessWidget {
   const GlobalProxyEntry({
@@ -18,49 +26,80 @@ class GlobalProxyEntry extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) => ListenableBuilder(
-    listenable: globalProxy,
+    listenable: Listenable.merge([globalProxy, globalProxy.connection]),
     builder: (context, _) {
       final proxy = globalProxy.active;
+      final status = proxyConnectionLabel(globalProxy.connection.value);
       return ListTile(
         contentPadding: EdgeInsets.zero,
         leading: const Icon(Icons.lan_outlined),
         title: const Text('全局 HTTP 代理'),
-        subtitle: Text(proxy == null ? '已关闭' : '${proxy.host}:${proxy.port}'),
+        subtitle: Text(
+          proxy == null ? status : '${proxy.host}:${proxy.port} · $status',
+        ),
         trailing: const Icon(Icons.chevron_right_rounded),
         enabled: enabled,
         onTap: !enabled
             ? null
-            : () => Navigator.of(context).push<void>(
-                MaterialPageRoute(
-                  builder: (_) => _GlobalProxyPage(television: television),
-                ),
-              ),
+            : () {
+                final revision = globalProxy.revision;
+                final initial = globalProxy.configured;
+                Navigator.of(context).push<bool>(
+                  MaterialPageRoute(
+                    builder: (_) => GlobalProxyPage(
+                      television: television,
+                      initial: initial,
+                      enabled: proxy != null,
+                      onSave: (proxy, enabled, _) => globalProxy.save(
+                        proxy,
+                        enabled: enabled,
+                        expectedRevision: revision,
+                      ),
+                    ),
+                  ),
+                );
+              },
       );
     },
   );
 }
 
-class _GlobalProxyPage extends StatefulWidget {
-  const _GlobalProxyPage({required this.television});
+class GlobalProxyPage extends StatefulWidget {
+  const GlobalProxyPage({
+    super.key,
+    required this.television,
+    required this.initial,
+    required this.enabled,
+    required this.onSave,
+    this.storedCredentials = false,
+    this.deviceName,
+  });
 
   final bool television;
+  final EmbyProxy? initial;
+  final bool enabled;
+  final bool storedCredentials;
+  final String? deviceName;
+  final Future<void> Function(
+    EmbyProxy? proxy,
+    bool enabled,
+    bool keepCredentials,
+  )
+  onSave;
 
   @override
-  State<_GlobalProxyPage> createState() => _GlobalProxyPageState();
+  State<GlobalProxyPage> createState() => _GlobalProxyPageState();
 }
 
-class _GlobalProxyPageState extends State<_GlobalProxyPage> {
-  late final _host = TextEditingController(text: globalProxy.configured?.host);
+class _GlobalProxyPageState extends State<GlobalProxyPage> {
+  late final _host = TextEditingController(text: widget.initial?.host);
   late final _port = TextEditingController(
-    text: globalProxy.configured?.port.toString(),
+    text: widget.initial?.port.toString(),
   );
-  late final _user = TextEditingController(
-    text: globalProxy.configured?.username,
-  );
-  late final _password = TextEditingController(
-    text: globalProxy.configured?.password,
-  );
-  late bool _enabled = globalProxy.active != null;
+  late final _user = TextEditingController(text: widget.initial?.username);
+  late final _password = TextEditingController(text: widget.initial?.password);
+  late bool _enabled = widget.enabled;
+  late bool _keepCredentials = widget.storedCredentials;
   bool _saving = false;
   String? _error;
 
@@ -86,14 +125,25 @@ class _GlobalProxyPageState extends State<_GlobalProxyPage> {
               username: _user.text.trim().isEmpty ? null : _user.text.trim(),
               password: _password.text.isEmpty ? null : _password.text,
             )
-          : globalProxy.configured;
-      await globalProxy.save(proxy, enabled: _enabled);
-      if (mounted) Navigator.of(context).pop();
+          : widget.initial;
+      if (_enabled && proxy != null) {
+        if (_keepCredentials) {
+          proxy.validate();
+        } else {
+          httpProxyDirective(proxy);
+        }
+      }
+      await widget.onSave(proxy, _enabled, _keepCredentials);
+      if (mounted) Navigator.of(context).pop(true);
     } catch (error) {
       if (mounted) {
         setState(() {
           _saving = false;
-          _error = error is EmbyException ? error.message : '无法保存全局代理，请重试。';
+          _error = switch (error) {
+            EmbyException(:final message) ||
+            RemoteFailure(:final message) => message,
+            _ => '无法保存全局代理，请重试。',
+          };
         });
       }
     }
@@ -158,7 +208,13 @@ class _GlobalProxyPageState extends State<_GlobalProxyPage> {
 
   @override
   Widget build(BuildContext context) => Scaffold(
-    appBar: AppBar(title: const Text('全局 HTTP 代理')),
+    appBar: AppBar(
+      title: Text(
+        widget.deviceName == null
+            ? '全局 HTTP 代理'
+            : '${widget.deviceName} · 全局 HTTP 代理',
+      ),
+    ),
     body: SafeArea(
       child: SingleChildScrollView(
         padding: const EdgeInsets.all(24),
@@ -184,8 +240,20 @@ class _GlobalProxyPageState extends State<_GlobalProxyPage> {
                   if (_enabled) ...[
                     _field(_host, '代理主机', hint: '电脑的局域网 IP'),
                     _field(_port, 'HTTP 或 Mixed 端口', number: true),
-                    _field(_user, '代理用户名（选填）'),
-                    _field(_password, '代理密码（选填）', secret: true),
+                    if (widget.storedCredentials)
+                      SwitchListTile(
+                        contentPadding: EdgeInsets.zero,
+                        title: const Text('沿用目标设备的代理认证'),
+                        subtitle: const Text('代理地址变更时，关闭此项并填写新认证。'),
+                        value: _keepCredentials,
+                        onChanged: _saving
+                            ? null
+                            : (keep) => setState(() => _keepCredentials = keep),
+                      ),
+                    if (!_keepCredentials) ...[
+                      _field(_user, '代理用户名（选填）'),
+                      _field(_password, '代理密码（选填）', secret: true),
+                    ],
                   ],
                   if (_error case final error?)
                     Text(

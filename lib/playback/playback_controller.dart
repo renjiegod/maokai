@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:io';
 
 import 'package:dio/dio.dart';
 import 'package:flutter/foundation.dart';
@@ -26,13 +27,19 @@ class PlaybackController extends ChangeNotifier {
     bool autoplay = true,
     this._nextDismissed = false,
     DateTime Function()? clock,
+    GlobalProxySettings? proxy,
     this.direct,
   }) : queue = _orderedQueue(item, queue),
        autoNext = autoplay,
+       _proxy = proxy ?? globalProxy,
        item = item {
     _subscription = engine.snapshots.listen(_onSnapshot);
     sleep = SleepTimer(onExpire: _sleepExpired, now: clock)
       ..addListener(_update);
+    _effectiveProxy = _proxy.active;
+    _proxyConnection = _proxy.connection.value;
+    _proxy.addListener(_onProxySettingsChanged);
+    _proxy.connection.addListener(_onProxyConnectionChanged);
   }
 
   /// Seconds the next-episode card counts down before it plays.
@@ -44,6 +51,11 @@ class PlaybackController extends ChangeNotifier {
   final List<EmbyItem> queue;
   final bool originalOnly;
   final int? bitrate;
+  final GlobalProxySettings _proxy;
+  EmbyProxy? _effectiveProxy;
+  late ProxyConnection _proxyConnection;
+  bool _proxyRecoveredDuringAttempt = false;
+  DateTime? _bufferingSince;
 
   /// Plays downloaded or network-storage titles without the Emby server.
   final DirectPlayback? direct;
@@ -351,6 +363,10 @@ class PlaybackController extends ChangeNotifier {
     if (releasing != null && releasing.account.route.key != route.key) {
       releasing.cancelPendingReports();
     }
+    return _reloadOnNetworkChange();
+  }
+
+  Future<void> _reloadOnNetworkChange({bool retainRetry = false}) {
     final pending = _pendingLoad;
     return _load(
       pending?.entry ?? item,
@@ -358,8 +374,50 @@ class PlaybackController extends ChangeNotifier {
       sourceId: pending == null ? _sourceId : pending.sourceId,
       forceTranscode: pending?.forceTranscode ?? _forced,
       anchored: pending?.anchored ?? _resumeOffset > Duration.zero,
-      playWhenReady: pending?.playWhenReady ?? _playWhenReady,
+      playWhenReady:
+          _sleepHold != _generation &&
+          (pending?.playWhenReady ?? _playWhenReady),
+      retainRetry: retainRetry,
+      networkChange: true,
     );
+  }
+
+  bool get _playingEmby =>
+      direct == null && !_closed && !_finished && _generation > 0;
+
+  void _onProxySettingsChanged() {
+    final previous = _effectiveProxy;
+    _effectiveProxy = _proxy.active;
+    if (!identical(previous, _effectiveProxy) && _playingEmby) {
+      unawaited(_reloadOnNetworkChange());
+    }
+  }
+
+  void _onProxyConnectionChanged() {
+    final previous = _proxyConnection;
+    _proxyConnection = _proxy.connection.value;
+    if (previous != ProxyConnection.reconnecting ||
+        _proxyConnection != ProxyConnection.reachable ||
+        !_playingEmby) {
+      return;
+    }
+    _proxyRecoveredDuringAttempt = true;
+    if (_isProxyFailure(error) ||
+        (error == null &&
+            _pendingLoad == null &&
+            _playWhenReady &&
+            snapshot.state == EngineState.buffering)) {
+      _resumeAfterProxy();
+    }
+  }
+
+  void _resumeAfterProxy() {
+    _proxyRecoveredDuringAttempt = false;
+    _playbackEvent(
+      'playback_proxy_retry',
+      context: {'recovery': 'proxy_restored'},
+    );
+    unawaited(_reloadOnNetworkChange(retainRetry: true));
   }
 
   Future<void> retry() =>
@@ -398,12 +456,14 @@ class PlaybackController extends ChangeNotifier {
     bool retainRetry = false,
     bool anchored = false,
     bool playWhenReady = true,
+    bool networkChange = false,
   }) {
     if (_closed) return Future.value();
     final attemptAccount = account;
     final generation = ++_generation;
     final id = (retainRetry ? _diagnosticId : null) ?? DiagnosticLog.newId();
     _diagnosticId = id;
+    _proxyRecoveredDuringAttempt = false;
     _negotiation?.cancel();
     _startup?.cancel();
     _heartbeat?.cancel();
@@ -420,7 +480,10 @@ class PlaybackController extends ChangeNotifier {
     _update();
     final pending = _transition.then((_) async {
       if (!_current(generation)) return;
-      await _releaseAttempt(nextRoute: attemptAccount.route);
+      await _releaseAttempt(
+        nextRoute: attemptAccount.route,
+        networkChange: networkChange,
+      );
       if (!_current(generation)) return;
 
       _pendingLoad = null;
@@ -450,6 +513,7 @@ class PlaybackController extends ChangeNotifier {
         ..reset()
         ..start();
       _hasMotion = false;
+      _bufferingSince = null;
       _hasReportedStart = false;
       _finished = false;
       _forced = forceTranscode;
@@ -460,6 +524,7 @@ class PlaybackController extends ChangeNotifier {
       }
       final token = CancelToken();
       _negotiation = token;
+      _playbackEvent('playback_start', context: {'stage': 'capabilities'});
 
       var stage = 'capabilities';
       try {
@@ -565,6 +630,7 @@ class PlaybackController extends ChangeNotifier {
               )
             : null;
         stage = 'open_engine';
+        _playbackEvent('playback_open', context: {'stage': stage});
         final play = playWhenReady && _sleepHold != generation;
         if (!play) _playWhenReady = false;
         await engine.open(
@@ -573,7 +639,7 @@ class PlaybackController extends ChangeNotifier {
             diagnosticId: id,
             url: negotiated.url,
             route: media == null
-                ? globalProxy.routeFor(attemptAccount.route)
+                ? _proxy.routeFor(attemptAccount.route)
                 : EmbyRoute(baseUri: media.url),
             headers:
                 media?.headers ??
@@ -638,10 +704,23 @@ class PlaybackController extends ChangeNotifier {
     if (!_current(next.generation) || plan == null || _finished) return;
     final before = snapshot.state;
     snapshot = next;
+    if (next.state == EngineState.buffering && _hasMotion && _playWhenReady) {
+      _bufferingSince ??= DateTime.now();
+    } else if (_bufferingSince case final began?) {
+      _bufferingSince = null;
+      final elapsed = DateTime.now().difference(began).inMilliseconds;
+      if (elapsed >= 3000) {
+        _playbackEvent('playback_buffering', context: {'elapsedMs': elapsed});
+      }
+    }
     if (next.firstFrame || next.state == EngineState.ended) {
       if (!_hasMotion && next.firstFrame) {
         _startupWatch.stop();
         firstFrameMilliseconds = _startupWatch.elapsedMilliseconds;
+        _playbackEvent(
+          'playback_first_frame',
+          context: {'stage': 'first_frame'},
+        );
         _lookUpChapters();
       }
       _hasMotion = true;
@@ -723,6 +802,7 @@ class PlaybackController extends ChangeNotifier {
       }
     }
     if (next.state == EngineState.ended) {
+      _playbackEvent('playback_ended');
       _finished = true;
       _heartbeat?.cancel();
       _stopNextCountdown();
@@ -819,13 +899,40 @@ class PlaybackController extends ChangeNotifier {
   }
 
   Map<String, Object?> get _playbackContext => {
-    ...globalProxy.routeFor(account.route).diagnosticContext,
+    if (direct == null) ..._proxy.routeFor(account.route).diagnosticContext,
     'engine': engine.runtimeType.toString(),
     'generation': _generation,
     'delivery': ?plan?.mode.name,
     'positionMs': position.inMilliseconds,
     'elapsedMs': _startupWatch.elapsedMilliseconds,
+    'bufferedMs': snapshot.buffered.inMilliseconds,
+    'videoCodec': ?snapshot.videoCodec,
+    'audioCodec': ?snapshot.audioCodec,
+    'droppedFrames': ?snapshot.droppedFrames,
   };
+
+  void _playbackEvent(String code, {Map<String, Object?> context = const {}}) {
+    if (!Platform.isAndroid) return;
+    DiagnosticLog.shared.event(
+      id: _diagnosticId,
+      operation: '播放媒体',
+      code: code,
+      level: AppLogLevel.info,
+      context: {..._playbackContext, ...context},
+    );
+  }
+
+  bool _isProxyFailure(AppDiagnostic? failure) => const {
+    'proxy_unreachable',
+    'proxyUnreachable',
+    'proxy_auth',
+    'proxyAuth',
+    'proxy_tunnel',
+    'network',
+    'timeout',
+    'network_timeout',
+    'startup_timeout',
+  }.contains(failure?.code);
 
   void _handleFailure(
     String code, {
@@ -842,6 +949,7 @@ class PlaybackController extends ChangeNotifier {
         const {'network', 'network_timeout'}.contains(code);
     final retryTranscode =
         !originalOnly &&
+        _proxyConnection != ProxyConnection.reconnecting &&
         _directAttempt == null &&
         !_forced &&
         active?.mode != DeliveryMode.transcode &&
@@ -917,6 +1025,13 @@ class PlaybackController extends ChangeNotifier {
     loading = false;
     _startup?.cancel();
     _heartbeat?.cancel();
+    if (_playingEmby && _proxy.active != null && _isProxyFailure(failure)) {
+      if (_proxyRecoveredDuringAttempt) {
+        _resumeAfterProxy();
+        return;
+      }
+      _proxy.checkAfterFailure();
+    }
     _update();
   }
 
@@ -1023,6 +1138,7 @@ class PlaybackController extends ChangeNotifier {
   Future<void> _releaseAttempt({
     bool keepDisplay = false,
     EmbyRoute? nextRoute,
+    bool networkChange = false,
   }) async {
     _heartbeat?.cancel();
     _startup?.cancel();
@@ -1037,6 +1153,7 @@ class PlaybackController extends ChangeNotifier {
     if (reporter != null) {
       _releasingReporter = reporter;
       final switching =
+          networkChange ||
           nextRoute != null && nextRoute.key != reporter.account.route.key;
       stopped = reporter.stop(
         _payload(reporter),
@@ -1264,7 +1381,10 @@ class PlaybackController extends ChangeNotifier {
 
   Future<void> close() {
     if (_closing != null) return _closing!;
+    if (_generation > 0 && !_finished) _playbackEvent('playback_closed');
     _closed = true;
+    _proxy.removeListener(_onProxySettingsChanged);
+    _proxy.connection.removeListener(_onProxyConnectionChanged);
     _stopNextCountdown();
     sleep.cancel();
     _negotiation?.cancel();

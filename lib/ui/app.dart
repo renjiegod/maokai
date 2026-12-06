@@ -53,18 +53,29 @@ class _MaokaiAppState extends ConsumerState<MaokaiApp> {
     if (widget.television) _restoreHighlights = useTelevisionFocusHighlights();
     // Created before the navigator, so the lock sees back presses first.
     final lock = ref.read(appLockProvider);
-    startHomeWidget(ref.read(appControllerProvider), lock);
+    final app = ref.read(appControllerProvider);
+    startHomeWidget(app, lock);
     // Signs in to maokai-server and keeps the remote-control link open.
-    ref.read(cloudControllerProvider);
+    final cloud = ref.read(cloudControllerProvider);
+    globalProxy.startMonitoring(
+      () =>
+          app.account?.route.baseUri.resolve('System/Info/Public') ??
+          cloud.api.endpoint('healthz'),
+    );
     DlnaRendererService.instance.launcher = _playDlna;
     unawaited(
       DlnaReceiverSettings.instance.load(television: widget.television),
     );
     final updates = ref.read(updateControllerProvider);
-    if (!updates.configured) return;
     void check() => unawaited(updates.check(automatic: true));
+    _lifecycle = AppLifecycleListener(
+      onResume: () {
+        unawaited(globalProxy.checkNow());
+        if (updates.configured) check();
+      },
+    );
+    if (!updates.configured) return;
     check();
-    _lifecycle = AppLifecycleListener(onResume: check);
     _updateTimer = Timer.periodic(const Duration(minutes: 15), (_) {
       if (WidgetsBinding.instance.lifecycleState == AppLifecycleState.resumed) {
         check();
@@ -79,6 +90,7 @@ class _MaokaiAppState extends ConsumerState<MaokaiApp> {
     }
     _updateTimer?.cancel();
     _lifecycle?.dispose();
+    globalProxy.stopMonitoring();
     _restoreHighlights?.call();
     super.dispose();
   }

@@ -8,11 +8,13 @@ import '../cloud/cloud_controller.dart';
 import '../cloud/cloud_sync.dart';
 import '../cloud/remote.dart';
 import '../cloud/remote_catalog.dart' show remoteCatalogVersion;
+import '../cloud/remote_settings.dart' show remoteSettingsVersion;
 import '../dlna/upnp.dart';
 import '../emby/emby.dart';
 import 'app_controller.dart';
 import 'dlna_view.dart';
 import 'remote_catalog_view.dart';
+import 'remote_settings_view.dart';
 import 'theme.dart';
 import 'storage_prompts.dart' show DpadTextField;
 import 'widgets.dart';
@@ -781,6 +783,24 @@ class _RemoteControlPageState extends ConsumerState<RemoteControlPage> {
               onPressed: () => _openCatalog(context, cloud),
               icon: const Icon(Icons.video_library_outlined),
               label: const Text('浏览电视媒体库'),
+            ),
+          ),
+          const SizedBox(height: 24),
+        ],
+        if (state.settingsVersion == remoteSettingsVersion) ...[
+          Center(
+            child: FilledButton.tonalIcon(
+              onPressed: () => Navigator.of(context).push<void>(
+                MaterialPageRoute(
+                  builder: (_) => RemoteSettingsPage(
+                    cloud: cloud,
+                    deviceId: device.id,
+                    deviceName: device.name,
+                  ),
+                ),
+              ),
+              icon: const Icon(Icons.settings_outlined),
+              label: const Text('远程设置'),
             ),
           ),
           const SizedBox(height: 24),

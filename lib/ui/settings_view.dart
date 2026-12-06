@@ -9,6 +9,7 @@ import 'app_controller.dart';
 import 'app_lock_view.dart';
 import 'cloud_view.dart';
 import 'connection_routes.dart';
+import 'diagnostic_reporting_view.dart';
 import 'dlna_view.dart';
 import 'downloads_view.dart';
 import 'global_proxy_view.dart';
@@ -195,7 +196,10 @@ class _SettingsViewState extends State<SettingsView> {
         const SizedBox(height: 17),
         _SettingsGroup(
           title: 'Maokai 账号',
-          children: [CloudAccountSection(television: widget.television)],
+          children: [
+            CloudAccountSection(television: widget.television),
+            DiagnosticReportingEntry(television: widget.television),
+          ],
         ),
         const SizedBox(height: 17),
         _SettingsGroup(

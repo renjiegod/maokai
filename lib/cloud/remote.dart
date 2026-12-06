@@ -16,6 +16,8 @@ class RemoteState {
     this.hasNext = false,
     this.catalogVersion,
     this.catalogReady = false,
+    this.settingsVersion,
+    this.proxyConnection,
     this.at,
   });
 
@@ -30,6 +32,8 @@ class RemoteState {
   final bool hasNext;
   final int? catalogVersion;
   final bool catalogReady;
+  final int? settingsVersion;
+  final String? proxyConnection;
 
   /// When the state was received, for extrapolating the position while playing.
   final DateTime? at;
@@ -57,6 +61,8 @@ class RemoteState {
     'hasNext': hasNext,
     'catalogVersion': ?catalogVersion,
     if (catalogVersion != null) 'catalogReady': catalogReady,
+    'settingsVersion': ?settingsVersion,
+    'proxyConnection': ?proxyConnection,
   };
 
   static RemoteState? fromJson(Object? value, {DateTime? at}) {
@@ -88,6 +94,10 @@ class RemoteState {
           ? value['catalogVersion'] as int
           : null,
       catalogReady: value['catalogReady'] == true,
+      settingsVersion: value['settingsVersion'] is int
+          ? value['settingsVersion'] as int
+          : null,
+      proxyConnection: text('proxyConnection'),
       at: at,
     );
   }

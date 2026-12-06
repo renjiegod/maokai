@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
@@ -7,10 +8,14 @@ import 'package:path/path.dart' as p;
 import 'package:path_provider/path_provider.dart';
 import 'package:uuid/uuid.dart';
 
+enum AppLogLevel { info, warning, error }
+
 class AppDiagnostic implements Exception {
   AppDiagnostic._({
     required this._log,
     required this.id,
+    required this.eventId,
+    required this.level,
     required this.operation,
     required this.code,
     required this.message,
@@ -21,6 +26,8 @@ class AppDiagnostic implements Exception {
 
   final DiagnosticLog _log;
   final String id;
+  final String eventId;
+  final AppLogLevel level;
   final DateTime time;
   final String operation;
   final String code;
@@ -41,6 +48,8 @@ class AppDiagnostic implements Exception {
 
   String get _json => jsonEncode({
     'id': id,
+    'eventId': eventId,
+    'level': level.name,
     'time': time.toIso8601String(),
     'platform': Platform.operatingSystem,
     'version': const String.fromEnvironment(
@@ -62,16 +71,19 @@ class AppDiagnostic implements Exception {
 }
 
 class DiagnosticLog {
-  DiagnosticLog({this._supportDirectory = getApplicationSupportDirectory});
+  DiagnosticLog({Future<Directory> Function()? supportDirectory})
+    : _supportDirectory = supportDirectory ?? getApplicationSupportDirectory;
 
   static final shared = DiagnosticLog();
   static const _maxBytes = 1024 * 1024;
   static final _frame = RegExp(r'^#\d+\s');
   final Future<Directory> Function() _supportDirectory;
+  final _records = StreamController<void>.broadcast();
   Future<void> _pending = Future.value();
   bool _writeFailureReported = false;
 
   static String newId() => const Uuid().v4();
+  Stream<void> get records => _records.stream;
 
   /// Waits for log writes already queued.
   Future<void> flush() => _pending;
@@ -86,11 +98,14 @@ class DiagnosticLog {
     String? id,
     Object? cause,
     StackTrace? stackTrace,
+    AppLogLevel level = AppLogLevel.error,
     Map<String, Object?> context = const {},
   }) {
     final diagnostic = AppDiagnostic._(
       log: this,
       id: id ?? newId(),
+      eventId: newId(),
+      level: level,
       operation: operation,
       code: code,
       message: message,
@@ -118,8 +133,24 @@ class DiagnosticLog {
         'Maokai diagnostics_write_failed ${error.runtimeType}',
       );
     });
+    _records.add(null);
     return diagnostic;
   }
+
+  void event({
+    required String operation,
+    required String code,
+    required AppLogLevel level,
+    String? id,
+    Map<String, Object?> context = const {},
+  }) => record(
+    operation: operation,
+    code: code,
+    message: operation,
+    level: level,
+    id: id,
+    context: context,
+  );
 
   Future<File> _file(String name) async =>
       File(p.join((await _supportDirectory()).path, name));
@@ -158,6 +189,49 @@ class DiagnosticLog {
     } catch (_) {
       return current;
     }
+  }
+
+  /// Reads a batch in write order from the same rotating files as local errors.
+  /// If rotation removed the saved cursor, start with the oldest retained event.
+  Future<List<Map<String, Object?>>> recent({
+    required DateTime since,
+    String? after,
+    required int limit,
+  }) {
+    final result = _pending.then((_) async {
+      final entries = <Map<String, Object?>>[];
+      for (final name in ['diagnostics.previous.jsonl', 'diagnostics.jsonl']) {
+        final file = await _file(name);
+        if (!await file.exists()) continue;
+        await for (final line
+            in file
+                .openRead()
+                .transform(utf8.decoder)
+                .transform(const LineSplitter())) {
+          final Object? entry;
+          try {
+            entry = jsonDecode(line);
+          } on FormatException {
+            continue;
+          }
+          if (entry is! Map<String, Object?> || entry['eventId'] is! String) {
+            continue;
+          }
+          if (entry['eventId'] == after) {
+            entries.clear();
+            continue;
+          }
+          if (entry['time'] case final String stamp
+              when entries.length < limit &&
+                  DateTime.tryParse(stamp)?.isBefore(since) == false) {
+            entries.add(entry);
+          }
+        }
+      }
+      return entries;
+    });
+    _pending = result.then<void>((_) {}, onError: (Object _) {});
+    return result;
   }
 }
 

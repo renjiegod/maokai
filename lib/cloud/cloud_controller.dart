@@ -17,8 +17,10 @@ import '../ui/app_controller.dart';
 import '../updates/update_controller.dart';
 import 'cloud_api.dart';
 import 'cloud_sync.dart';
+import 'diagnostic_reports.dart';
 import 'remote.dart';
 import 'remote_catalog.dart';
+import 'remote_settings.dart';
 
 final cloudControllerProvider = Provider<CloudController>((ref) {
   final updates = ref.read(updateControllerProvider);
@@ -46,11 +48,14 @@ class CloudController extends ChangeNotifier {
     this._preferences,
     RemotePlayback? playback,
     this.appVersion,
+    bool? diagnosticsAvailable,
   }) : _secrets = CredentialStore(
          secureStorage ?? const FlutterSecureStorage(),
        ),
-       playback = playback ?? RemotePlayback.instance {
+       playback = playback ?? RemotePlayback.instance,
+       diagnosticsAvailable = diagnosticsAvailable ?? Platform.isAndroid {
     globalProxy.addListener(_onProxyChanged);
+    globalProxy.connection.addListener(_onProxyConnectionChanged);
   }
 
   static const _tokenKey = 'maokai_cloud_token';
@@ -64,9 +69,14 @@ class CloudController extends ChangeNotifier {
   final RemotePlayback playback;
   RemoteCatalogHost? _catalogHost;
   final Future<String?> Function()? appVersion;
+  final bool diagnosticsAvailable;
   final CredentialStore _secrets;
   final SharedPreferencesAsync? _preferences;
   late final _prefs = _preferences ?? SharedPreferencesAsync();
+  late final DiagnosticReporter? diagnostics = diagnosticsAvailable
+      ? DiagnosticReporter(api, _prefs)
+      : null;
+  late final _deviceSettings = DeviceSettingsHost(app, playback);
 
   CloudUser? user;
   String? deviceId;
@@ -95,6 +105,10 @@ class CloudController extends ChangeNotifier {
   WebSocket? _socket;
   StreamSubscription<Object?>? _frames;
   bool _connecting = false;
+  int _proxyRevision = globalProxy.revision;
+  ProxyConnection _proxyConnection = globalProxy.connection.value;
+  bool _directSocket = false;
+  int _remoteProxyWrites = 0;
   Timer? _reconnect;
   Duration _backoff = const Duration(seconds: 1);
   final _pending = <String, ({String target, Completer<Object?> done})>{};
@@ -176,6 +190,9 @@ class CloudController extends ChangeNotifier {
       starting = false;
       _changed();
     }
+    if (_disposed) return;
+    await _bindDiagnostics();
+    if (_disposed) return;
     app.addListener(_scheduleLocalCheck);
     playback.addListener(_onPlaybackChanged);
     _lifecycle = AppLifecycleListener(onResume: _onResume);
@@ -183,6 +200,21 @@ class CloudController extends ChangeNotifier {
       app.cloudUserId = user!.id;
       _scheduleLocalCheck();
       unawaited(_connect());
+    }
+  }
+
+  Future<void> _bindDiagnostics({bool newSession = false}) async {
+    final reporter = diagnostics;
+    if (reporter == null) return;
+    try {
+      if (!reporter.ready) await reporter.initialize();
+      final token = _token;
+      final owner = user?.id;
+      if (!_disposed && token != null && owner != null) {
+        await reporter.bind(owner, token, newSession: newSession);
+      }
+    } catch (error, stack) {
+      recordFailure(error, stack, operation: '读取诊断上报设置');
     }
   }
 
@@ -231,6 +263,7 @@ class CloudController extends ChangeNotifier {
     lastSynced = null;
     syncError = null;
     _changed();
+    await _bindDiagnostics(newSession: true);
     await _sync();
     unawaited(_connect());
   });
@@ -249,6 +282,7 @@ class CloudController extends ChangeNotifier {
 
   Future<void> _forget() async {
     _token = null;
+    diagnostics?.unbind();
     user = null;
     app.cloudUserId = null;
     _localCheck?.cancel();
@@ -648,6 +682,7 @@ class CloudController extends ChangeNotifier {
 
   void _onResume() {
     if (!signedIn) return;
+    diagnostics?.kick(immediate: true);
     if (_socket == null) {
       _reconnect?.cancel();
       _backoff = const Duration(seconds: 1);
@@ -657,6 +692,31 @@ class CloudController extends ChangeNotifier {
   }
 
   void _onProxyChanged() {
+    if (_remoteProxyWrites != 0 || _proxyRevision == globalProxy.revision) {
+      return;
+    }
+    _proxyRevision = globalProxy.revision;
+    _reconnectForProxy();
+  }
+
+  void _onProxyConnectionChanged() {
+    final previous = _proxyConnection;
+    _proxyConnection = globalProxy.connection.value;
+    _sendState();
+    if (_proxyConnection == ProxyConnection.reconnecting ||
+        _proxyConnection == ProxyConnection.reachable ||
+        _proxyConnection == ProxyConnection.disabled) {
+      diagnostics?.kick(immediate: true);
+    }
+    if (previous == ProxyConnection.reconnecting &&
+        _proxyConnection == ProxyConnection.reachable &&
+        (_directSocket || _socket == null) &&
+        _remoteProxyWrites == 0) {
+      _reconnectForProxy();
+    }
+  }
+
+  void _reconnectForProxy() {
     if (!signedIn || _disposed) return;
     _closeSocket();
     peers = const {};
@@ -672,35 +732,47 @@ class CloudController extends ChangeNotifier {
     connection = CloudConnection.connecting;
     _changed();
     final proxyRevision = globalProxy.revision;
-    final client = globalProxy.httpClient();
+    final useProxy = globalProxy.active != null;
+    final directFirst =
+        useProxy && _proxyConnection == ProxyConnection.reconnecting;
+    bool current() =>
+        !_disposed && _token == token && proxyRevision == globalProxy.revision;
+    var unauthorized = false;
     try {
-      final socket = await WebSocket.connect(
-        api.webSocketUri.toString(),
-        headers: {'authorization': 'Bearer $token'},
-        customClient: client,
-      ).timeout(const Duration(seconds: 15));
-      if (_disposed ||
-          _token != token ||
-          proxyRevision != globalProxy.revision) {
-        unawaited(socket.close());
+      for (final direct in [directFirst, if (useProxy) !directFirst]) {
+        if (!current()) return;
+        final WebSocket socket;
+        try {
+          socket = await _dial(token, direct: direct);
+        } on Exception catch (error) {
+          unauthorized |=
+              error is WebSocketException && error.httpStatusCode == 401;
+          continue;
+        }
+        if (!current()) {
+          unawaited(socket.close());
+          return;
+        }
+        socket.pingInterval = const Duration(seconds: 15);
+        _socket = socket;
+        _directSocket = direct;
+        api.directControl = direct;
+        _backoff = const Duration(seconds: 1);
+        connection = CloudConnection.online;
+        _frames = socket.listen(
+          _onFrame,
+          onDone: () => _onClosed(socket),
+          onError: (Object _) => _onClosed(socket),
+          cancelOnError: true,
+        );
+        _sentState = null;
+        _sendState();
+        diagnostics?.kick(immediate: true);
         return;
       }
-      socket.pingInterval = const Duration(seconds: 30);
-      _socket = socket;
-      _backoff = const Duration(seconds: 1);
-      connection = CloudConnection.online;
-      _frames = socket.listen(
-        _onFrame,
-        onDone: _onClosed,
-        onError: (Object _) => _onClosed(),
-        cancelOnError: true,
-      );
-      _sentState = null;
-      _sendState();
-    } catch (error) {
-      if (proxyRevision != globalProxy.revision) return;
+      if (!current()) return;
       connection = CloudConnection.offline;
-      if ('$error'.contains('401')) {
+      if (unauthorized) {
         try {
           await api.me(token);
         } on CloudException catch (check) {
@@ -714,10 +786,22 @@ class CloudController extends ChangeNotifier {
       }
       _scheduleReconnect();
     } finally {
-      client.close(force: true);
       _connecting = false;
       _changed();
-      if (proxyRevision != globalProxy.revision) unawaited(_connect());
+      if (!current() && signedIn && !_disposed) unawaited(_connect());
+    }
+  }
+
+  Future<WebSocket> _dial(String token, {required bool direct}) async {
+    final client = globalProxy.httpClient(bypassProxy: direct);
+    try {
+      return await WebSocket.connect(
+        api.webSocketUri.toString(),
+        headers: {'authorization': 'Bearer $token'},
+        customClient: client,
+      ).timeout(const Duration(seconds: 8));
+    } finally {
+      client.close(force: true);
     }
   }
 
@@ -734,6 +818,8 @@ class CloudController extends ChangeNotifier {
   void _closeSocket() {
     final socket = _socket;
     _socket = null;
+    _directSocket = false;
+    api.directControl = null;
     unawaited(_frames?.cancel());
     _frames = null;
     if (socket != null) unawaited(socket.close());
@@ -745,8 +831,8 @@ class CloudController extends ChangeNotifier {
     _pending.clear();
   }
 
-  void _onClosed() {
-    if (_socket == null) return;
+  void _onClosed(WebSocket socket) {
+    if (!identical(_socket, socket)) return;
     _closeSocket();
     peers = const {};
     connection = CloudConnection.offline;
@@ -851,33 +937,47 @@ class CloudController extends ChangeNotifier {
     final args = {if (rawArgs is Map<String, Object?>) ...rawArgs};
     Map<String, Object?>? data;
     String? errorMessage;
+    final settingsCommand = DeviceSettingsCommand.values.asNameMap()[command];
+    final changesProxy =
+        settingsCommand == DeviceSettingsCommand.setDeviceProxy;
+    if (changesProxy) _remoteProxyWrites++;
     try {
-      final catalogCommand = RemoteCatalogCommand.byName[command];
-      if (catalogCommand == null) {
-        await playback.execute(command, args);
-      } else {
-        final host = catalogHost;
-        if (host == null) throw const RemoteFailure('目标设备尚未打开 Emby 媒体库。');
-        data = await host.execute(catalogCommand, args);
+      try {
+        final catalogCommand = RemoteCatalogCommand.byName[command];
+        if (settingsCommand != null) {
+          data = await _deviceSettings.execute(settingsCommand, args);
+        } else if (catalogCommand == null) {
+          await playback.execute(command, args);
+        } else {
+          final host = catalogHost;
+          if (host == null) throw const RemoteFailure('目标设备尚未打开 Emby 媒体库。');
+          data = await host.execute(catalogCommand, args);
+        }
+      } on RemoteFailure catch (failure) {
+        errorMessage = failure.message;
+      } catch (error, stack) {
+        final failure = recordFailure(error, stack, operation: '执行遥控指令');
+        errorMessage = failure.message;
       }
-    } on RemoteFailure catch (failure) {
-      errorMessage = failure.message;
-    } catch (error, stack) {
-      final failure = recordFailure(error, stack, operation: '执行遥控指令');
-      errorMessage = failure.message;
+      if (_socket != socket || _token != token) return;
+      final replyMessage = errorMessage ?? '';
+      _send({
+        'type': 'result',
+        'id': id,
+        'to': from,
+        'ok': errorMessage == null,
+        'message': utf8.encode(replyMessage).length <= 512
+            ? replyMessage
+            : String.fromCharCodes(replyMessage.runes.take(128)),
+        'data': ?data,
+      });
+    } finally {
+      if (changesProxy) {
+        // Flush the acknowledgement on the old link before changing transport.
+        _remoteProxyWrites--;
+        _onProxyChanged();
+      }
     }
-    if (_socket != socket || _token != token) return;
-    final replyMessage = errorMessage ?? '';
-    _send({
-      'type': 'result',
-      'id': id,
-      'to': from,
-      'ok': errorMessage == null,
-      'message': utf8.encode(replyMessage).length <= 512
-          ? replyMessage
-          : String.fromCharCodes(replyMessage.runes.take(128)),
-      'data': ?data,
-    });
   }
 
   /// Sends [command] to another device and waits for it to finish.
@@ -897,6 +997,16 @@ class CloudController extends ChangeNotifier {
     final data = await _request(target, command.name, args);
     if (data is Map<String, Object?>) return data;
     throw const RemoteFailure('遥控服务器未返回媒体资料，请确认服务端已更新。');
+  }
+
+  Future<Map<String, Object?>> requestSettings(
+    String target,
+    DeviceSettingsCommand command, [
+    Map<String, Object?> args = const {},
+  ]) async {
+    final data = await _request(target, command.name, args);
+    if (data is Map<String, Object?>) return data;
+    throw const RemoteFailure('遥控服务器未返回设备设置。');
   }
 
   Future<Object?> _request(
@@ -960,6 +1070,8 @@ class CloudController extends ChangeNotifier {
       'type': 'state',
       'state': {
         ...state.toJson(),
+        'settingsVersion': remoteSettingsVersion,
+        'proxyConnection': globalProxy.connection.value.name,
         if (kind == 'tv') ...{
           'catalogVersion': remoteCatalogVersion,
           'catalogReady': catalogHost != null,
@@ -972,6 +1084,7 @@ class CloudController extends ChangeNotifier {
   void dispose() {
     _disposed = true;
     globalProxy.removeListener(_onProxyChanged);
+    globalProxy.connection.removeListener(_onProxyConnectionChanged);
     app.removeListener(_scheduleLocalCheck);
     playback.removeListener(_onPlaybackChanged);
     _lifecycle?.dispose();
@@ -979,6 +1092,7 @@ class CloudController extends ChangeNotifier {
     _reconnect?.cancel();
     _stateTimer?.cancel();
     _closeSocket();
+    diagnostics?.dispose();
     _resetAccountSync();
     api.close();
     super.dispose();

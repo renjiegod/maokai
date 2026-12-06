@@ -2,6 +2,7 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'package:dio/dio.dart';
+import 'package:dio/io.dart';
 
 import '../network/global_proxy.dart';
 
@@ -180,18 +181,26 @@ Uri cloudBaseUri(String value) {
 class CloudApi {
   CloudApi(String baseUrl, {Dio? dio})
     : base = cloudBaseUri(baseUrl),
-      _dio =
+      _dio = dio ?? globalProxy.dio(_options()),
+      _direct =
           dio ??
-          globalProxy.dio(
-            BaseOptions(
-              connectTimeout: const Duration(seconds: 10),
-              sendTimeout: const Duration(seconds: 20),
-              receiveTimeout: const Duration(seconds: 20),
-            ),
-          );
+          (Dio(_options())
+            ..httpClientAdapter = IOHttpClientAdapter(
+              createHttpClient: () => globalProxy.httpClient(bypassProxy: true),
+            ));
+
+  static BaseOptions _options() => BaseOptions(
+    connectTimeout: const Duration(seconds: 10),
+    sendTimeout: const Duration(seconds: 20),
+    receiveTimeout: const Duration(seconds: 20),
+  );
 
   final Uri base;
   final Dio _dio;
+  final Dio _direct;
+
+  /// Keeps management available when the configured proxy is unreachable.
+  bool? directControl;
 
   Uri endpoint(String path) => base.replace(path: '${base.path}/$path');
 
@@ -206,7 +215,11 @@ class CloudApi {
   }) async {
     final Response<Object?> response;
     try {
-      response = await _dio.requestUri<Object?>(
+      final useDirect =
+          directControl ??
+          (globalProxy.connection.value == ProxyConnection.reconnecting);
+      final transport = useDirect ? _direct : _dio;
+      response = await transport.requestUri<Object?>(
         endpoint(path),
         data: body,
         options: Options(
@@ -317,6 +330,16 @@ class CloudApi {
   Future<void> removeDevice(String token, String id) =>
       _request('DELETE', 'v1/devices/${Uri.encodeComponent(id)}', token: token);
 
+  Future<void> reportDiagnostics(
+    String token,
+    List<Map<String, Object?>> events,
+  ) => _request(
+    'POST',
+    'v1/diagnostics',
+    token: token,
+    body: {'events': events},
+  );
+
   Future<List<CloudDoc>> docs(String token) async {
     final value = await _request('GET', 'v1/sync', token: token);
     if (value case {'docs': final List docs}) {
@@ -370,5 +393,8 @@ class CloudApi {
     }
   }
 
-  void close() => _dio.close(force: true);
+  void close() {
+    _dio.close(force: true);
+    if (!identical(_direct, _dio)) _direct.close(force: true);
+  }
 }

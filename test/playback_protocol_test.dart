@@ -1,11 +1,14 @@
 import 'dart:async';
 import 'dart:convert';
+import 'dart:io';
 import 'dart:typed_data';
 
 import 'package:dio/dio.dart';
+import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:maokai/diagnostics.dart';
 import 'package:maokai/emby/emby.dart';
+import 'package:maokai/network/global_proxy.dart';
 import 'package:maokai/playback/playback_controller.dart';
 import 'package:maokai/playback/playback_plan.dart';
 import 'package:maokai/playback/player_engine.dart';
@@ -59,6 +62,97 @@ const transcode = EmbyMediaSource(
 );
 
 void main() {
+  test(
+    'restoring the same proxy reopens a failed player at its paused position',
+    () => HttpOverrides.runWithHttpOverrides(() async {
+      FlutterSecureStorage.setMockInitialValues({});
+      Future<HttpServer> startProxy(int port) async {
+        final server = await HttpServer.bind(
+          InternetAddress.loopbackIPv4,
+          port,
+          shared: true,
+        );
+        server.listen((request) => request.response.close());
+        addTearDown(() => server.close(force: true));
+        return server;
+      }
+
+      final originalProxy = await startProxy(0);
+      final port = originalProxy.port;
+      final proxy = GlobalProxySettings();
+      addTearDown(proxy.dispose);
+      final configured = EmbyProxy(host: '127.0.0.1', port: port);
+      await proxy.save(configured, enabled: true);
+      final connected = Completer<void>();
+      proxy.connection.addListener(() {
+        if (!connected.isCompleted &&
+            proxy.connection.value == ProxyConnection.reachable) {
+          connected.complete();
+        }
+      });
+      proxy.startMonitoring(
+        () => Uri.parse('http://fixture.invalid/System/Info/Public'),
+      );
+      await connected.future.timeout(const Duration(seconds: 5));
+
+      final api = EmbyApi(transport: _Transport());
+      addTearDown(api.close);
+      final engine = _Engine();
+      final controller = PlaybackController(
+        api: api,
+        store: _RouteStore([account.route]),
+        account: account,
+        engine: engine,
+        item: movie,
+        queue: const [],
+        originalOnly: true,
+        bitrate: null,
+        proxy: proxy,
+      );
+      addTearDown(() async {
+        await controller.close();
+        controller.dispose();
+      });
+      await controller.begin(resume: false);
+      final first = engine.opens.single;
+      const position = Duration(seconds: 48);
+      engine.events.add(
+        PlayerSnapshot(
+          generation: first.generation,
+          state: EngineState.paused,
+          position: position,
+          duration: const Duration(minutes: 5),
+          firstFrame: true,
+        ),
+      );
+      await Future<void>.delayed(Duration.zero);
+      await originalProxy.close(force: true);
+      await proxy.checkNow();
+      expect(proxy.connection.value, ProxyConnection.reconnecting);
+      expect(proxy.active, same(configured));
+      engine.events.add(
+        PlayerSnapshot(
+          generation: first.generation,
+          state: EngineState.error,
+          position: position,
+          errorCode: 'proxy_unreachable',
+        ),
+      );
+      await Future<void>.delayed(Duration.zero);
+      expect(controller.error?.code, 'proxy_unreachable');
+      expect(engine.opens, hasLength(1));
+
+      await startProxy(port);
+      final reopened = engine.opened.stream.first;
+      await proxy.checkNow();
+      final resumed = await reopened.timeout(const Duration(seconds: 5));
+      expect(resumed.route.proxy, same(configured));
+      expect(resumed.position, position);
+      expect(resumed.playWhenReady, isFalse);
+      expect(resumed.diagnosticId, first.diagnosticId);
+    }, _RealHttpOverrides()),
+  );
+
   testWidgets(
     'the player resumes a paused episode on the chosen route and keeps it for the next episode',
     (tester) async {
@@ -507,6 +601,8 @@ class _Transport implements EmbyTransport {
 }
 
 class _UnusedStore extends Fake implements EmbyStore {}
+
+class _RealHttpOverrides extends HttpOverrides {}
 
 class _RouteStore extends Fake implements EmbyStore {
   _RouteStore(this.savedRoutes);

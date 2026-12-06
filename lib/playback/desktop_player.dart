@@ -4,6 +4,7 @@ import 'package:flutter/widgets.dart';
 import 'package:media_kit/media_kit.dart';
 import 'package:media_kit_video/media_kit_video.dart';
 
+import '../diagnostics.dart';
 import '../subtitles/subtitle_style.dart';
 import 'anime4k.dart';
 import 'anime4k_mpv.dart';
@@ -19,6 +20,7 @@ class MediaKitSetup {
     this.properties = _noProperties,
     this.capabilities = _desktopCapabilities,
     this.recoverableErrors,
+    this.captureWarnings = false,
     this.unresponsiveMessage = '播放器暂时没有响应。可以稍后重试或退出播放。',
     this.shaderHwdec,
   });
@@ -35,6 +37,7 @@ class MediaKitSetup {
   /// mpv errors that playback recovers from by itself, such as a hardware
   /// decoder failing to start before mpv decodes in software.
   final RegExp? recoverableErrors;
+  final bool captureWarnings;
 
   /// Shown when libmpv stops answering; see [MediaKitWatchdog].
   final String unresponsiveMessage;
@@ -130,6 +133,9 @@ class MediaKitPlayer extends PlayerEngine {
       _subscriptions.add(stream.listen((_) => _emit()));
     }
     _subscriptions.add(_player.stream.error.listen(_onError));
+    if (setup.captureWarnings) {
+      _subscriptions.add(_player.stream.log.listen(_onLog));
+    }
     _anime4k = Anime4kRenderer(
       _player,
       _controller,
@@ -152,6 +158,8 @@ class MediaKitPlayer extends PlayerEngine {
   List<PlayerSubtitle> _subtitles = const [];
   String? _external;
   int _generation = -1;
+  String? _diagnosticId;
+  final _loggedWarnings = <(String, String, String?)>{};
   bool _configured = false;
   bool _active = false;
   bool _firstFrame = false;
@@ -322,6 +330,45 @@ class MediaKitPlayer extends PlayerEngine {
     _emit(failure: code, status: relay?.statusCode);
   }
 
+  void _onLog(PlayerLog log) {
+    if (!_active || !const {'warn', 'error', 'fatal'}.contains(log.level)) {
+      return;
+    }
+    final component = switch (log.prefix.split('/').first) {
+      'vd' => 'video_decoder',
+      'ad' => 'audio_decoder',
+      'vo' => 'video_output',
+      'ao' => 'audio_output',
+      'ffmpeg' || 'lavf' || 'demux' => 'demuxer',
+      'cplayer' => 'player',
+      _ => 'other',
+    };
+    final message = log.text.toLowerCase();
+    final reason = switch (message) {
+      _ when message.contains('could not open codec') => 'codec_open',
+      _ when message.contains('error while decoding frame') => 'frame_decode',
+      _ when message.contains('timeout') || message.contains('timed out') =>
+        'timeout',
+      _ when message.contains('http error') => 'http_error',
+      _ => null,
+    };
+    if (!_loggedWarnings.add((component, log.level, reason))) return;
+    DiagnosticLog.shared.event(
+      id: _diagnosticId,
+      operation: 'mpv 播放内核',
+      code: 'mpv_${log.level}',
+      level: log.level == 'warn'
+          ? AppLogLevel.warning
+          : AppLogLevel.error,
+      context: {
+        'engine': 'MpvPlayer',
+        'generation': _generation,
+        'component': component,
+        'reason': ?reason,
+      },
+    );
+  }
+
   @override
   Future<void> open(PlayerOpen request) async {
     await stop();
@@ -357,6 +404,8 @@ class MediaKitPlayer extends PlayerEngine {
     }
     _subtitles = request.subtitles;
     _generation = request.generation;
+    _diagnosticId = request.diagnosticId;
+    _loggedWarnings.clear();
     _active = true;
     await _guard(
       () => _player.open(

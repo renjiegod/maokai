@@ -34,7 +34,11 @@ class MpvPlayer extends MediaKitPlayer with AudioFocusControl {
 /// Android settings for libmpv. libass draws styled ASS and bitmap subtitles
 /// when a system font is available; otherwise Flutter shows subtitle text.
 MediaKitSetup androidMpvSetup({SubtitleFont? subtitleFont}) => MediaKitSetup(
-  player: PlayerConfiguration(libass: subtitleFont != null),
+  player: PlayerConfiguration(
+    libass: subtitleFont != null,
+    logLevel: MPVLogLevel.warn,
+  ),
+  captureWarnings: true,
   video: const VideoControllerConfiguration(
     // Without an OpenGL ES context, as in the Android emulator, mpv plays on
     // without a picture. With `gpu` alone it refuses every title the player
