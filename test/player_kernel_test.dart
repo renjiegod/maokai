@@ -6,6 +6,7 @@ import 'dart:typed_data';
 import 'package:dio/dio.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:maokai/cloud/diagnostic_reports.dart';
 import 'package:maokai/diagnostics.dart';
 import 'package:maokai/emby/emby.dart';
 import 'package:maokai/playback/desktop_player.dart';
@@ -265,9 +266,14 @@ void main() {
     );
 
     test(
-      'a slow native command blocks new commands until it returns',
+      'a timed-out mpv stop explains why the next open is blocked',
       () async {
-        final watchdog = MediaKitWatchdog();
+        final directory = await Directory.systemTemp.createTemp('mpv-timeout-');
+        addTearDown(() => directory.delete(recursive: true));
+        final log = DiagnosticLog(supportDirectory: () async => directory);
+        final watchdog = MediaKitWatchdog(log: log);
+        final diagnosticId = DiagnosticLog.newId();
+        final retryId = DiagnosticLog.newId();
         final slow = Completer<void>();
         final unresponsive = isA<EngineUnresponsive>().having(
           (failure) => failure.message,
@@ -275,33 +281,79 @@ void main() {
           'mpv stalled',
         );
         await expectLater(
-          watchdog.run(
+          watchdog.cleanup(
+            'stop',
             () => slow.future,
             limit: Duration.zero,
             message: 'mpv stalled',
+            diagnosticId: diagnosticId,
+            generation: 1,
           ),
-          throwsA(unresponsive),
+          throwsA(
+            unresponsive
+                .having(
+                  (failure) => failure.diagnosticId,
+                  'diagnostic ID',
+                  diagnosticId,
+                )
+                .having((failure) => failure.diagnosticContext, 'context', {
+                  'nativeStage': 'stop',
+                  'nativeCode': 'mpv_command_timeout',
+                }),
+          ),
         );
         expect(watchdog.stuck, isTrue);
         await expectLater(
           watchdog.run(
+            'configure',
             () async => fail('the stalled backend ran another command'),
             limit: Duration.zero,
             message: 'mpv stalled',
+            diagnosticId: retryId,
           ),
-          throwsA(unresponsive),
+          throwsA(
+            unresponsive
+                .having(
+                  (failure) => failure.diagnosticId,
+                  'diagnostic ID',
+                  retryId,
+                )
+                .having((failure) => failure.diagnosticContext, 'context', {
+                  'nativeStage': 'configure',
+                  'nativeCode': 'mpv_command_blocked',
+                  'nativeCause': 'stop',
+                }),
+          ),
         );
         slow.complete();
         await slow.future;
         expect(watchdog.stuck, isFalse);
         expect(
           await watchdog.run(
+            'open',
             () async => 42,
             limit: Duration.zero,
             message: 'mpv stalled',
           ),
           42,
         );
+        final localRecords = await log.recent(
+          since: DateTime.fromMillisecondsSinceEpoch(0),
+          limit: 10,
+        );
+        final reports = localRecords.map(diagnosticPayload).nonNulls.toList();
+        expect(reports.map((report) => report['code']), [
+          'mpv_command_timeout',
+          'mpv_command_returned',
+        ]);
+        for (final report in reports) {
+          expect(report['diagnosticId'], diagnosticId);
+          expect(report['context'], {
+            'nativeStage': 'stop',
+            'generation': 1,
+            'elapsedMs': isNonNegative,
+          });
+        }
       },
     );
 
@@ -313,6 +365,7 @@ void main() {
         for (final pending in [first, second])
           expectLater(
             watchdog.run(
+              'seek',
               () => pending.future,
               limit: Duration.zero,
               message: 'mpv stalled',
@@ -337,6 +390,7 @@ void main() {
         final blocked = Completer<void>();
         await expectLater(
           watchdog.run(
+            'open',
             () => blocked.future,
             limit: Duration.zero,
             message: 'mpv stalled',
@@ -359,6 +413,7 @@ void main() {
 
         for (final name in ['stop', 'dispose']) {
           await watchdog.cleanup(
+            name,
             () => enqueue(name),
             limit: Duration.zero,
             message: 'mpv stalled',

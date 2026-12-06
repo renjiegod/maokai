@@ -1170,11 +1170,16 @@ class PlaybackController extends ChangeNotifier {
         try {
           await engine.stop();
         } catch (failure, stack) {
-          recordFailure(
+          _recordEngineFailure(
             failure,
             stack,
             operation: '停止播放器',
+            message: '播放器未能停止。',
             id: reporter?.diagnosticId ?? _diagnosticId,
+            context: {
+              'engine': engine.runtimeType.toString(),
+              'stage': 'stop_engine',
+            },
           );
         }
       }
@@ -1217,12 +1222,12 @@ class PlaybackController extends ChangeNotifier {
   }) {
     if (error is EngineUnresponsive) {
       return DiagnosticLog.shared.record(
-        id: id,
+        id: error.diagnosticId ?? id,
         operation: operation,
         code: 'engine_unresponsive',
         message: error.message,
         stackTrace: stack,
-        context: context,
+        context: {...context, ...error.diagnosticContext},
       );
     }
     return recordFailure(
@@ -1401,7 +1406,17 @@ class PlaybackController extends ChangeNotifier {
           }
         })
         .catchError((Object failure, StackTrace stack) {
-          recordFailure(failure, stack, operation: '关闭播放器', id: _diagnosticId);
+          _recordEngineFailure(
+            failure,
+            stack,
+            operation: '关闭播放器',
+            message: '播放器未能关闭。',
+            id: _diagnosticId,
+            context: {
+              'engine': engine.runtimeType.toString(),
+              'stage': 'dispose_engine',
+            },
+          );
         });
     return _closing!;
   }

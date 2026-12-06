@@ -210,13 +210,19 @@ abstract class PlayerEngine {
   Future<void> dispose();
 }
 
-/// Thrown by an engine that stopped answering, such as libmpv stuck in a
-/// video decoder. Nothing in this app run can use that engine again.
+/// Thrown when an engine command times out or is waiting for a timed-out
+/// command to finish.
 class EngineUnresponsive implements Exception {
-  const EngineUnresponsive(this.message);
+  const EngineUnresponsive(
+    this.message, {
+    this.diagnosticId,
+    this.diagnosticContext = const {},
+  });
 
   /// Shown to the user: what happened and what still works.
   final String message;
+  final String? diagnosticId;
+  final Map<String, Object?> diagnosticContext;
 
   @override
   String toString() => 'EngineUnresponsive: $message';
