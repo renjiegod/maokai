@@ -3,6 +3,8 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'package:dio/dio.dart';
+import 'package:flutter/gestures.dart';
+import 'package:flutter/rendering.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:maokai/danmaku/danmaku_settings.dart';
@@ -188,6 +190,102 @@ void main() {
   });
 
   group('in the player', () {
+    testWidgets('ten idle seconds hide playback controls and desktop cursor', (
+      tester,
+    ) async {
+      final engine = await _openPlayer(
+        tester,
+        _extras(SubtitleStyleStore(MemoryPreferenceStore())),
+      );
+      final mouse = await tester.createGesture(
+        pointer: 1,
+        kind: PointerDeviceKind.mouse,
+      );
+      await mouse.addPointer(location: const Offset(640, 360));
+      final pause = find.byTooltip('暂停');
+      MouseCursor? cursor() =>
+          RendererBinding.instance.mouseTracker.debugDeviceActiveCursor(1);
+      final idleCursor = Platform.isMacOS || Platform.isWindows
+          ? SystemMouseCursors.none
+          : SystemMouseCursors.basic;
+
+      await tester.pump(const Duration(seconds: 11));
+      expect(find.byTooltip('播放'), findsOneWidget);
+      expect(cursor(), SystemMouseCursors.basic);
+
+      engine.emit(EngineState.playing);
+      await tester.pump();
+      await tester.pump(const Duration(seconds: 9, milliseconds: 999));
+      expect(pause, findsOneWidget);
+      expect(cursor(), SystemMouseCursors.basic);
+      await tester.pump(const Duration(milliseconds: 1));
+      expect(pause, findsNothing);
+      expect(find.byTooltip('返回'), findsNothing);
+      expect(cursor(), idleCursor);
+
+      await mouse.moveTo(const Offset(641, 360));
+      await tester.pump();
+      expect(pause, findsOneWidget);
+      expect(cursor(), SystemMouseCursors.basic);
+      await tester.pump(const Duration(seconds: 9));
+      await mouse.moveTo(const Offset(642, 360));
+      await tester.pump();
+      await tester.pump(const Duration(seconds: 9));
+      expect(pause, findsOneWidget);
+      await tester.pump(const Duration(seconds: 1));
+      expect(pause, findsNothing);
+      expect(cursor(), idleCursor);
+
+      await tester.sendKeyEvent(LogicalKeyboardKey.select);
+      await tester.pumpAndSettle();
+      expect(pause, findsOneWidget);
+      await tester.pump(const Duration(seconds: 10));
+      expect(pause, findsNothing);
+
+      engine.emit(EngineState.paused);
+      await tester.pump();
+      await tester.pump(const Duration(seconds: 11));
+      expect(find.byTooltip('播放'), findsOneWidget);
+      expect(cursor(), SystemMouseCursors.basic);
+
+      await mouse.removePointer();
+      await tester.pumpWidget(const SizedBox.shrink());
+    });
+
+    testWidgets('settings and a held seek keep playback controls available', (
+      tester,
+    ) async {
+      final engine = await _openPlayer(
+        tester,
+        _extras(SubtitleStyleStore(MemoryPreferenceStore())),
+      );
+      engine.emit(EngineState.playing);
+      await tester.pump();
+      final pause = find.byTooltip('暂停');
+
+      await tester.tap(find.text('1.0×'));
+      await tester.pumpAndSettle();
+      await tester.pump(const Duration(seconds: 11));
+      expect(find.text('播放速度'), findsOneWidget);
+      expect(pause, findsOneWidget);
+      await tester.tap(find.text('1.0×').last);
+      await tester.pumpAndSettle();
+
+      final slider = find.byType(Slider);
+      final seek = await tester.startGesture(tester.getCenter(slider));
+      await seek.moveBy(const Offset(40, 0));
+      await tester.pump();
+      await tester.pump(const Duration(seconds: 11));
+      expect(pause, findsOneWidget);
+      await seek.up();
+      await tester.pump();
+      await tester.pump(const Duration(seconds: 9, milliseconds: 999));
+      expect(pause, findsOneWidget);
+      await tester.pump(const Duration(milliseconds: 1));
+      expect(pause, findsNothing);
+      await tester.pumpWidget(const SizedBox.shrink());
+    });
+
     testWidgets('up and down stay on the visible controls', (tester) async {
       await _openPlayer(
         tester,

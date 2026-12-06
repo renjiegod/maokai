@@ -8,6 +8,7 @@ import '../diagnostics.dart';
 import '../emby/emby.dart';
 import '../playback/android_player.dart';
 import '../playback/desktop_player.dart';
+import '../playback/playback_controls.dart';
 import '../playback/player_engine.dart';
 import '../playback/player_extras.dart';
 import '../playback/subtitle_rendering.dart';
@@ -50,7 +51,7 @@ class _DlnaPlayerPageState extends State<DlnaPlayerPage>
   bool _controls = true;
   bool _closing = false;
   double? _scrub;
-  Timer? _hide;
+  late final _hideTimer = PlaybackControlsTimer(_hideControls);
   Timer? _startup;
 
   DlnaRendererService get _service => DlnaRendererService.instance;
@@ -106,12 +107,13 @@ class _DlnaPlayerPageState extends State<DlnaPlayerPage>
         }
       case EngineState.playing:
         _service.report(DlnaTransport.playing, next.position, _duration);
-        _armHide();
       case EngineState.paused:
         _service.report(DlnaTransport.paused, next.position, _duration);
+        if (before != EngineState.paused) _reveal();
       case EngineState.buffering || EngineState.idle:
         _service.report(DlnaTransport.transitioning, next.position, _duration);
     }
+    _updateHideTimer();
   }
 
   String _message(String? code) => switch (code) {
@@ -136,6 +138,7 @@ class _DlnaPlayerPageState extends State<DlnaPlayerPage>
       _error = message;
       _controls = true;
     });
+    _updateHideTimer();
     _service.report(DlnaTransport.stopped, Duration.zero, _duration);
   }
 
@@ -151,7 +154,9 @@ class _DlnaPlayerPageState extends State<DlnaPlayerPage>
         state: EngineState.buffering,
       );
       _controls = true;
+      _scrub = null;
     });
+    _updateHideTimer();
     _startup?.cancel();
     _startup = Timer(const Duration(seconds: 45), () {
       if (mounted &&
@@ -220,17 +225,19 @@ class _DlnaPlayerPageState extends State<DlnaPlayerPage>
     }
   }
 
-  void _armHide() {
-    _hide?.cancel();
-    _hide = Timer(const Duration(seconds: 5), () {
-      if (mounted &&
-          _snapshot.state == EngineState.playing &&
-          _scrub == null &&
-          _error == null) {
-        setState(() => _controls = false);
-        _focus.requestFocus();
-      }
-    });
+  bool get _canAutoHide =>
+      _snapshot.state == EngineState.playing &&
+      _scrub == null &&
+      _error == null;
+
+  void _updateHideTimer({bool restart = false}) =>
+      _hideTimer.update(enabled: _controls && _canAutoHide, restart: restart);
+
+  void _recordActivity() => _updateHideTimer(restart: true);
+
+  void _hideControls() {
+    setState(() => _controls = false);
+    _focus.requestFocus();
   }
 
   void _reveal() {
@@ -238,11 +245,11 @@ class _DlnaPlayerPageState extends State<DlnaPlayerPage>
       setState(() => _controls = true);
       if (widget.television) {
         WidgetsBinding.instance.addPostFrameCallback((_) {
-          if (mounted) _playFocus.requestFocus();
+          if (mounted && _controls) _playFocus.requestFocus();
         });
       }
     }
-    _armHide();
+    _recordActivity();
   }
 
   Future<void> _toggle() async {
@@ -290,7 +297,7 @@ class _DlnaPlayerPageState extends State<DlnaPlayerPage>
       _reveal();
       return KeyEventResult.handled;
     }
-    if (_controls) _armHide();
+    if (_controls) _recordActivity();
     return KeyEventResult.ignored;
   }
 
@@ -299,6 +306,11 @@ class _DlnaPlayerPageState extends State<DlnaPlayerPage>
     final minute = value.inMinutes.remainder(60).toString().padLeft(2, '0');
     final second = value.inSeconds.remainder(60).toString().padLeft(2, '0');
     return hour > 0 ? '$hour:$minute:$second' : '$minute:$second';
+  }
+
+  void _previewSeek(double value) {
+    setState(() => _scrub = value);
+    _updateHideTimer();
   }
 
   Widget _controlsBar() {
@@ -338,15 +350,12 @@ class _DlnaPlayerPageState extends State<DlnaPlayerPage>
                       child: Slider(
                         value: value,
                         max: max > 0 ? max : 1,
-                        onChanged: canSeek
-                            ? (next) {
-                                _armHide();
-                                setState(() => _scrub = next);
-                              }
-                            : null,
+                        onChangeStart: canSeek ? _previewSeek : null,
+                        onChanged: canSeek ? _previewSeek : null,
                         onChangeEnd: canSeek
                             ? (next) {
                                 setState(() => _scrub = null);
+                                _recordActivity();
                                 unawaited(
                                   _engine.seek(
                                     Duration(milliseconds: next.round()),
@@ -413,8 +422,12 @@ class _DlnaPlayerPageState extends State<DlnaPlayerPage>
           focusNode: _focus,
           autofocus: true,
           onKeyEvent: _keys,
-          child: MouseRegion(
-            onHover: (_) => _reveal(),
+          child: Listener(
+            onPointerHover: (_) => _reveal(),
+            onPointerDown: (_) => _reveal(),
+            onPointerMove: (_) => _recordActivity(),
+            onPointerUp: (_) => _recordActivity(),
+            onPointerSignal: (_) => _reveal(),
             child: Stack(
               fit: StackFit.expand,
               children: [
@@ -503,6 +516,8 @@ class _DlnaPlayerPageState extends State<DlnaPlayerPage>
                 else if (loading)
                   const Center(child: CircularProgressIndicator()),
                 if (_controls && error == null) _controlsBar(),
+                if (_desktop && !_controls && _canAutoHide)
+                  hiddenPlaybackCursor,
               ],
             ),
           ),
@@ -513,7 +528,7 @@ class _DlnaPlayerPageState extends State<DlnaPlayerPage>
 
   @override
   void dispose() {
-    _hide?.cancel();
+    _hideTimer.cancel();
     _startup?.cancel();
     _service.detach(this);
     _subtitleStyle.dispose();

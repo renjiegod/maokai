@@ -22,6 +22,7 @@ import 'anime4k_view.dart';
 import 'direct_media.dart';
 import 'engine_factory.dart';
 import 'playback_controller.dart';
+import 'playback_controls.dart';
 import 'playback_plan.dart';
 import 'player_engine.dart';
 import 'player_extras.dart';
@@ -127,7 +128,8 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
   /// Seeks once the remote's keys rest while a thumbnail shows the target.
   Timer? _seekCommit;
   final _brightness = ScreenBrightness();
-  Timer? _hideTimer;
+  late final _hideTimer = PlaybackControlsTimer(_hideControls);
+  EngineState _lastEngineState = EngineState.idle;
   bool _controls = true;
   bool _fullscreen = false;
   bool _changingFullscreen = false;
@@ -171,7 +173,7 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
       originalOnly: widget.originalOnly,
       bitrate: widget.bitrate,
       direct: widget.direct,
-    );
+    )..addListener(_onPlayerChanged);
     final extras = widget.extras ?? PlayerExtras.shared;
     _danmaku = DanmakuSession(
       player: _player,
@@ -196,7 +198,6 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
         ),
       );
       if (_tv) _playFocus.requestFocus();
-      _armHide();
     });
   }
 
@@ -232,31 +233,47 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
     }
   }
 
-  void _armHide() {
-    _hideTimer?.cancel();
-    if (_dialogOpen) return;
-    _hideTimer = Timer(const Duration(seconds: 6), () {
-      if (!mounted) return;
-      if (_player.snapshot.state == EngineState.playing &&
-          _scrub == null &&
-          !_dialogOpen) {
-        setState(() => _controls = false);
-        _shortcutsFocus.requestFocus();
-      } else {
-        _armHide();
-      }
-    });
+  bool get _canAutoHide =>
+      _player.snapshot.state == EngineState.playing &&
+      !_player.snapshot.inPictureInPicture &&
+      !_player.loading &&
+      _player.error == null &&
+      _scrub == null &&
+      _panel == null &&
+      !_dialogOpen;
+
+  void _updateHideTimer({bool restart = false}) =>
+      _hideTimer.update(enabled: _controls && _canAutoHide, restart: restart);
+
+  void _recordActivity() => _updateHideTimer(restart: true);
+
+  void _onPlayerChanged() {
+    final state = _player.snapshot.state;
+    final paused = state == EngineState.paused && _lastEngineState != state;
+    _lastEngineState = state;
+    if (paused && !_controls && _panel == null) {
+      _reveal(focus: _tv);
+    } else {
+      _updateHideTimer();
+    }
+  }
+
+  void _hideControls() {
+    setState(() => _controls = false);
+    _hideTimer.cancel();
+    _shortcutsFocus.requestFocus();
   }
 
   /// Shows the controls; with [focus], puts the remote on play/pause.
   void _reveal({bool focus = false}) {
+    if (_panel != null) return;
     if (!_controls) setState(() => _controls = true);
     if (focus) {
       WidgetsBinding.instance.addPostFrameCallback((_) {
         if (mounted && _controls) _playFocus.requestFocus();
       });
     }
-    _armHide();
+    _recordActivity();
   }
 
   void _skip(int seconds) {
@@ -265,7 +282,7 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
   }
 
   void _openPanel(PlayerPanel panel) {
-    _hideTimer?.cancel();
+    _hideTimer.cancel();
     setState(() {
       _panel = panel;
       _controls = false;
@@ -281,8 +298,7 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
 
   void _toggleControls() {
     if (_controls) {
-      _hideTimer?.cancel();
-      setState(() => _controls = false);
+      _hideControls();
     } else {
       _reveal();
     }
@@ -343,6 +359,7 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
         // The controls stay, so the remote can pick another point.
         _seekCommit?.cancel();
         setState(() => _scrub = null);
+        _updateHideTimer();
       };
     }
     if (_tv && _shownNext != null) return _player.dismissNext;
@@ -351,10 +368,7 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
         _controls &&
         _player.error == null &&
         _player.snapshot.state == EngineState.playing) {
-      return () {
-        setState(() => _controls = false);
-        _shortcutsFocus.requestFocus();
-      };
+      return _hideControls;
     }
     return null;
   }
@@ -393,10 +407,12 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
       return KeyEventResult.handled;
     }
     if (_desktop && key == LogicalKeyboardKey.keyF) {
+      _reveal();
       unawaited(_toggleFullscreen());
       return KeyEventResult.handled;
     }
     if (_desktop && key == LogicalKeyboardKey.keyD) {
+      _reveal();
       unawaited(_danmaku.setEnabled(!_danmaku.enabled));
       return KeyEventResult.handled;
     }
@@ -429,7 +445,7 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
       _reveal(focus: true);
       return KeyEventResult.handled;
     }
-    if (_controls) _armHide();
+    if (_controls) _recordActivity();
     return KeyEventResult.ignored;
   }
 
@@ -467,7 +483,7 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
       ),
     );
     _dialogOpen = false;
-    if (mounted) _armHide();
+    if (mounted) _updateHideTimer();
     return result;
   }
 
@@ -571,7 +587,7 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
     );
     _dialogOpen = false;
     if (!mounted) return;
-    _armHide();
+    _updateHideTimer();
     if (switchToMpv) _switchKernel(PlayerKernel.mpv);
   }
 
@@ -640,7 +656,7 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
       _dialogOpen = false;
       if (mounted) {
         if (_switchingRoute) setState(() => _switchingRoute = false);
-        _armHide();
+        _updateHideTimer();
       }
     }
   }
@@ -677,6 +693,7 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
     final state = _player.snapshot;
     final plan = _player.plan;
     _dialogOpen = true;
+    _updateHideTimer();
     unawaited(
       showDialog<void>(
         context: context,
@@ -708,7 +725,7 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
         ),
       ).whenComplete(() {
         _dialogOpen = false;
-        if (mounted) _armHide();
+        if (mounted) _updateHideTimer();
       }),
     );
   }
@@ -723,7 +740,13 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
   void _commitSeek(double value) {
     _seekCommit?.cancel();
     setState(() => _scrub = null);
+    _recordActivity();
     unawaited(_player.seek(Duration(milliseconds: value.round())));
+  }
+
+  void _previewSeek(double value) {
+    setState(() => _scrub = value);
+    _updateHideTimer();
   }
 
   /// Seeks to [value] from the remote: at once, or while a thumbnail shows
@@ -746,7 +769,7 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
     final limit = _player.duration.inMilliseconds.toDouble();
     final from = _scrub ?? _player.position.inMilliseconds.toDouble();
     _reveal();
-    setState(() => _scrub = (from + seconds * 1000).clamp(0.0, limit));
+    _previewSeek((from + seconds * 1000).clamp(0.0, limit));
     _settleSeek(_scrub!);
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (mounted && _controls) _seekFocus.requestFocus();
@@ -765,12 +788,8 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
         secondaryTrackValue: _player.snapshot.buffered.inMilliseconds
             .toDouble()
             .clamp(0, limit),
-        onChanged: canSeek
-            ? (position) {
-                _armHide();
-                setState(() => _scrub = position);
-              }
-            : null,
+        onChangeStart: canSeek ? _previewSeek : null,
+        onChanged: canSeek ? _previewSeek : null,
         onChangeEnd: canSeek ? _commitSeek : null,
       ),
     );
@@ -799,9 +818,8 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
           if (position != null) _settleSeek(position);
         } else if (event is KeyDownEvent || event is KeyRepeatEvent) {
           _seekCommit?.cancel();
-          _armHide();
           final step = key == LogicalKeyboardKey.arrowRight ? 10000 : -10000;
-          setState(() => _scrub = ((_scrub ?? value) + step).clamp(0, limit));
+          _previewSeek(((_scrub ?? value) + step).clamp(0, limit));
         }
         return KeyEventResult.handled;
       },
@@ -1081,8 +1099,12 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
         // and show no focus.
         skipTraversal: true,
         onKeyEvent: _keys,
-        child: MouseRegion(
-          onHover: (_) => _reveal(),
+        child: Listener(
+          onPointerHover: (_) => _reveal(),
+          onPointerDown: (_) => _desktop ? _reveal() : _recordActivity(),
+          onPointerMove: (_) => _recordActivity(),
+          onPointerUp: (_) => _recordActivity(),
+          onPointerSignal: (_) => _reveal(),
           child: ListenableBuilder(
             listenable: Listenable.merge([_player, _danmaku, _anime4k]),
             builder: (context, child) {
@@ -1359,6 +1381,8 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
                           onClose: _closePanel,
                         ),
                       },
+                    if (_desktop && !_controls && _canAutoHide)
+                      hiddenPlaybackCursor,
                   ],
                 ),
               );
@@ -1376,7 +1400,7 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
     _reveal();
     final device = await pickDlnaRenderer(context).whenComplete(() {
       _dialogOpen = false;
-      if (mounted) _armHide();
+      if (mounted) _updateHideTimer();
     });
     if (device == null || !mounted) return;
     final navigator = Navigator.of(context);
@@ -1409,7 +1433,8 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
   void dispose() {
     RemotePlayback.instance.detach(_remote);
     WidgetsBinding.instance.removeObserver(this);
-    _hideTimer?.cancel();
+    _player.removeListener(_onPlayerChanged);
+    _hideTimer.cancel();
     _seekCommit?.cancel();
     _shortcutsFocus.dispose();
     _playFocus.dispose();

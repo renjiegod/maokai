@@ -332,6 +332,50 @@ void main() {
     expect(engine.styles, hasLength(2));
   });
 
+  testWidgets('DLNA playback progress does not postpone hiding controls', (
+    tester,
+  ) async {
+    final engine = _Engine();
+    await tester.pumpWidget(
+      MaterialApp(
+        home: DlnaPlayerPage(
+          media: DlnaMedia(
+            uri: Uri.parse('http://192.168.1.20:8080/video.mp4'),
+            metadata: '',
+          ),
+          television: true,
+          engine: engine,
+          subtitleStyle: SubtitleStyleStore(MemoryPreferenceStore()),
+        ),
+      ),
+    );
+    final pause = find.byTooltip('暂停');
+    engine.emit(EngineState.playing, 0);
+    await tester.pump();
+    for (var second = 1; second < 10; second++) {
+      await tester.pump(const Duration(seconds: 1));
+      engine.emit(EngineState.playing, second);
+      await tester.pump();
+      expect(pause, findsOneWidget);
+    }
+    await tester.pump(const Duration(seconds: 1));
+    expect(pause, findsNothing);
+    expect(find.byTooltip('返回'), findsNothing);
+    engine.emit(EngineState.playing, 10);
+    await tester.pump();
+    expect(pause, findsNothing);
+
+    await tester.sendKeyEvent(LogicalKeyboardKey.select);
+    await tester.pumpAndSettle();
+    expect(pause, findsOneWidget);
+    expect(
+      Focus.of(tester.element(find.byIcon(Icons.pause_rounded)))
+          .hasPrimaryFocus,
+      isTrue,
+    );
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
   testWidgets('without libass, Flutter draws mpv text in the style', (
     tester,
   ) async {
@@ -406,19 +450,33 @@ void main() {
 }
 
 class _Engine extends PlayerEngine {
+  final _events = StreamController<PlayerSnapshot>.broadcast();
   final styles = <SubtitleStyle>[];
-  var opened = false;
+  int? _generation;
+  bool get opened => _generation != null;
+
+  void emit(EngineState state, int seconds) => _events.add(
+    PlayerSnapshot(
+      generation: _generation!,
+      state: state,
+      position: Duration(seconds: seconds),
+      duration: const Duration(minutes: 1),
+      seekable: true,
+      firstFrame: true,
+    ),
+  );
 
   @override
   Future<void> subtitleStyle(SubtitleStyle style) async => styles.add(style);
   @override
-  Stream<PlayerSnapshot> get snapshots => const Stream.empty();
+  Stream<PlayerSnapshot> get snapshots => _events.stream;
   @override
   Widget surface() => const SizedBox.expand();
   @override
   Future<Map<String, Object?>> capabilities() async => const {};
   @override
-  Future<void> open(PlayerOpen request) async => opened = true;
+  Future<void> open(PlayerOpen request) async =>
+      _generation = request.generation;
   @override
   Future<void> play() async {}
   @override
@@ -434,7 +492,7 @@ class _Engine extends PlayerEngine {
   @override
   Future<void> stop() async {}
   @override
-  Future<void> dispose() async {}
+  Future<void> dispose() => _events.close();
 }
 
 class _SlowPreferences extends MemoryPreferenceStore {
