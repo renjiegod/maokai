@@ -445,7 +445,7 @@ def _publish_lock(root):
             import fcntl
 
             fcntl.flock(lock, fcntl.LOCK_EX)
-        yield
+        yield lock.fileno()
 
 
 def publish(args):

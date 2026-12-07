@@ -1,4 +1,5 @@
 import json
+import os
 from pathlib import Path
 import shutil
 import struct
@@ -122,6 +123,7 @@ class PublishGateTest(unittest.TestCase):
             self.assertIn("--draft=false", fakes["run"].call_args.args)
             fakes["server_push"].assert_called_once_with("v0.3.0", allow_older=False)
 
+    @unittest.skipUnless(os.name == "posix", "ship uses POSIX workspaces")
     def test_ship_stops_at_a_failed_macos_launch_check(self):
         with tempfile.TemporaryDirectory() as folder:
             work = Path(folder).resolve()
@@ -138,13 +140,40 @@ class PublishGateTest(unittest.TestCase):
                 fakes["prepare_packages"].return_value = work / "packages"
                 fakes["run"].side_effect = ValueError("macOS launch failed")
                 with mock.patch.object(github_release.platform, "system", return_value="Darwin"), \
-                     mock.patch.object(github_release.platform, "machine", return_value="arm64"):
+                     mock.patch.object(github_release.platform, "machine", return_value="arm64"), \
+                     mock.patch.object(github_release.workspace, "workspace_root", return_value=work / "managed"):
                     with self.assertRaisesRegex(ValueError, "macOS launch failed"):
                         github_release.ship(args)
-                fakes["prepare_packages"].assert_called_once_with(work, COMMIT, "0.3.0", 4, 40)
+                fakes["prepare_packages"].assert_called_once_with(work, COMMIT, "0.3.0", 4, 40, mock.ANY)
                 self.assertIn("check-macos", fakes["run"].call_args.args)
                 fakes["upload_draft"].assert_not_called()
                 fakes["publish_release"].assert_not_called()
+
+    @unittest.skipUnless(os.name == "posix", "ship uses POSIX workspaces")
+    def test_managed_retry_records_completion_only_after_server_sync(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder) / "managed"
+            work = root / f"v0.3.0-{COMMIT}"
+            args = SimpleNamespace(ref=COMMIT, work_dir=None, notes=None, wait=40)
+            with mock.patch.multiple(github_release, commit_sha=mock.DEFAULT, version_at=mock.DEFAULT,
+                                     require_main=mock.DEFAULT, release_view=mock.DEFAULT,
+                                     require_new_version=mock.DEFAULT, prepare_packages=mock.DEFAULT,
+                                     server_push=mock.DEFAULT) as fakes:
+                fakes["commit_sha"].return_value = COMMIT
+                fakes["version_at"].return_value = ("0.3.0", 4)
+                fakes["release_view"].return_value = {"isDraft": False}
+                fakes["server_push"].side_effect = ValueError("server sync failed")
+                with mock.patch.object(github_release.platform, "system", return_value="Darwin"), \
+                     mock.patch.object(github_release.platform, "machine", return_value="arm64"), \
+                     mock.patch.object(github_release.workspace, "workspace_root", return_value=root):
+                    with self.assertRaisesRegex(ValueError, "server sync failed"):
+                        github_release.ship(args)
+                    self.assertTrue((work / github_release.workspace.LAST_USED).is_file())
+                    self.assertFalse((work / github_release.workspace.PUBLISHED).exists())
+                    fakes["server_push"].side_effect = None
+                    github_release.ship(args)
+                self.assertTrue((work / github_release.workspace.PUBLISHED).is_file())
+                fakes["prepare_packages"].assert_not_called()
 
 
 class WindowsTest(unittest.TestCase):

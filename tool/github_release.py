@@ -31,6 +31,7 @@ from urllib.parse import quote
 from zipfile import BadZipFile, ZipFile
 
 from release import ASSETS, ROOT, VERSION, _publish_lock, file_hash, package_names, version_parts
+import workspace
 
 REPO = os.environ.get("MAOKAI_GITHUB_REPOSITORY", "renjiegod/maokai")
 SERVER = os.environ.get("MAOKAI_SERVER_URL", "https://123.57.160.164/maokai").rstrip("/")
@@ -451,26 +452,27 @@ def publish(args):
 # ---- Release from a pushed commit ----
 
 
-def build_locally(target, commit, packages, log):
+def build_locally(target, commit, packages, log, build_workspace):
     started = time.monotonic()
     print(f"{target} 开始构建：{log}", flush=True)
-    with tempfile.TemporaryDirectory(prefix="maokai-release-", suffix=".noindex", dir="/private/tmp") as temporary:
-        source = Path(temporary) / target
-        run("git", "worktree", "add", "--detach", source, commit, cwd=ROOT)
-        try:
-            with log.open("w", encoding="utf-8") as stream:
-                result = subprocess.run(
-                    [sys.executable, "tool/release.py", "build", target, "--output", str(packages), "--update-url", ""],
-                    cwd=source, stdout=stream, stderr=subprocess.STDOUT,
-                )
-            if result.returncode:
-                raise ValueError(f"{target} 构建失败（退出码 {result.returncode}）：{log}")
-        finally:
-            run("git", "worktree", "remove", "--force", source, cwd=ROOT)
+    root, leases = build_workspace
+    directory = Path(tempfile.mkdtemp(prefix="build-", suffix=".noindex", dir=root))
+    try:
+        workspace.create_checkout(directory, commit)
+        with log.open("w", encoding="utf-8") as stream:
+            result = subprocess.run(
+                [sys.executable, "tool/release.py", "build", target, "--output", str(packages), "--update-url", ""],
+                cwd=directory / "source", stdout=stream, stderr=subprocess.STDOUT, pass_fds=leases,
+            )
+        if result.returncode:
+            raise ValueError(f"{target} 构建失败（退出码 {result.returncode}）：{log}")
+    finally:
+        (directory / workspace.FINISHED).touch()
+        workspace.remove_checkout(directory)
     print(f"{target} 构建和校验完成（{time.monotonic() - started:.0f} 秒）。", flush=True)
 
 
-def prepare_packages(work, commit, version, build, wait):
+def prepare_packages(work, commit, version, build, wait, build_workspace):
     packages = work / "packages"
     logs = work / "logs"
     logs.mkdir(exist_ok=True)
@@ -495,7 +497,7 @@ def prepare_packages(work, commit, version, build, wait):
             if target == "windows":
                 future = executor.submit(stage_windows, commit, version, build, packages, wait)
             else:
-                future = executor.submit(build_locally, target, commit, packages, logs / f"{target}.log")
+                future = executor.submit(build_locally, target, commit, packages, logs / f"{target}.log", build_workspace)
             futures[future] = target
         for future in as_completed(futures):
             error = future.exception()
@@ -515,33 +517,47 @@ def ship(args):
     version, build = version_at(commit)
     tag = f"v{version}"
     require_main(commit)
-    work = args.work_dir.resolve()
-    work.mkdir(parents=True, exist_ok=True)
-    with _publish_lock(work):
-        existing = release_view(tag)
-        if existing is not None:
-            if not existing["isDraft"]:
-                if commit_sha(f"refs/tags/{tag}") != commit:
-                    raise ValueError(f"{tag} 已从其他提交发布。")
-                require_new_version(tag, already_published=True)
-                print(f"{tag} 已发布，继续同步 maokai-server。", flush=True)
-                server_push(tag, allow_older=False)
-                return
-            if existing["targetCommitish"] != commit:
-                raise ValueError(f"{tag} 已有指向其他提交的草稿。")
-        require_new_version(tag)
-        notes = args.notes.resolve()
-        check_notes(notes)
-        print(f"准备 Maokai {version}+{build} @ {commit[:7]}。", flush=True)
-        packages = prepare_packages(work, commit, version, build, args.wait)
-        print("检查 macOS DMG 启动。", flush=True)
-        print(run(
-            sys.executable, ROOT / "tool/release.py", "check-macos",
-            "--dmg", packages / "macos" / ASSETS["macos"][0], "--expect", f"{version}+{build}",
-        ), flush=True)
-        upload_draft(packages, notes)
-        publish_release(tag, args.wait)
-        print(f"Maokai {tag} 发布完成（{time.monotonic() - started:.0f} 秒）。", flush=True)
+    with workspace.active_workspace() as (root, lease):
+        managed = args.work_dir is None
+        work = workspace.release_workspace(root, tag, commit) if managed else args.work_dir.resolve()
+        work.mkdir(parents=True, exist_ok=True)
+        with _publish_lock(work) as release_lease:
+            if managed:
+                (work / workspace.LAST_USED).touch()
+            try:
+                ship_release(args, work, commit, version, build, tag, (root, (lease, release_lease)))
+                if managed:
+                    (work / workspace.PUBLISHED).touch()
+            finally:
+                if managed:
+                    (work / workspace.LAST_USED).touch()
+    print(f"Maokai {tag} 发布完成（{time.monotonic() - started:.0f} 秒）。", flush=True)
+
+
+def ship_release(args, work, commit, version, build, tag, build_workspace):
+    existing = release_view(tag)
+    if existing is not None:
+        if not existing["isDraft"]:
+            if commit_sha(f"refs/tags/{tag}") != commit:
+                raise ValueError(f"{tag} 已从其他提交发布。")
+            require_new_version(tag, already_published=True)
+            print(f"{tag} 已发布，继续同步 maokai-server。", flush=True)
+            server_push(tag, allow_older=False)
+            return
+        if existing["targetCommitish"] != commit:
+            raise ValueError(f"{tag} 已有指向其他提交的草稿。")
+    require_new_version(tag)
+    notes = args.notes.resolve()
+    check_notes(notes)
+    print(f"准备 Maokai {version}+{build} @ {commit[:7]}：{work}", flush=True)
+    packages = prepare_packages(work, commit, version, build, args.wait, build_workspace)
+    print("检查 macOS DMG 启动。", flush=True)
+    print(run(
+        sys.executable, ROOT / "tool/release.py", "check-macos",
+        "--dmg", packages / "macos" / ASSETS["macos"][0], "--expect", f"{version}+{build}",
+    ), flush=True)
+    upload_draft(packages, notes)
+    publish_release(tag, args.wait)
 
 
 # ---- maokai-server ----
@@ -629,7 +645,7 @@ def main():
     commands = parser.add_subparsers(required=True)
     command = commands.add_parser("ship", help="从 main 的发布提交构建、校验并发布三端安装包")
     command.add_argument("--ref", required=True, help="发布提交（已推送到 main）")
-    command.add_argument("--work-dir", type=Path, required=True, help="保存安装包和构建日志的目录")
+    command.add_argument("--work-dir", type=Path, help="自定义保留目录，默认使用自动清理的发布工作区")
     command.add_argument("--notes", type=Path, required=True, help="Markdown 发布说明")
     command.add_argument("--wait", type=int, default=40, metavar="MINUTES", help="等待 Windows 安装包或 main CI 的分钟数")
     command.set_defaults(action=ship)

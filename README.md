@@ -118,7 +118,13 @@ flutter run --flavor mobile
 flutter run --flavor tv
 ```
 
-在主目录下构建 macOS 版后，Spotlight 会把 `build/macos` 里的 `maokai.app` 当作一个应用，「应用程序」列表里会多出一个 Maokai。可以在 `/private/tmp` 下的 worktree 中构建，或在不需要时删除 `build/macos`。
+在 Mac 上用 `/private/tmp` 下的 worktree 构建 macOS 版，避免 Spotlight 把构建出的 `maokai.app` 列为另一份应用。`qa` 为已提交的代码创建一次性 worktree。
+
+```sh
+python3 tool/workspace.py qa --ref HEAD -- sh -c 'flutter pub get --enforce-lockfile && flutter test --no-pub'
+```
+
+验收命令从该提交的临时 checkout 运行。模拟器使用这次验收专用的 `ANDROID_AVD_HOME`，其他临时文件可以放在 `MAOKAI_QA_DIR`。把需要留存的日志、截图写到临时工作区以外，并在命令结束前退出本次启动的模拟器。空闲工作区会在验收结束后清理。进程异常退出留下的目录在 24 小时后可由下一次验收或发布回收。
 
 ## 构建和发布
 
@@ -161,12 +167,16 @@ Android 更新沿用已安装版本的签名。`android/release-certificate.sha2
 
 ```sh
 python3 tool/github_release.py ship --ref <发布提交> \
-  --work-dir /private/tmp/maokai-vX.Y.Z.noindex --notes /path/to/notes.md
+  --notes /path/to/notes.md
 ```
 
 `ship` 用隔离的 Git worktree 并行构建 Android 和 macOS，同时下载 `main` CI 已产出的 Windows 安装包。若旧提交缺少 Windows 产物，或产物已过期，工具会改用独立打包任务。工具检查 macOS DMG 能否启动，上传安装包和 `SHA256SUMS`，再核对 GitHub 记录的大小和 SHA-256。发布提交在 `main` 上的整套 CI 通过后，工具才公开 Release 并同步 [maokai-server](https://github.com/renjiegod/maokai-server)。管理口令取 `MAOKAI_ADMIN_TOKEN` 或钥匙串 `maokai-server-admin`。
 
 终端显示各阶段的状态，本机构建详细输出保存在工作目录的 `logs/`。重试同一条命令会复用版本、构建号和提交一致的安装包，以及大小和 SHA-256 已匹配的草稿文件。GitHub 已公开该版本时，重试可直接恢复服务器同步。`--wait` 默认等待 40 分钟。也可以单独运行 `windows --ref <发布提交> --output <打包目录>`、`draft --packages <打包目录> --notes <说明文件>`、`publish vX.Y.Z --wait 40` 或 `server-push vX.Y.Z`。
+
+`ship` 按版本和提交选择本机工作目录，位置会显示在终端。构建结束即移除临时 checkout。发布及服务器同步成功后，本机保留最近两次成功发布的安装包，未完成的安装包可重试七天，构建日志随工作目录保留。需要长期留存时，用 `--work-dir` 指定自动管理目录以外的位置。
+
+`qa` 和 `ship` 在运行前后回收符合条件的文件。也可以运行 `python3 tool/workspace.py clean` 预览，加 `--apply` 执行。清理范围是工具创建的临时工作区，运行中的任务会延后清理。
 
 使用自有静态文件服务器时，在构建时指定 `--update-url`，再运行下方的发布命令，将 `--root` 设为 `latest.json` 所在的目录。
 
