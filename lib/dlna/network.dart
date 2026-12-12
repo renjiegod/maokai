@@ -157,21 +157,22 @@ class LanNetwork {
     return best;
   }
 
-  /// The local address the OS uses to reach [host]:[port].
-  static Future<InternetAddress?> routeTo(String host, int port) async {
-    try {
-      final socket = await Socket.connect(
-        host,
-        port,
-        timeout: const Duration(seconds: 4),
-      );
-      final local = socket.address;
-      socket.destroy();
-      return local.type == InternetAddressType.IPv4 ? local : null;
-    } on SocketException {
-      return null;
-    } on TimeoutException {
-      return null;
+  /// Picks an IPv4 interface on this device to advertise to the renderer.
+  static Future<InternetAddress?> relayAddress(String rendererHost) async {
+    var renderer = InternetAddress.tryParse(rendererHost);
+    if (renderer == null) {
+      try {
+        final resolved = await InternetAddress.lookup(
+          rendererHost,
+          type: InternetAddressType.IPv4,
+        ).timeout(const Duration(seconds: 4), onTimeout: () => []);
+        renderer = resolved.firstOrNull;
+      } on SocketException {
+        // Fall back to the preferred local interface when DNS is unavailable.
+      }
     }
+    if (renderer?.isLoopback == true) return InternetAddress.loopbackIPv4;
+    // Socket.address on an outbound Dart socket can be the peer's address.
+    return addressFor(renderer ?? InternetAddress.anyIPv4, await addresses());
   }
 }

@@ -352,6 +352,53 @@ class _EmbyTransport implements EmbyTransport {
 }
 
 void castSessionTests() {
+  test('advertises a reachable IPv4 relay to a local renderer', () async {
+    final service = DlnaRendererService.instance;
+    await service.start(name: 'TV', udn: 'uuid:relay-tv', advertise: false);
+    addTearDown(service.stop);
+    service.launcher = (_) async {};
+    final store = EmbyStore(executor: NativeDatabase.memory());
+    addTearDown(store.close);
+    final account = EmbyAccount(
+      serverId: 'server',
+      userId: 'user',
+      serverName: 'Emby',
+      userName: 'viewer',
+      token: 'secret-token',
+      route: EmbyRoute(baseUri: Uri.parse('https://emby.test/emby')),
+      deviceId: 'device',
+    );
+    final device = UpnpDevice(
+      location: Uri.parse('http://[::1]:${service.port}/dlna/description.xml'),
+      udn: 'uuid:relay-tv',
+      deviceType: mediaRendererType,
+      friendlyName: 'TV',
+      services: [
+        UpnpService(
+          type: avTransportType,
+          controlUrl: Uri.parse(
+            'http://127.0.0.1:${service.port}/dlna/AVTransport/control',
+          ),
+          eventUrl: null,
+        ),
+      ],
+    );
+    final session = DlnaCastSession(
+      api: EmbyApi(transport: _EmbyTransport()),
+      store: store,
+      account: account,
+      device: device,
+      item: const EmbyItem(id: 'movie', name: '电影', type: 'Movie'),
+    );
+    addTearDown(session.dispose);
+
+    await session.begin(start: Duration.zero);
+
+    expect(session.error, isNull);
+    expect(session.viaRelay, isTrue);
+    expect(service.media?.uri.host, InternetAddress.loopbackIPv4.address);
+  });
+
   test('casts an Emby title to a renderer and reports progress', () async {
     final service = DlnaRendererService.instance;
     final target = _Target();

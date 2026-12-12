@@ -252,22 +252,12 @@ class DlnaCastSession extends ChangeNotifier implements RemotePlayable {
 
       stage = 'stream_url';
       final media = _withExtension(negotiated);
-      final rendererHost = device.location.host;
       final route = globalProxy.routeFor(account.route);
       final relay = route.proxy != null || media.scheme == 'https';
       viaRelay = relay;
       final Uri url;
       if (relay) {
-        final local = await LanNetwork.routeTo(
-          rendererHost,
-          device.location.hasPort ? device.location.port : 80,
-        );
-        final address =
-            local ??
-            LanNetwork.addressFor(
-              InternetAddress.tryParse(rendererHost) ?? InternetAddress.anyIPv4,
-              await LanNetwork.addresses(),
-            );
+        final address = await LanNetwork.relayAddress(device.location.host);
         if (address == null) {
           throw const EmbyException(
             EmbyErrorKind.network,
