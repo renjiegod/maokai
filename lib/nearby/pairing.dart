@@ -41,6 +41,75 @@ Future<NearbyConnection> connectNearby(NearbyDevice device, String code) async {
   );
 }
 
+typedef NearbyProxyAddress = ({NearbyDevice device, int port});
+
+Future<({SavedNearbyDevice saved, int port})> pairNearbyProxy(
+  NearbyDevice device,
+  String code,
+) async {
+  final response = _decode((await _request(device, 'connect', code: code))!);
+  final paired = _identified(device, response);
+  final pairing = NearbyPairing.fromValues(response['pair'], response['key']);
+  if (pairing == null || response['proxyPort'] is! int) throw _invalidResponse;
+  final saved = SavedNearbyDevice(paired, pairing);
+  final address = await verifyNearbyProxy(saved, paired);
+  if (address == null) throw _deviceChanged;
+  return (saved: saved, port: address.port);
+}
+
+Future<NearbyProxyAddress?> verifyNearbyProxy(
+  SavedNearbyDevice saved,
+  NearbyDevice candidate,
+) async {
+  if (candidate.id != saved.device.id) return null;
+  final challenge = newNearbyId();
+  final pairing = saved.pairing;
+  try {
+    final body = await _request(
+      candidate,
+      'identity',
+      query: {'pair': pairing.id, 'challenge': challenge},
+      timeout: const Duration(seconds: 2),
+    );
+    if (body == null) return null;
+    final response = _decode(body);
+    final verified = _identified(candidate, response);
+    final port = response['proxyPort'];
+    final proof = response['proof'];
+    if (port is! int ||
+        port < 1 ||
+        port > 65535 ||
+        proof is! String ||
+        !matchesNearbyProof(
+          pairing.proxyProof(challenge, candidate.address.address, port),
+          proof,
+        )) {
+      return null;
+    }
+    return (device: verified, port: port);
+  } on StorageException {
+    return null;
+  }
+}
+
+Future<NearbyProxyAddress?> resolveNearbyProxy(
+  SavedNearbyDevice saved,
+  NearbyDevice? lastAddress,
+) async {
+  final current = lastAddress ?? saved.device;
+  final known = await verifyNearbyProxy(saved, current);
+  if (known != null) return known;
+  final devices = await findNearbyDevices(
+    proxy: true,
+    exclude: [current.endpoint],
+  );
+  final matches = devices.where((device) => device.id == saved.device.id);
+  final verified = await Future.wait(
+    matches.take(8).map((device) => verifyNearbyProxy(saved, device)),
+  );
+  return verified.nonNulls.firstOrNull;
+}
+
 /// A manual address can also reconnect. Its unsigned identity only selects a
 /// candidate key, which must verify a fresh challenge before use.
 Future<NearbyConnection?> resumeNearby(
@@ -141,6 +210,7 @@ Future<String?> _request(
   String action, {
   String? code,
   Map<String, String>? query,
+  Duration timeout = const Duration(seconds: 8),
 }) async {
   final client = HttpClient()
     ..connectionTimeout = const Duration(seconds: 5)
@@ -182,7 +252,7 @@ Future<String?> _request(
           ),
           _ => const StorageException(
             EmbyErrorKind.invalidAddress,
-            '这个地址没有可连接的 Maokai 视频共享。',
+            '这个地址没有可连接的 Maokai 共享。',
           ),
         };
       }
@@ -192,7 +262,7 @@ Future<String?> _request(
         buffer.addAll(chunk);
       }
       return ascii.decode(buffer);
-    })().timeout(const Duration(seconds: 8));
+    })().timeout(timeout);
   } on FormatException {
     throw _invalidResponse;
   } on TimeoutException {

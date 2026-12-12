@@ -4,6 +4,7 @@ import 'dart:convert';
 import 'package:uuid/uuid.dart';
 
 import '../emby/emby.dart';
+import '../nearby/proxy_sharing.dart';
 import '../network/global_proxy.dart';
 import '../playback/playback_remote.dart';
 import '../ui/app_controller.dart';
@@ -20,6 +21,7 @@ class RemoteProxySettings {
     required this.enabled,
     required this.hasCredentials,
     required this.connection,
+    this.nearbyName,
   });
 
   final String revision;
@@ -27,6 +29,7 @@ class RemoteProxySettings {
   final bool enabled;
   final bool hasCredentials;
   final ProxyConnection connection;
+  final String? nearbyName;
 
   factory RemoteProxySettings.fromJson(Object? value) {
     if (value case {
@@ -47,6 +50,7 @@ class RemoteProxySettings {
         configured: configured,
         enabled: enabled,
         hasCredentials: credentials,
+        nearbyName: value['nearbyName'] as String?,
         connection:
             ProxyConnection.values.asNameMap()[state] ??
             ProxyConnection.checking,
@@ -124,13 +128,15 @@ class DeviceSettingsHost {
   Map<String, Object?> _readProxy() {
     final configured = proxy.configured;
     return {
-      'revision': _revision(proxy.revision),
+      'revision': _revision(proxy.settingsRevision),
       'enabled': proxy.active != null,
       'hasCredentials':
           configured?.username != null || configured?.password != null,
       'connection': proxy.connection.value.name,
       'host': ?configured?.host,
       'port': ?configured?.port,
+      if (proxy.device case final device?)
+        'nearbyName': nearbyProxyLabel(device.device),
     };
   }
 
@@ -168,7 +174,7 @@ class DeviceSettingsHost {
       'revision': final String revision,
       'enabled': final bool enabled,
     }) {
-      final currentRevision = proxy.revision;
+      final currentRevision = proxy.settingsRevision;
       if (revision != _revision(currentRevision)) {
         throw const RemoteFailure('代理设置已变更，请刷新后再保存。');
       }
@@ -203,6 +209,9 @@ class DeviceSettingsHost {
       await proxy.save(
         next,
         enabled: enabled,
+        device: next?.host == current?.host && next?.port == current?.port
+            ? proxy.device
+            : null,
         expectedRevision: currentRevision,
       );
       return {'proxy': _readProxy()};

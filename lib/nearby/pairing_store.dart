@@ -43,6 +43,9 @@ class NearbyPairing {
   String proof(String challenge, String session) =>
       _mac(key, 'host:$challenge:$session');
 
+  String proxyProof(String challenge, String host, int port) =>
+      _mac(key, 'proxy:$challenge:$host:$port');
+
   String playbackPassword(String session) => _mac(key, 'playback:$session');
 }
 
@@ -100,18 +103,21 @@ class NearbyPairingStore {
   final SecretStore _secrets;
   Future<void> _writes = Future.value();
 
-  Future<NearbyShareIdentity> shareIdentity(NearbyDeviceKind kind) =>
-      _serial(() async {
-        final stored = await _secrets.read(_identityKey);
-        if (_isKey(stored)) return NearbyShareIdentity._(stored!, kind);
-        final random = Random.secure();
-        final key = List.generate(
-          32,
-          (_) => random.nextInt(256).toRadixString(16).padLeft(2, '0'),
-        ).join();
-        await _secrets.write(_identityKey, key);
-        return NearbyShareIdentity._(key, kind);
-      });
+  Future<NearbyShareIdentity> shareIdentity(
+    NearbyDeviceKind kind, {
+    bool proxy = false,
+  }) => _serial(() async {
+    final storageKey = proxy ? 'nearby.proxy_identity' : _identityKey;
+    final stored = await _secrets.read(storageKey);
+    if (_isKey(stored)) return NearbyShareIdentity._(stored!, kind);
+    final random = Random.secure();
+    final key = List.generate(
+      32,
+      (_) => random.nextInt(256).toRadixString(16).padLeft(2, '0'),
+    ).join();
+    await _secrets.write(storageKey, key);
+    return NearbyShareIdentity._(key, kind);
+  });
 
   Future<List<SavedNearbyDevice>> saved() async {
     final raw = await _secrets.read(_savedKey);

@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:io';
 
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter/services.dart';
@@ -13,6 +14,7 @@ import '../dlna/renderer_service.dart';
 import '../playback/playback_remote.dart';
 import '../emby/emby.dart';
 import '../home_widget/continue_watching.dart';
+import '../nearby/proxy_sharing.dart';
 import '../network/global_proxy.dart';
 import '../security/app_lock.dart';
 import '../updates/update_controller.dart';
@@ -47,6 +49,8 @@ class _MaokaiAppState extends ConsumerState<MaokaiApp> {
   VoidCallback? _restoreHighlights;
   final _navigator = GlobalKey<NavigatorState>();
 
+  bool get _desktop => Platform.isMacOS || Platform.isWindows;
+
   @override
   void initState() {
     super.initState();
@@ -62,6 +66,7 @@ class _MaokaiAppState extends ConsumerState<MaokaiApp> {
           app.account?.route.baseUri.resolve('System/Info/Public') ??
           cloud.api.endpoint('healthz'),
     );
+    if (_desktop) unawaited(NearbyProxySharing.instance.start());
     DlnaRendererService.instance.launcher = _playDlna;
     unawaited(
       DlnaReceiverSettings.instance.load(television: widget.television),
@@ -91,6 +96,7 @@ class _MaokaiAppState extends ConsumerState<MaokaiApp> {
     _updateTimer?.cancel();
     _lifecycle?.dispose();
     globalProxy.stopMonitoring();
+    if (_desktop) unawaited(NearbyProxySharing.instance.stop());
     _restoreHighlights?.call();
     super.dispose();
   }

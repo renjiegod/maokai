@@ -21,14 +21,22 @@ const nearbyCodeLength = 8;
 /// Serves the explicitly selected files or folder. A short-lived code exchanges
 /// for a session password so incorrect codes cannot interrupt a valid stream.
 class NearbyShareServer {
-  NearbyShareServer._(this._servers, this._root, this._identity)
-    : code = Random.secure()
-          .nextInt(100000000)
-          .toString()
-          .padLeft(nearbyCodeLength, '0');
+  NearbyShareServer._(
+    this._servers,
+    this._root,
+    this._identity,
+    this._proxyPort,
+    this.code,
+  );
+
+  static String newCode() => Random.secure()
+      .nextInt(100000000)
+      .toString()
+      .padLeft(nearbyCodeLength, '0');
 
   final List<HttpServer> _servers;
-  final SharedFolder _root;
+  final SharedFolder? _root;
+  final int? _proxyPort;
   final NearbyShareIdentity? _identity;
   final String code;
   final _clock = Stopwatch()..start();
@@ -49,6 +57,21 @@ class NearbyShareServer {
     SharedFolder folder,
     List<InternetAddress> addresses, {
     NearbyShareIdentity? identity,
+  }) => _start(addresses, folder: folder, identity: identity, code: newCode());
+
+  static Future<NearbyShareServer> startProxy(
+    List<InternetAddress> addresses, {
+    required NearbyShareIdentity identity,
+    required int proxyPort,
+    required String code,
+  }) => _start(addresses, identity: identity, proxyPort: proxyPort, code: code);
+
+  static Future<NearbyShareServer> _start(
+    List<InternetAddress> addresses, {
+    SharedFolder? folder,
+    NearbyShareIdentity? identity,
+    int? proxyPort,
+    required String code,
   }) async {
     final servers = <HttpServer>[];
     for (final address in addresses.toSet()) {
@@ -69,9 +92,17 @@ class NearbyShareServer {
         '无法在局域网开启共享。请确认已连接 Wi-Fi 或有线网络。',
       );
     }
-    final share = NearbyShareServer._(servers, folder, identity);
+    final share = NearbyShareServer._(
+      servers,
+      folder,
+      identity,
+      proxyPort,
+      code,
+    );
     for (final server in servers) {
-      server.listen((request) => unawaited(share._serve(request)));
+      server.listen(
+        (request) => unawaited(share._serve(request, server.address.address)),
+      );
     }
     return share;
   }
@@ -80,7 +111,7 @@ class NearbyShareServer {
     await Future.wait(_servers.map((server) => server.close(force: true)));
   }
 
-  Future<void> _serve(HttpRequest request) async {
+  Future<void> _serve(HttpRequest request, String host) async {
     final response = request.response;
     try {
       response.headers.set(HttpHeaders.cacheControlHeader, 'no-store');
@@ -96,7 +127,11 @@ class NearbyShareServer {
       }
       if (request.uri.path == '$nearbyRoot/identity' &&
           request.method == 'GET') {
-        _describe(request);
+        _describe(request, host);
+        return;
+      }
+      if (_proxyPort != null) {
+        response.statusCode = HttpStatus.notFound;
         return;
       }
       if (!_authorized(
@@ -178,16 +213,21 @@ class NearbyShareServer {
           'kind': identity.kind.name,
           'pair': pairing.id,
           'key': pairing.key,
-          'password': _password,
+          if (_proxyPort == null) 'password': _password,
+          'proxyPort': ?_proxyPort,
         }),
       );
+      return;
+    }
+    if (_proxyPort != null) {
+      response.statusCode = HttpStatus.notAcceptable;
       return;
     }
     response.headers.contentType = ContentType.text;
     response.write(_password);
   }
 
-  void _describe(HttpRequest request) {
+  void _describe(HttpRequest request, String host) {
     final response = request.response;
     final identity = _identity;
     if (identity == null) {
@@ -201,17 +241,20 @@ class NearbyShareServer {
       response.statusCode = HttpStatus.badRequest;
       return;
     }
-    // Prove possession of the saved key before the client sends any playback
-    // credentials. A captured playback password expires with this share.
+    // Prove possession of the saved key before the client uses this address.
     response.headers.contentType = ContentType.json;
     response.write(
       jsonEncode({
         'id': identity.id,
         'kind': identity.kind.name,
-        if (pair != null && challenge != null) ...{
-          'session': _session,
-          'proof': identity.pairing(pair).proof(challenge, _session),
-        },
+        if (pair != null && challenge != null)
+          if (_proxyPort case final port?) ...{
+            'proxyPort': port,
+            'proof': identity.pairing(pair).proxyProof(challenge, host, port),
+          } else ...{
+            'session': _session,
+            'proof': identity.pairing(pair).proof(challenge, _session),
+          },
       }),
     );
   }

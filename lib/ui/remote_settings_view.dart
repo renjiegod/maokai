@@ -52,7 +52,8 @@ class _RemoteSettingsPageState extends State<RemoteSettingsPage> {
           initial: initial.configured,
           enabled: initial.enabled,
           storedCredentials: initial.hasCredentials,
-          onSave: (proxy, enabled, keepCredentials) async {
+          remoteNearbyName: initial.nearbyName,
+          onSave: (proxy, enabled, keepCredentials, _) async {
             final result = await widget.cloud.requestSettings(
               widget.deviceId,
               DeviceSettingsCommand.setDeviceProxy,
@@ -197,7 +198,7 @@ class _RemoteSettingsPageState extends State<RemoteSettingsPage> {
           title: const Text('全局 HTTP 代理'),
           subtitle: Text(
             proxy.enabled && address != null
-                ? '${address.host}:${address.port} · $status'
+                ? '${proxy.nearbyName ?? '${address.host}:${address.port}'} · $status'
                 : status,
           ),
           trailing: const Icon(Icons.chevron_right_rounded),

@@ -1,9 +1,17 @@
+import 'dart:io';
+
 import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../cloud/remote.dart';
 import '../emby/models.dart';
+import '../nearby/discovery.dart';
+import '../nearby/pairing.dart';
+import '../nearby/pairing_store.dart';
+import '../nearby/proxy_sharing.dart';
+import '../nearby/share_server.dart';
 import '../network/global_proxy.dart';
+import '../storage/storage_models.dart';
 import 'tv_field_editor.dart';
 import 'widgets.dart';
 
@@ -28,31 +36,38 @@ class GlobalProxyEntry extends StatelessWidget {
   Widget build(BuildContext context) => ListenableBuilder(
     listenable: Listenable.merge([globalProxy, globalProxy.connection]),
     builder: (context, _) {
-      final proxy = globalProxy.active;
+      final proxy = globalProxy.resolved;
+      final device = globalProxy.device;
+      final target = device != null
+          ? nearbyProxyLabel(device.device)
+          : proxy == null
+          ? null
+          : '${proxy.host}:${proxy.port}';
       final status = proxyConnectionLabel(globalProxy.connection.value);
       return ListTile(
         contentPadding: EdgeInsets.zero,
         leading: const Icon(Icons.lan_outlined),
         title: const Text('全局 HTTP 代理'),
-        subtitle: Text(
-          proxy == null ? status : '${proxy.host}:${proxy.port} · $status',
-        ),
+        subtitle: Text(target == null ? status : '$target · $status'),
         trailing: const Icon(Icons.chevron_right_rounded),
         enabled: enabled,
         onTap: !enabled
             ? null
             : () {
-                final revision = globalProxy.revision;
+                final revision = globalProxy.settingsRevision;
                 final initial = globalProxy.configured;
                 Navigator.of(context).push<bool>(
                   MaterialPageRoute(
                     builder: (_) => GlobalProxyPage(
                       television: television,
                       initial: initial,
-                      enabled: proxy != null,
-                      onSave: (proxy, enabled, _) => globalProxy.save(
+                      enabled: globalProxy.active != null,
+                      initialDevice: device,
+                      allowNearby: true,
+                      onSave: (proxy, enabled, _, device) => globalProxy.save(
                         proxy,
                         enabled: enabled,
+                        device: device,
                         expectedRevision: revision,
                       ),
                     ),
@@ -73,6 +88,9 @@ class GlobalProxyPage extends StatefulWidget {
     required this.onSave,
     this.storedCredentials = false,
     this.deviceName,
+    this.initialDevice,
+    this.allowNearby = false,
+    this.remoteNearbyName,
   });
 
   final bool television;
@@ -80,10 +98,14 @@ class GlobalProxyPage extends StatefulWidget {
   final bool enabled;
   final bool storedCredentials;
   final String? deviceName;
+  final SavedNearbyDevice? initialDevice;
+  final bool allowNearby;
+  final String? remoteNearbyName;
   final Future<void> Function(
     EmbyProxy? proxy,
     bool enabled,
     bool keepCredentials,
+    SavedNearbyDevice? device,
   )
   onSave;
 
@@ -100,6 +122,9 @@ class _GlobalProxyPageState extends State<GlobalProxyPage> {
   late final _password = TextEditingController(text: widget.initial?.password);
   late bool _enabled = widget.enabled;
   late bool _keepCredentials = widget.storedCredentials;
+  late SavedNearbyDevice? _device = widget.initialDevice;
+  late int? _nearbyPort = widget.initial?.port;
+  bool _discovering = false;
   bool _saving = false;
   String? _error;
 
@@ -120,8 +145,12 @@ class _GlobalProxyPageState extends State<GlobalProxyPage> {
     try {
       final proxy = _enabled
           ? EmbyProxy(
-              host: _host.text.trim(),
-              port: int.tryParse(_port.text.trim()) ?? 0,
+              host: _device?.device.address.address ?? _host.text.trim(),
+              port:
+                  (_device == null
+                      ? int.tryParse(_port.text.trim())
+                      : _nearbyPort) ??
+                  0,
               username: _user.text.trim().isEmpty ? null : _user.text.trim(),
               password: _password.text.isEmpty ? null : _password.text,
             )
@@ -133,7 +162,12 @@ class _GlobalProxyPageState extends State<GlobalProxyPage> {
           httpProxyDirective(proxy);
         }
       }
-      await widget.onSave(proxy, _enabled, _keepCredentials);
+      await widget.onSave(
+        proxy,
+        _enabled,
+        _keepCredentials,
+        _enabled ? _device : widget.initialDevice,
+      );
       if (mounted) Navigator.of(context).pop(true);
     } catch (error) {
       if (mounted) {
@@ -146,6 +180,75 @@ class _GlobalProxyPageState extends State<GlobalProxyPage> {
           };
         });
       }
+    }
+  }
+
+  Future<void> _chooseNearby() async {
+    setState(() {
+      _discovering = true;
+      _error = null;
+    });
+    try {
+      final devices = (await findNearbyDevices(proxy: true))
+          .where((device) => device.id != null)
+          .toList();
+      if (!mounted) return;
+      if (devices.isEmpty) {
+        setState(() => _error = '未找到代理设备。请确认在同一局域网，且电脑已开启代理地址共享。');
+        return;
+      }
+      final device = await showDialog<NearbyDevice>(
+        context: context,
+        builder: (context) => SimpleDialog(
+          title: const Text('选择附近代理设备'),
+          children: [
+            for (final (index, device) in devices.indexed)
+              TextButton(
+                autofocus: index == 0 && widget.television,
+                onPressed: () => Navigator.pop(context, device),
+                child: Text(
+                  '${nearbyProxyLabel(device)} · ${device.address.address}',
+                ),
+              ),
+          ],
+        ),
+      );
+      if (!mounted || device == null || device.id == _device?.device.id) return;
+      final code = await showDialog<String>(
+        context: context,
+        builder: (_) => TvFieldEditor(
+          label: '输入电脑上显示的连接码',
+          initial: '',
+          hint: '8 位连接码',
+          secret: false,
+          keyboard: TextInputType.number,
+          inputFormatters: [
+            FilteringTextInputFormatter.digitsOnly,
+            LengthLimitingTextInputFormatter(nearbyCodeLength),
+          ],
+        ),
+      );
+      if (!mounted || code == null) return;
+      if (code.length != nearbyCodeLength) {
+        setState(() => _error = '请输入 8 位连接码。');
+        return;
+      }
+      final pair = await pairNearbyProxy(device, code);
+      if (!mounted) return;
+      setState(() {
+        _device = pair.saved;
+        _nearbyPort = pair.port;
+        _user.clear();
+        _password.clear();
+      });
+    } on StorageException catch (error) {
+      if (mounted) setState(() => _error = error.message);
+    } on IOException {
+      if (mounted) setState(() => _error = '无法搜索代理设备，请检查局域网连接后重试。');
+    } on OSError {
+      if (mounted) setState(() => _error = '无法搜索代理设备，请检查局域网连接后重试。');
+    } finally {
+      if (mounted) setState(() => _discovering = false);
     }
   }
 
@@ -238,8 +341,35 @@ class _GlobalProxyPageState extends State<GlobalProxyPage> {
                         : (enabled) => setState(() => _enabled = enabled),
                   ),
                   if (_enabled) ...[
-                    _field(_host, '代理主机', hint: '电脑的局域网 IP'),
-                    _field(_port, 'HTTP 或 Mixed 端口', number: true),
+                    if (widget.allowNearby)
+                      OutlinedButton(
+                        onPressed: _saving || _discovering
+                            ? null
+                            : _chooseNearby,
+                        child: Text(_discovering ? '正在搜索附近代理设备…' : '选择附近代理设备'),
+                      ),
+                    if (_device case final device?) ...[
+                      ListTile(
+                        contentPadding: EdgeInsets.zero,
+                        title: Text(nearbyProxyLabel(device.device)),
+                        subtitle: const Text('自动使用这台设备的当前局域网地址'),
+                      ),
+                      TextButton(
+                        onPressed: _saving || _discovering
+                            ? null
+                            : () => setState(() {
+                                _device = null;
+                                _user.clear();
+                                _password.clear();
+                              }),
+                        child: const Text('改用手动地址'),
+                      ),
+                    ] else ...[
+                      if (widget.remoteNearbyName case final name?)
+                        Text('附近设备 $name。修改主机或端口会改用手动地址。'),
+                      _field(_host, '代理主机', hint: '电脑的局域网 IP 或主机名'),
+                      _field(_port, 'HTTP 或 Mixed 端口', number: true),
+                    ],
                     if (widget.storedCredentials)
                       SwitchListTile(
                         contentPadding: EdgeInsets.zero,
@@ -265,10 +395,13 @@ class _GlobalProxyPageState extends State<GlobalProxyPage> {
                   Align(
                     alignment: Alignment.centerRight,
                     child: FilledButton(
-                      onPressed: _saving ? null : _save,
+                      onPressed: _saving || _discovering ? null : _save,
                       child: Text(_saving ? '正在保存…' : '保存'),
                     ),
                   ),
+                  if (widget.allowNearby &&
+                      (Platform.isMacOS || Platform.isWindows))
+                    const _ProxySharingPanel(),
                 ],
               ),
             ),
@@ -277,4 +410,80 @@ class _GlobalProxyPageState extends State<GlobalProxyPage> {
       ),
     ),
   );
+}
+
+class _ProxySharingPanel extends StatelessWidget {
+  const _ProxySharingPanel();
+
+  Future<void> _setPort(
+    BuildContext context,
+    NearbyProxySharing sharing,
+  ) async {
+    final value = await showDialog<String>(
+      context: context,
+      builder: (_) => TvFieldEditor(
+        label: '本机代理的 HTTP 或 Mixed 端口',
+        initial: '${sharing.port ?? 7890}',
+        hint: null,
+        secret: false,
+        keyboard: TextInputType.number,
+        inputFormatters: [FilteringTextInputFormatter.digitsOnly],
+      ),
+    );
+    if (value == null || !context.mounted) return;
+    final port = int.tryParse(value);
+    if (port == null || port < 1 || port > 65535) {
+      showMessage(context, '请输入 1 到 65535 范围内的端口。');
+      return;
+    }
+    await _savePort(context, sharing, port);
+  }
+
+  Future<void> _savePort(
+    BuildContext context,
+    NearbyProxySharing sharing,
+    int? port,
+  ) async {
+    try {
+      await sharing.setPort(port);
+    } on Exception {
+      if (context.mounted) showMessage(context, '无法保存代理地址共享设置。');
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final sharing = NearbyProxySharing.instance;
+    return ListenableBuilder(
+      listenable: sharing,
+      builder: (context, _) => Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          const Divider(),
+          SwitchListTile(
+            contentPadding: EdgeInsets.zero,
+            title: const Text('共享本机代理地址'),
+            subtitle: const Text('请先在代理软件里允许局域网连接。'),
+            value: sharing.port != null,
+            onChanged: !sharing.loaded
+                ? null
+                : (enabled) => enabled
+                      ? _setPort(context, sharing)
+                      : _savePort(context, sharing, null),
+          ),
+          if (sharing.port case final port?)
+            ListTile(
+              contentPadding: EdgeInsets.zero,
+              title: Text('端口 $port'),
+              subtitle: Text(switch (sharing.code) {
+                final code? => '${sharing.name} · 连接码 $code',
+                null => '正在等待可用的局域网连接',
+              }),
+              trailing: const Icon(Icons.edit_outlined),
+              onTap: () => _setPort(context, sharing),
+            ),
+        ],
+      ),
+    );
+  }
 }
