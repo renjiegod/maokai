@@ -18,7 +18,9 @@
 
 ## 发布 Maokai 正式版
 
-用户说「发布」时按本节执行，使用 `tool/release.py` 和 `tool/github_release.py`，不要手工改版本号或手工拼 `gh release` 命令。工具的说明见 README「构建和发布」。
+Maokai 代码开发完成并通过验证后，默认按本节流程发布正式版，无需等用户另行提出「发布」。用户明确要求本次暂缓发布或不发布时，按当次要求执行。
+
+发布使用 `tool/release.py` 和 `tool/github_release.py`，不要手工改版本号或手工拼 `gh release` 命令。工具的说明见 README「构建和发布」。
 
 ### 本机环境
 
