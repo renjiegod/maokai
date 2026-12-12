@@ -246,6 +246,8 @@ class MediaKitPlayer extends PlayerEngine {
 
   final MediaKitSetup _setup;
   final _watchdog = MediaKitWatchdog.shared;
+  String? _hardwareDecoder;
+  int? _droppedFrames;
   final Player _player;
   late final VideoController _controller;
   final _snapshots = StreamController<PlayerSnapshot>.broadcast();
@@ -385,6 +387,8 @@ class MediaKitPlayer extends PlayerEngine {
         errorStatus: status,
         videoCodec: state.track.video.codec,
         audioCodec: state.track.audio.codec,
+        hardwareDecoder: _hardwareDecoder,
+        droppedFrames: _droppedFrames,
         audioTracks: [
           for (final track in state.tracks.audio.where(
             (t) => _displayTrack(t.id),
@@ -509,6 +513,16 @@ class MediaKitPlayer extends PlayerEngine {
           if (!_configured) {
             for (final property in (await _setup.properties()).entries) {
               await platform.setProperty(property.key, property.value);
+            }
+            if (_setup.captureWarnings) {
+              await platform.observeProperty('hwdec-current', (value) async {
+                _hardwareDecoder = value;
+                _emit();
+              });
+              await platform.observeProperty('frame-drop-count', (value) async {
+                _droppedFrames = int.tryParse(value);
+                _emit();
+              });
             }
             _configured = true;
           }
@@ -683,6 +697,8 @@ class MediaKitPlayer extends PlayerEngine {
     final wasActive = _active;
     _active = false;
     _firstFrame = false;
+    _hardwareDecoder = null;
+    _droppedFrames = null;
     _external = null;
     _subtitles = const [];
     final source = _source;

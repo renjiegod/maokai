@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:io';
+import 'dart:math' as math;
 
 import 'package:dio/dio.dart';
 import 'package:flutter/foundation.dart';
@@ -7,6 +8,7 @@ import 'package:flutter/foundation.dart';
 import '../diagnostics.dart';
 import '../emby/emby.dart';
 import '../network/global_proxy.dart';
+import 'decoder_recovery.dart';
 import 'direct_media.dart';
 import 'playback_plan.dart';
 import 'player_engine.dart';
@@ -19,7 +21,7 @@ class PlaybackController extends ChangeNotifier {
     required this.api,
     required this.store,
     required this._account,
-    required this.engine,
+    required PlayerEngine engine,
     required EmbyItem item,
     required List<EmbyItem> queue,
     required this.originalOnly,
@@ -30,7 +32,12 @@ class PlaybackController extends ChangeNotifier {
     GlobalProxySettings? proxy,
     this.direct,
     this._originalRetryItemId,
-  }) : queue = _orderedQueue(item, queue),
+    this.decoderMemory,
+    this.createDecoder,
+    this.onDecoderChanged,
+  }) : _engine = engine,
+       _clock = clock ?? DateTime.now,
+       queue = _orderedQueue(item, queue),
        autoNext = autoplay,
        _proxy = proxy ?? globalProxy,
        item = item {
@@ -45,11 +52,30 @@ class PlaybackController extends ChangeNotifier {
 
   /// Seconds the next-episode card counts down before it plays.
   static const nextCountdown = 10;
+  static const _compatibilityBitrate = 8000000;
 
   final EmbyApi api;
   final EmbyStore store;
-  final PlayerEngine engine;
+  PlayerEngine _engine;
+  PlayerEngine get engine => _engine;
   final List<EmbyItem> queue;
+  final DecoderMemory? decoderMemory;
+  final PlayerEngine Function(DecoderRecoveryMode?)? createDecoder;
+  final void Function(PlayerEngine)? onDecoderChanged;
+  final DateTime Function() _clock;
+  final _stablePlayback = StablePlayback();
+  final _attemptedModes = <DecoderRecoveryMode?>{};
+  DecoderRecoveryMode? _mode;
+  DecoderRecoveryMode? get recoveryMode => _mode;
+  DecoderRecoveryMode? get requestedRecovery =>
+      _pendingLoad?.recoveryMode ?? _mode;
+  DecoderRecoveryMode? _remembered;
+  bool _learningComplete = false;
+  bool get canTrySoftware =>
+      createDecoder != null &&
+      _mode != DecoderRecoveryMode.software &&
+      (_attemptedModes.contains(DecoderRecoveryMode.compatible) ||
+          _originalMediaFailure != null);
   final bool originalOnly;
   final int? bitrate;
 
@@ -98,6 +124,7 @@ class PlaybackController extends ChangeNotifier {
     Duration start,
     String? sourceId,
     bool forceTranscode,
+    DecoderRecoveryMode? recoveryMode,
     bool anchored,
     bool playWhenReady,
   })?
@@ -108,7 +135,7 @@ class PlaybackController extends ChangeNotifier {
   Timer? _heartbeat;
   Timer? _startup;
   CancelToken? _negotiation;
-  late final StreamSubscription<PlayerSnapshot> _subscription;
+  late StreamSubscription<PlayerSnapshot> _subscription;
   Future<void> _transition = Future.value();
   Future<void>? _closing;
   int _generation = 0;
@@ -265,6 +292,7 @@ class PlaybackController extends ChangeNotifier {
       position,
       sourceId: _sourceId,
       forceTranscode: _forced,
+      recoveryMode: _mode,
       anchored: _resumeOffset > Duration.zero,
       playWhenReady: _playWhenReady,
     );
@@ -380,6 +408,7 @@ class PlaybackController extends ChangeNotifier {
       pending?.start ?? position,
       sourceId: pending == null ? _sourceId : pending.sourceId,
       forceTranscode: pending?.forceTranscode ?? _forced,
+      recoveryMode: pending == null ? _mode : pending.recoveryMode,
       anchored: pending?.anchored ?? _resumeOffset > Duration.zero,
       playWhenReady:
           _sleepHold != _generation &&
@@ -430,6 +459,50 @@ class PlaybackController extends ChangeNotifier {
   Future<void> retry() =>
       _load(item, position, sourceId: _sourceId, playWhenReady: _playWhenReady);
 
+  Future<void> retrySoftware() => _load(
+    item,
+    position,
+    sourceId: _sourceId,
+    recoveryMode: DecoderRecoveryMode.software,
+    playWhenReady: _playWhenReady,
+  );
+
+  Future<DecoderRecoveryMode?> _recallDecoder(
+    EmbyAccount account,
+    EmbyItem entry,
+    String sourceId,
+  ) async {
+    try {
+      final mode = await decoderMemory?.read(account, entry.id, sourceId);
+      return originalOnly && mode == DecoderRecoveryMode.transcode
+          ? null
+          : mode;
+    } catch (error, stack) {
+      recordFailure(error, stack, operation: '读取播放解码记录');
+      return null;
+    }
+  }
+
+  void _forgetDecoder(DecoderRecoveryMode mode) {
+    _remembered = null;
+    if (_sourceId case final source?) {
+      decoderMemory?.forget(account, item.id, source, mode).ignore();
+    }
+  }
+
+  void _replaceDecoder(DecoderRecoveryMode? mode) {
+    final create = createDecoder;
+    if (mode == _mode || create == null) return;
+    final next = create(mode);
+    final previous = _engine;
+    _subscription.cancel().ignore();
+    _engine = next;
+    _mode = mode;
+    _subscription = next.snapshots.listen(_onSnapshot);
+    onDecoderChanged?.call(next);
+    previous.dispose().ignore();
+  }
+
   Future<void> moveEpisode(int delta) async {
     final next = index + delta;
     if (next < 0 || next >= queue.length) return;
@@ -460,6 +533,7 @@ class PlaybackController extends ChangeNotifier {
     Duration start, {
     String? sourceId,
     bool forceTranscode = false,
+    DecoderRecoveryMode? recoveryMode,
     bool retainRetry = false,
     bool anchored = false,
     bool playWhenReady = true,
@@ -467,9 +541,6 @@ class PlaybackController extends ChangeNotifier {
   }) {
     if (_closed) return Future.value();
     final attemptAccount = account;
-    final retryOriginal = entry.id == _originalRetryItemId;
-    final originalOnly = this.originalOnly || retryOriginal;
-    final bitrate = retryOriginal ? null : this.bitrate;
     final generation = ++_generation;
     final id = (retainRetry ? _diagnosticId : null) ?? DiagnosticLog.newId();
     _diagnosticId = id;
@@ -482,6 +553,7 @@ class PlaybackController extends ChangeNotifier {
       start: start,
       sourceId: sourceId,
       forceTranscode: forceTranscode,
+      recoveryMode: recoveryMode,
       anchored: anchored,
       playWhenReady: playWhenReady,
     );
@@ -495,6 +567,46 @@ class PlaybackController extends ChangeNotifier {
         networkChange: networkChange,
       );
       if (!_current(generation)) return;
+
+      if (!retainRetry) {
+        _attemptedModes.clear();
+        _remembered = null;
+      }
+      final lookup =
+          createDecoder != null &&
+          direct == null &&
+          !retainRetry &&
+          recoveryMode == null &&
+          !forceTranscode;
+      final knownSource =
+          sourceId ??
+          entry.mediaSources
+              .where((source) => source.id.isNotEmpty)
+              .singleOrNull
+              ?.id;
+      var mode = recoveryMode;
+      if (lookup && knownSource != null) {
+        mode = _remembered = await _recallDecoder(
+          attemptAccount,
+          entry,
+          knownSource,
+        );
+        if (!_current(generation)) return;
+      }
+      final selectedSource = mode != null && lookup ? knownSource : sourceId;
+      final retryOriginal =
+          entry.id == _originalRetryItemId || mode?.usesOriginal == true;
+      final originalOnly = this.originalOnly || retryOriginal;
+      final compatibilityTranscode = mode == DecoderRecoveryMode.transcode;
+      final bitrate = retryOriginal
+          ? null
+          : compatibilityTranscode
+          ? math.min(
+              this.bitrate ?? _compatibilityBitrate,
+              _compatibilityBitrate,
+            )
+          : this.bitrate;
+      final transcode = forceTranscode || compatibilityTranscode;
 
       _pendingLoad = null;
       if (entry.id != item.id) _nextDismissed = false;
@@ -515,8 +627,10 @@ class PlaybackController extends ChangeNotifier {
       );
       _requestedPosition = start;
       _resumeOffset = anchored ? start : Duration.zero;
-      _sourceId = sourceId;
+      _sourceId = selectedSource;
       _playWhenReady = playWhenReady;
+      _stablePlayback.reset();
+      _learningComplete = false;
       _pendingSeek = null;
       firstFrameMilliseconds = null;
       _startupWatch
@@ -526,7 +640,8 @@ class PlaybackController extends ChangeNotifier {
       _bufferingSince = null;
       _hasReportedStart = false;
       _finished = false;
-      _forced = forceTranscode;
+      _forced = transcode;
+      _attemptedModes.add(mode);
       _pendingSelections = true;
       if (!retainRetry) {
         _hasRetriedNetwork = false;
@@ -534,16 +649,20 @@ class PlaybackController extends ChangeNotifier {
       }
       final token = CancelToken();
       _negotiation = token;
-      _playbackEvent(
-        'playback_start',
-        context: {
-          'stage': 'capabilities',
-          if (retryOriginal) 'recovery': 'mpv_software_decode',
-        },
-      );
-
-      var stage = 'capabilities';
+      var stage = 'create_decoder';
       try {
+        _replaceDecoder(mode);
+        stage = 'capabilities';
+        _playbackEvent(
+          'playback_start',
+          context: {
+            'stage': 'capabilities',
+            if (mode != null)
+              'recovery': mode.diagnosticCode
+            else if (retryOriginal)
+              'recovery': 'mpv_software_decode',
+          },
+        );
         final caps = await engine.capabilities();
         if (!_current(generation)) return;
         supportsPictureInPicture = caps['supportsPip'] == true;
@@ -556,12 +675,16 @@ class PlaybackController extends ChangeNotifier {
           final info = await api.playbackInfo(
             attemptAccount,
             entry.id,
-            deviceProfile: deviceProfile(caps, bitrate: bitrate),
-            mediaSourceId: sourceId,
+            deviceProfile: deviceProfile(
+              caps,
+              bitrate: bitrate,
+              compatibilityTranscode: compatibilityTranscode,
+            ),
+            mediaSourceId: selectedSource,
             positionTicks: anchored ? toTicks(start) : 0,
             maxStreamingBitrate: bitrate,
             directPlayOnly: originalOnly,
-            forceTranscode: forceTranscode,
+            forceTranscode: transcode,
             subtitleStreamIndex: _showSubtitle ? null : -1,
             cancelToken: token,
             diagnosticId: id,
@@ -582,9 +705,9 @@ class PlaybackController extends ChangeNotifier {
             account: attemptAccount,
             item: entry,
             info: info,
-            sourceId: sourceId,
+            sourceId: selectedSource,
             originalOnly: originalOnly,
-            forceTranscode: forceTranscode,
+            forceTranscode: transcode,
             bitrate: bitrate,
             subtitleFormats: {
               'srt',
@@ -594,6 +717,34 @@ class PlaybackController extends ChangeNotifier {
               if (caps['ass'] == true) ...['ass', 'ssa'],
             },
           );
+          if (lookup && knownSource == null) {
+            final recalled = await _recallDecoder(
+              attemptAccount,
+              entry,
+              negotiated.source.id,
+            );
+            if (!_current(generation) || recalled != null) {
+              if (info.playSessionId case final sessionId?) {
+                api
+                    .stopEncodings(attemptAccount, sessionId, diagnosticId: id)
+                    .ignore();
+              }
+              if (_current(generation)) {
+                _remembered = recalled;
+                unawaited(
+                  _load(
+                    entry,
+                    start,
+                    sourceId: negotiated.source.id,
+                    recoveryMode: recalled,
+                    retainRetry: true,
+                    playWhenReady: _playWhenReady,
+                  ),
+                );
+              }
+              return;
+            }
+          }
           if (anchored && !negotiated.hls) {
             throw const EmbyException(EmbyErrorKind.server, '当前片源不支持服务端跳转。');
           }
@@ -684,16 +835,15 @@ class PlaybackController extends ChangeNotifier {
         });
       } catch (failure, stack) {
         if (_current(generation)) {
-          _showError(
-            _recordEngineFailure(
-              failure,
-              stack,
-              operation: '打开片源',
-              message: '播放器无法打开这份片源。请重试或选择其他版本。',
-              id: id,
-              context: {..._playbackContext, 'stage': stage},
-            ),
+          final error = _recordEngineFailure(
+            failure,
+            stack,
+            operation: '打开片源',
+            message: '播放器无法打开这份片源。请重试或选择其他版本。',
+            id: id,
+            context: {..._playbackContext, 'stage': stage},
           );
+          if (!_recoverDecoder(error, requested: mode)) _showError(error);
         }
       }
     });
@@ -719,7 +869,15 @@ class PlaybackController extends ChangeNotifier {
   void _onSnapshot(PlayerSnapshot next) {
     if (!_current(next.generation) || plan == null || _finished) return;
     final before = snapshot.state;
+    final previousDecoder = snapshot.hardwareDecoder;
     snapshot = next;
+    if (next.hardwareDecoder != null &&
+        next.hardwareDecoder != previousDecoder) {
+      _playbackEvent(
+        'playback_decoder',
+        context: {'nativeCode': next.hardwareDecoder},
+      );
+    }
     if (next.state == EngineState.buffering && _hasMotion && _playWhenReady) {
       _bufferingSince ??= DateTime.now();
     } else if (_bufferingSince case final began?) {
@@ -764,6 +922,17 @@ class PlaybackController extends ChangeNotifier {
         _startup?.cancel();
       }
     }
+    if (_mode == DecoderRecoveryMode.compatible &&
+        next.firstFrame &&
+        next.hardwareDecoder == 'no') {
+      _handleFailure(
+        'decode',
+        stage: 'engine_event',
+        context: {'reason': 'copy_decoder_unavailable'},
+      );
+      return;
+    }
+    _observeDecoderStability(next);
     if (_pendingSelections &&
         (next.audioTracks.isNotEmpty || next.subtitleTracks.isNotEmpty)) {
       _pendingSelections = false;
@@ -938,6 +1107,28 @@ class PlaybackController extends ChangeNotifier {
     );
   }
 
+  void _observeDecoderStability(PlayerSnapshot frame) {
+    final mode = _mode;
+    final source = _sourceId;
+    if (_learningComplete ||
+        mode == null ||
+        source == null ||
+        (mode == DecoderRecoveryMode.transcode
+            ? plan?.mode != DeliveryMode.transcode
+            : frame.hardwareDecoder != mode.decoder)) {
+      _stablePlayback.reset();
+      return;
+    }
+    if (!_stablePlayback.observe(frame, _clock())) return;
+    _learningComplete = true;
+    _remembered = mode;
+    decoderMemory?.remember(account, item.id, source, mode).ignore();
+    _playbackEvent(
+      'playback_decoder_stable',
+      context: {'recovery': mode.diagnosticCode},
+    );
+  }
+
   bool _isProxyFailure(AppDiagnostic? failure) => const {
     'proxy_unreachable',
     'proxyUnreachable',
@@ -949,6 +1140,83 @@ class PlaybackController extends ChangeNotifier {
     'network_timeout',
     'startup_timeout',
   }.contains(failure?.code);
+
+  bool get _autoRecoveryAvailable =>
+      createDecoder != null &&
+      direct == null &&
+      _proxyConnection != ProxyConnection.reconnecting;
+
+  bool _tryCompatible(String code) =>
+      _autoRecoveryAvailable &&
+      _mode == null &&
+      const {'decode', 'unsupported_format'}.contains(code) &&
+      !_forced &&
+      plan != null &&
+      plan?.mode != DeliveryMode.transcode &&
+      !_attemptedModes.contains(DecoderRecoveryMode.compatible);
+
+  bool _recoverDecoder(
+    AppDiagnostic failure, {
+    DecoderRecoveryMode? requested,
+  }) {
+    if (!_autoRecoveryAvailable) return false;
+    final mode = requested ?? _mode;
+    final stage = failure.context['stage'];
+    final failedMode =
+        stage == 'create_decoder' ||
+        const {
+          'decode',
+          'unsupported_format',
+          'startup_timeout',
+          'engine_unresponsive',
+        }.contains(failure.code) ||
+        (failure.code == 'server' &&
+            (stage == 'choose_source' ||
+                const {
+                  'NoCompatibleStream',
+                  'NotAllowed',
+                }.contains(failure.context['serverErrorCode'])));
+    final compatibleFailed =
+        mode == DecoderRecoveryMode.compatible &&
+        (failedMode || failure.code == 'playback');
+    final cachedFailed =
+        mode != null && _remembered == mode && (failedMode || compatibleFailed);
+    if (cachedFailed) _forgetDecoder(mode);
+    if (_tryCompatible(failure.code)) {
+      _originalMediaFailure ??= failure;
+      _retryDecoder(DecoderRecoveryMode.compatible);
+      return true;
+    }
+    if (compatibleFailed &&
+        !originalOnly &&
+        !_attemptedModes.contains(DecoderRecoveryMode.transcode)) {
+      _originalMediaFailure ??= failure;
+      _retryDecoder(DecoderRecoveryMode.transcode);
+      return true;
+    }
+    if (cachedFailed && !_attemptedModes.contains(null)) {
+      _retryDecoder(null);
+      return true;
+    }
+    return false;
+  }
+
+  void _retryDecoder(DecoderRecoveryMode? mode) {
+    _playbackEvent(
+      'playback_decoder_retry',
+      context: {'recovery': mode?.diagnosticCode ?? 'default_decoder'},
+    );
+    unawaited(
+      _load(
+        item,
+        position,
+        sourceId: _sourceId,
+        recoveryMode: mode,
+        retainRetry: true,
+        playWhenReady: _playWhenReady,
+      ),
+    );
+  }
 
   void _handleFailure(
     String code, {
@@ -965,6 +1233,9 @@ class PlaybackController extends ChangeNotifier {
         const {'network', 'network_timeout'}.contains(code);
     final retryTranscode =
         !originalOnly &&
+        !_tryCompatible(code) &&
+        !_attemptedModes.contains(DecoderRecoveryMode.transcode) &&
+        _mode?.usesOriginal != true &&
         item.id != _originalRetryItemId &&
         _proxyConnection != ProxyConnection.reconnecting &&
         _directAttempt == null &&
@@ -1005,6 +1276,7 @@ class PlaybackController extends ChangeNotifier {
         if (retryTranscode) 'recovery': 'force_transcode',
       },
     );
+    if (_recoverDecoder(failure)) return;
     if (retryNetwork) {
       _hasRetriedNetwork = true;
       unawaited(
@@ -1013,6 +1285,7 @@ class PlaybackController extends ChangeNotifier {
           start,
           sourceId: _sourceId,
           forceTranscode: _forced,
+          recoveryMode: _mode,
           retainRetry: true,
           anchored: _resumeOffset > Duration.zero,
           playWhenReady: _playWhenReady,
@@ -1028,6 +1301,9 @@ class PlaybackController extends ChangeNotifier {
           start,
           sourceId: _sourceId,
           forceTranscode: true,
+          recoveryMode: createDecoder == null
+              ? null
+              : DecoderRecoveryMode.transcode,
           retainRetry: true,
           playWhenReady: _playWhenReady,
         ),
@@ -1225,7 +1501,9 @@ class PlaybackController extends ChangeNotifier {
         id: id,
         context: context,
       );
-      if (_current(generation)) _showError(failure);
+      if (_current(generation) && !_recoverDecoder(failure)) {
+        _showError(failure);
+      }
     }
   }
 
@@ -1278,11 +1556,13 @@ class PlaybackController extends ChangeNotifier {
     start,
     sourceId: plan?.source.id,
     forceTranscode: _forced,
+    recoveryMode: _mode,
     playWhenReady: play,
   );
 
   Future<void> seek(Duration target) async {
     if (plan == null) return;
+    _stablePlayback.reset();
     final bound = duration;
     final ms = target.inMilliseconds.clamp(
       0,
@@ -1315,6 +1595,7 @@ class PlaybackController extends ChangeNotifier {
         desired,
         sourceId: plan!.source.id,
         forceTranscode: _forced,
+        recoveryMode: _mode,
         anchored: true,
         playWhenReady: _playWhenReady,
       );

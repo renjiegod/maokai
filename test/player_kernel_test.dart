@@ -9,13 +9,16 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:maokai/cloud/diagnostic_reports.dart';
 import 'package:maokai/diagnostics.dart';
 import 'package:maokai/emby/emby.dart';
+import 'package:maokai/playback/decoder_recovery.dart';
 import 'package:maokai/playback/desktop_player.dart';
 import 'package:maokai/playback/engine_factory.dart';
 import 'package:maokai/playback/mpv_player.dart';
+import 'package:maokai/playback/playback_controller.dart';
 import 'package:maokai/playback/playback_plan.dart';
 import 'package:maokai/playback/player_engine.dart';
 import 'package:maokai/playback/player_page.dart';
 import 'package:maokai/ui/app_controller.dart';
+import 'package:maokai/ui/client_preferences.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:shared_preferences_platform_interface/in_memory_shared_preferences_async.dart';
 import 'package:shared_preferences_platform_interface/shared_preferences_async_platform_interface.dart';
@@ -264,10 +267,17 @@ void main() {
         expect((await styled.capabilities())['pgs'], isTrue);
 
         emulator = false;
-        final software = androidMpvSetup(softwareDecode: true);
+        final software = androidMpvSetup(decoding: MpvDecoding.software);
         expect(software.video.hwdec, 'no');
         expect((await software.properties())['hwdec'], 'no');
         expect(software.shaderHwdec, isNull);
+        final copy = androidMpvSetup(decoding: MpvDecoding.compatible);
+        expect(copy.video.hwdec, 'mediacodec-copy');
+        expect(await copy.properties(), {
+          'ao': 'audiotrack,opensles',
+          'hwdec': 'mediacodec-copy',
+          'vd-lavc-software-fallback': 'no',
+        });
       },
     );
 
@@ -507,6 +517,277 @@ void main() {
         expect(Link(entries.single.path).targetSync(), target.path);
       }
     });
+  });
+
+  group('automatic decoding', () {
+    testWidgets('reopens within the page, then requests a lighter transcode', (
+      tester,
+    ) async {
+      final harness = await _Harness.pump(
+        tester,
+        automaticDecoding: true,
+        originalOnly: false,
+        supportsTranscoding: true,
+      );
+      final initial = harness.engines[PlayerKernel.exoplayer]!;
+      final page = tester.widget<PlayerPage>(find.byType(PlayerPage));
+      initial.events.add(
+        PlayerSnapshot(
+          generation: initial.opens.single.generation,
+          state: EngineState.error,
+          position: const Duration(minutes: 7),
+          errorCode: 'decode',
+        ),
+      );
+      await _handOver(tester);
+      final copy = harness.engines[PlayerKernel.mpv]!;
+      final stream = copy.opens.single;
+      expect(stream.position, const Duration(minutes: 7));
+      expect(stream.playWhenReady, isFalse);
+      expect(stream.url.queryParameters['MediaSourceId'], 'source');
+      expect(stream.hls, isFalse);
+      expect(
+        harness.transport.playbackRequests.last['EnableTranscoding'],
+        isFalse,
+      );
+      expect(tester.widget<PlayerPage>(find.byType(PlayerPage)), same(page));
+      expect(find.text('正在切换解码方式'), findsOneWidget);
+
+      // A compatibility attempt that actually ends up in software should
+      // advance to the transcode, even if it managed to return a first frame.
+      copy.events.add(
+        PlayerSnapshot(
+          generation: stream.generation,
+          state: EngineState.paused,
+          position: stream.position,
+          firstFrame: true,
+          hardwareDecoder: 'no',
+        ),
+      );
+      await _handOver(tester);
+      final transcoding = harness.engines[PlayerKernel.exoplayer]!;
+      expect(transcoding, isNot(same(initial)));
+      expect(transcoding.opens.single.position, stream.position);
+      expect(transcoding.opens.single.playWhenReady, isFalse);
+      expect(transcoding.opens.single.hls, isTrue);
+      final request = harness.transport.playbackRequests.last;
+      expect(request['EnableDirectPlay'], isFalse);
+      expect(request['EnableTranscoding'], isTrue);
+      expect(request['MaxStreamingBitrate'], 8000000);
+      final profile = request['DeviceProfile'] as Map<String, Object?>;
+      final profiles = profile['TranscodingProfiles'] as List<Object?>;
+      final video = profiles.single as Map<String, Object?>;
+      expect(video['MaxWidth'], 1920);
+      expect(video['MaxHeight'], 1080);
+
+      transcoding.events.add(
+        PlayerSnapshot(
+          generation: transcoding.opens.single.generation,
+          state: EngineState.error,
+          errorCode: 'decode',
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(harness.transport.playbackRequests, hasLength(3));
+      expect(find.text('用 mpv 软解重试'), findsOneWidget);
+    });
+
+    testWidgets('keeps the software retry when Emby offers no transcode', (
+      tester,
+    ) async {
+      final harness = await _Harness.pump(
+        tester,
+        automaticDecoding: true,
+        originalOnly: false,
+      );
+      final initial = harness.engines[PlayerKernel.exoplayer]!;
+      initial.events.add(
+        PlayerSnapshot(
+          generation: initial.opens.single.generation,
+          state: EngineState.error,
+          position: const Duration(minutes: 7),
+          errorCode: 'decode',
+        ),
+      );
+      await _handOver(tester);
+      final copy = harness.engines[PlayerKernel.mpv]!;
+      copy.events.add(
+        PlayerSnapshot(
+          generation: copy.opens.single.generation,
+          state: EngineState.error,
+          errorCode: 'decode',
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(harness.transport.playbackRequests, hasLength(3));
+      expect(find.text('Emby 没有返回可播放的媒体版本。'), findsOneWidget);
+
+      await tester.tap(find.text('用 mpv 软解重试'));
+      await _handOver(tester);
+      final software = harness.engines[PlayerKernel.mpv]!;
+      expect(software, isNot(same(copy)));
+      expect(software.opens.single.position, const Duration(minutes: 7));
+      expect(
+        software.opens.single.url.queryParameters['MediaSourceId'],
+        'source',
+      );
+      expect(
+        harness.transport.playbackRequests.last['EnableTranscoding'],
+        isFalse,
+      );
+    });
+
+    test('dropped frames and buffering interrupt the stability window', () {
+      final tracker = StablePlayback();
+      final start = DateTime.utc(2026);
+      for (var second = 0; second <= 25; second++) {
+        expect(
+          tracker.observe(
+            PlayerSnapshot(
+              state: EngineState.playing,
+              firstFrame: true,
+              position: Duration(seconds: second),
+              droppedFrames: second,
+            ),
+            start.add(Duration(seconds: second)),
+          ),
+          isFalse,
+        );
+      }
+      expect(
+        tracker.observe(
+          const PlayerSnapshot(
+            state: EngineState.buffering,
+            firstFrame: true,
+            droppedFrames: 25,
+          ),
+          start.add(const Duration(seconds: 26)),
+        ),
+        isFalse,
+      );
+      expect(
+        tracker.observe(
+          const PlayerSnapshot(
+            state: EngineState.playing,
+            firstFrame: true,
+            position: Duration(seconds: 25),
+            droppedFrames: 25,
+          ),
+          start.add(const Duration(seconds: 27)),
+        ),
+        isFalse,
+      );
+    });
+
+    test(
+      'recalls a stable decoder for the exact source and forgets failure',
+      () async {
+        final preferences = MemoryPreferenceStore();
+        final transport = _Transport();
+        final memory = DecoderMemory(preferences);
+        var clock = DateTime.utc(2026);
+        final item = episode(2);
+        final initial = _Engine();
+        final copy = _Engine();
+        final player = PlaybackController(
+          account: account,
+          item: item,
+          queue: [item],
+          api: EmbyApi(transport: transport),
+          store: _Store(),
+          engine: initial,
+          originalOnly: true,
+          bitrate: null,
+          clock: () => clock,
+          decoderMemory: memory,
+          createDecoder: (mode) {
+            expect(mode, DecoderRecoveryMode.compatible);
+            return copy;
+          },
+        );
+        await player.begin(resume: false, sourceId: 'source');
+        initial.events.add(
+          PlayerSnapshot(
+            generation: initial.opens.single.generation,
+            state: EngineState.error,
+            errorCode: 'decode',
+          ),
+        );
+        await Future<void>.delayed(Duration.zero);
+        final request = copy.opens.single;
+
+        for (var second = 0; second <= 21; second++) {
+          clock = DateTime.utc(2026).add(Duration(seconds: second));
+          copy.events.add(
+            PlayerSnapshot(
+              generation: request.generation,
+              state: EngineState.playing,
+              firstFrame: true,
+              position: Duration(milliseconds: second * 300),
+              hardwareDecoder: 'mediacodec-copy',
+              droppedFrames: 0,
+            ),
+          );
+          await Future<void>.delayed(Duration.zero);
+        }
+        expect(await memory.read(account, item.id, 'source'), isNull);
+        for (var second = 22; second <= 44; second++) {
+          clock = DateTime.utc(2026).add(Duration(seconds: second));
+          copy.events.add(
+            PlayerSnapshot(
+              generation: request.generation,
+              state: EngineState.playing,
+              firstFrame: true,
+              position: Duration(milliseconds: 6300 + (second - 21) * 1000),
+              hardwareDecoder: 'mediacodec-copy',
+              droppedFrames: 0,
+            ),
+          );
+          await Future<void>.delayed(Duration.zero);
+        }
+        expect(
+          await memory.read(account, item.id, 'source'),
+          DecoderRecoveryMode.compatible,
+        );
+        expect(await memory.read(account, item.id, 'another-version'), isNull);
+        await player.close();
+        player.dispose();
+
+        final nextDefault = _Engine();
+        final nextCopy = _Engine();
+        final reopened = PlaybackController(
+          account: account,
+          item: item,
+          queue: [item],
+          api: EmbyApi(transport: transport),
+          store: _Store(),
+          engine: nextDefault,
+          originalOnly: true,
+          bitrate: null,
+          decoderMemory: DecoderMemory(preferences),
+          createDecoder: (mode) =>
+              mode == DecoderRecoveryMode.compatible ? nextCopy : _Engine(),
+        );
+        // No explicit media-source ID: resolve it, then use the learned decoder
+        // before sending an original-play request to the default engine.
+        await reopened.begin(resume: false);
+        await Future<void>.delayed(Duration.zero);
+        expect(nextDefault.opens, isEmpty);
+        expect(nextCopy.opens, hasLength(1));
+
+        nextCopy.events.add(
+          PlayerSnapshot(
+            generation: nextCopy.opens.single.generation,
+            state: EngineState.error,
+            errorCode: 'decode',
+          ),
+        );
+        await Future<void>.delayed(Duration.zero);
+        expect(await memory.read(account, item.id, 'source'), isNull);
+        await reopened.close();
+        reopened.dispose();
+      },
+    );
   });
 
   group('kernel handoff', () {
@@ -750,6 +1031,7 @@ class _Harness {
     bool android = true,
     bool originalOnly = true,
     bool supportsTranscoding = false,
+    bool automaticDecoding = false,
     PlayerKernel? kernel,
   }) async {
     tester.view.physicalSize = const Size(1280, 720);
@@ -762,9 +1044,14 @@ class _Harness {
       build: (kernel) => engines[kernel] = _Engine(),
     );
     final transport = _Transport(supportsTranscoding: supportsTranscoding);
-    final app = AppController(EmbyApi(transport: transport), _Store())
-      ..account = account
-      ..accounts = [account];
+    final app =
+        AppController(
+            EmbyApi(transport: transport),
+            _Store(),
+            preferences: ClientPreferences(MemoryPreferenceStore()),
+          )
+          ..account = account
+          ..accounts = [account];
     addTearDown(app.dispose);
     final item = episode(2);
     await tester.pumpWidget(
@@ -779,6 +1066,7 @@ class _Harness {
           bitrate: 8000000,
           resume: false,
           kernel: kernel,
+          automaticDecoding: automaticDecoding,
           engines: factory,
         ),
       ),

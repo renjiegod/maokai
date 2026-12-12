@@ -17,7 +17,11 @@ int toTicks(Duration time) => time.inMicroseconds * 10;
 Duration fromTicks(int? ticks) =>
     Duration(microseconds: ((ticks ?? 0) ~/ 10).clamp(0, 1 << 52));
 
-Map<String, Object?> deviceProfile(Map<String, Object?> caps, {int? bitrate}) {
+Map<String, Object?> deviceProfile(
+  Map<String, Object?> caps, {
+  int? bitrate,
+  bool compatibilityTranscode = false,
+}) {
   final videos = [
     if (caps['hasH264'] != false) 'h264',
     if (caps['hasHevc'] == true) 'hevc',
@@ -55,6 +59,8 @@ Map<String, Object?> deviceProfile(Map<String, Object?> caps, {int? bitrate}) {
         'VideoCodec': 'h264',
         'AudioCodec': 'aac',
         'MaxAudioChannels': '2',
+        if (compatibilityTranscode) 'MaxWidth': 1920,
+        if (compatibilityTranscode) 'MaxHeight': 1080,
         'MinSegments': 1,
         'BreakOnNonKeyFrames': false,
       },

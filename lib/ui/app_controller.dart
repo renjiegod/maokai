@@ -10,6 +10,7 @@ import '../downloads/download_repository.dart';
 import '../emby/emby.dart';
 import '../metadata/ratings.dart';
 import '../network/global_proxy.dart';
+import '../playback/decoder_recovery.dart';
 import '../playback/engine_factory.dart';
 import 'admin_access.dart';
 import 'client_preferences.dart';
@@ -52,6 +53,7 @@ class AppController extends ChangeNotifier {
 
   /// Search history and library sort choices kept on this device.
   final ClientPreferences preferences;
+  late final decoderMemory = DecoderMemory(preferences.store);
 
   /// Douban and IMDb ratings for detail pages.
   final ExternalRatings ratings;

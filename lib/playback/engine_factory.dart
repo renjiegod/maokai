@@ -6,6 +6,8 @@ import 'desktop_player.dart';
 import 'mpv_player.dart';
 import 'player_engine.dart';
 
+export 'mpv_player.dart' show MpvDecoding;
+
 /// The playback kernels Android offers. Desktop always plays with libmpv.
 enum PlayerKernel {
   exoplayer('ExoPlayer'),
@@ -39,12 +41,15 @@ class PlayerEngines {
   PlayerKernel? kernelFor(PlayerKernel? requested, PlayerKernel saved) =>
       android ? requested ?? saved : null;
 
-  PlayerEngine create(PlayerKernel? kernel, {bool softwareDecode = false}) =>
+  PlayerEngine create(
+    PlayerKernel? kernel, {
+    MpvDecoding decoding = MpvDecoding.automatic,
+  }) =>
       build?.call(kernel) ??
       switch (kernel) {
         null => DesktopPlayer(),
         PlayerKernel.exoplayer => AndroidPlayer(),
-        PlayerKernel.mpv => MpvPlayer(softwareDecode: softwareDecode),
+        PlayerKernel.mpv => MpvPlayer(decoding: decoding),
       };
 
   /// Offers mpv for media failures in ExoPlayer and ExoPlayer when mpv stops

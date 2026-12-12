@@ -19,6 +19,7 @@ import '../ui/connection_routes.dart';
 import '../ui/dlna_view.dart';
 import '../ui/widgets.dart';
 import 'anime4k_view.dart';
+import 'decoder_recovery.dart';
 import 'direct_media.dart';
 import 'engine_factory.dart';
 import 'playback_controller.dart';
@@ -53,6 +54,7 @@ class PlayerPage extends StatefulWidget {
     this.extras,
     this.kernel,
     this.softwareDecode = false,
+    this.automaticDecoding = true,
     this.engines,
   });
 
@@ -85,6 +87,7 @@ class PlayerPage extends StatefulWidget {
 
   /// Opens an mpv software retry for this playback session.
   final bool softwareDecode;
+  final bool automaticDecoding;
 
   /// Creates the engine when [engine] is null; defaults to this platform's.
   final PlayerEngines? engines;
@@ -113,6 +116,7 @@ class PlayerPage extends StatefulWidget {
     extras: extras,
     kernel: kernel,
     softwareDecode: softwareDecode,
+    automaticDecoding: automaticDecoding,
     engines: engines,
   );
 
@@ -125,10 +129,10 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
   late final DanmakuSession _danmaku;
   late final OnlineSubtitleSession _online;
   late final SeekThumbnails _thumbnails;
-  late final SubtitleStyleBinding _subtitleStyle;
-  late final Anime4kSession _anime4k;
+  late SubtitleStyleBinding _subtitleStyle;
+  late Anime4kSession _anime4k;
   late final PlaybackRemote _remote;
-  late final Widget _surface;
+  late Widget _surface;
   final _shortcutsFocus = FocusNode();
   final _playFocus = FocusNode();
   final _softwareRetryFocus = FocusNode();
@@ -148,10 +152,23 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
   bool _handingOff = false;
   bool _softwareRetryOffered = false;
   late final _engines = widget.engines ?? PlayerEngines.platform;
-  late final _kernel = _engines.kernelFor(
+  late final _preferredKernel = _engines.kernelFor(
     widget.kernel,
     widget.controller.playerKernel,
   );
+  PlayerKernel? get _kernel => switch (_player.recoveryMode) {
+    DecoderRecoveryMode.compatible ||
+    DecoderRecoveryMode.software => PlayerKernel.mpv,
+    DecoderRecoveryMode.transcode => PlayerKernel.exoplayer,
+    null => _preferredKernel,
+  };
+  bool get _automaticDecoding =>
+      _engines.android &&
+      widget.automaticDecoding &&
+      widget.kernel == null &&
+      widget.engine == null &&
+      widget.direct == null;
+
   double? _scrub;
   PlayerPanel? _panel;
 
@@ -169,10 +186,16 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
-    final softwareDecode = _kernel == PlayerKernel.mpv && widget.softwareDecode;
+    final softwareDecode =
+        _preferredKernel == PlayerKernel.mpv && widget.softwareDecode;
     final engine =
         widget.engine ??
-        _engines.create(_kernel, softwareDecode: softwareDecode);
+        _engines.create(
+          _preferredKernel,
+          decoding: softwareDecode
+              ? MpvDecoding.software
+              : MpvDecoding.automatic,
+        );
     _surface = engine.surface();
     _player = PlaybackController(
       api: widget.controller.api,
@@ -187,6 +210,11 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
       bitrate: widget.bitrate,
       direct: widget.direct,
       originalRetryItemId: softwareDecode ? widget.item.id : null,
+      decoderMemory: _automaticDecoding
+          ? widget.controller.decoderMemory
+          : null,
+      createDecoder: _automaticDecoding ? _createDecoder : null,
+      onDecoderChanged: _automaticDecoding ? _decoderChanged : null,
     )..addListener(_onPlayerChanged);
     final extras = widget.extras ?? PlayerExtras.shared;
     _danmaku = DanmakuSession(
@@ -213,6 +241,33 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
       );
       if (_tv) _playFocus.requestFocus();
     });
+  }
+
+  PlayerEngine _createDecoder(DecoderRecoveryMode? mode) => switch (mode) {
+    DecoderRecoveryMode.compatible => _engines.create(
+      PlayerKernel.mpv,
+      decoding: MpvDecoding.compatible,
+    ),
+    DecoderRecoveryMode.software => _engines.create(
+      PlayerKernel.mpv,
+      decoding: MpvDecoding.software,
+    ),
+    DecoderRecoveryMode.transcode => _engines.create(PlayerKernel.exoplayer),
+    null => _engines.create(_preferredKernel),
+  };
+
+  void _decoderChanged(PlayerEngine engine) {
+    if (!mounted) return;
+    final subtitleStore = _subtitleStyle.store;
+    final animeStore = _anime4k.store;
+    _subtitleStyle.dispose();
+    _anime4k.dispose();
+    setState(() {
+      _surface = KeyedSubtree(key: ObjectKey(engine), child: engine.surface());
+      _subtitleStyle = SubtitleStyleBinding(engine, subtitleStore);
+      _anime4k = Anime4kSession(engine: engine, store: animeStore);
+    });
+    unawaited(_anime4k.start());
   }
 
   @override
@@ -265,7 +320,8 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
     final failure = _player.error;
     final softwareRetryOffered =
         failure != null &&
-        (_engines.canRetryMpvSoftware(_kernel, failure) ||
+        (_player.canTrySoftware ||
+            _engines.canRetryMpvSoftware(_kernel, failure) ||
             _engines.canRetryMpvSoftware(
               _kernel,
               _player.originalMediaFailure,
@@ -736,6 +792,8 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
                 '容器  $format',
               if (state.videoCodec case final String codec) '视频  $codec',
               if (state.audioCodec case final String codec) '音频  $codec',
+              if (state.hardwareDecoder case final String decoder)
+                '解码  $decoder',
               if (state.droppedFrames case final int frames) '丢帧  $frames',
               if (_player.firstFrameMilliseconds case final int ms)
                 '首帧  $ms ms',
@@ -1303,10 +1361,12 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
                                         if (_softwareRetryOffered)
                                           OutlinedButton(
                                             focusNode: _softwareRetryFocus,
-                                            onPressed: () => _switchKernel(
-                                              PlayerKernel.mpv,
-                                              softwareDecode: true,
-                                            ),
+                                            onPressed: _automaticDecoding
+                                                ? _player.retrySoftware
+                                                : () => _switchKernel(
+                                                    PlayerKernel.mpv,
+                                                    softwareDecode: true,
+                                                  ),
                                             child: const Text('用 mpv 软解重试'),
                                           ),
                                         if (retryKernel
@@ -1336,7 +1396,24 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
                       )
                     else if (_player.loading ||
                         _player.snapshot.state == EngineState.buffering)
-                      const Center(child: CircularProgressIndicator()),
+                      Center(
+                        child:
+                            _player.loading && _player.requestedRecovery != null
+                            ? Column(
+                                mainAxisSize: MainAxisSize.min,
+                                children: [
+                                  const CircularProgressIndicator(),
+                                  const SizedBox(height: 12),
+                                  Text(
+                                    _player.requestedRecovery ==
+                                            DecoderRecoveryMode.transcode
+                                        ? '正在请求 Emby 转码'
+                                        : '正在切换解码方式',
+                                  ),
+                                ],
+                              )
+                            : const CircularProgressIndicator(),
+                      ),
                     if (_controls && failure == null) _playerControls(),
                     if (failure == null && !_player.loading)
                       if (_player.introEnd case final Duration introEnd)

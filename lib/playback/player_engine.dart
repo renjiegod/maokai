@@ -86,6 +86,7 @@ class PlayerSnapshot {
     this.videoCodec,
     this.audioCodec,
     this.droppedFrames,
+    this.hardwareDecoder,
     this.inPictureInPicture = false,
   });
 
@@ -106,6 +107,7 @@ class PlayerSnapshot {
   final String? videoCodec;
   final String? audioCodec;
   final int? droppedFrames;
+  final String? hardwareDecoder;
   final bool inPictureInPicture;
 }
 
