@@ -62,7 +62,9 @@ jobs:
           cache: true
       - run: flutter pub get --enforce-lockfile
       - run: |
-          sdkmanager --install 'ndk;28.2.13676358'
+          if [[ ! -x "$ANDROID_HOME/ndk/28.2.13676358/ndk-build" ]]; then
+            "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --install 'ndk;28.2.13676358'
+          fi
           python3 tool/build_transcoder.py android --android-x64
       - run: flutter build apk --no-pub --release --flavor "$FLAVOR" --split-per-abi
         env:
