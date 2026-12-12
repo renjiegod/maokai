@@ -9,6 +9,7 @@ import 'package:window_manager/window_manager.dart';
 import 'diagnostics.dart';
 import 'emby/models.dart';
 import 'network/global_proxy.dart';
+import 'playback/desktop_player.dart';
 import 'ui/app.dart';
 import 'ui/widgets.dart';
 
@@ -41,6 +42,7 @@ Future<void> _start() async {
   try {
     if (Platform.isMacOS || Platform.isWindows) {
       MediaKit.ensureInitialized();
+      if (Platform.isMacOS) await MediaKitPlayer.installMacOSQuitHandler();
       await windowManager.ensureInitialized();
       await windowManager.setMinimumSize(const Size(680, 480));
       await windowManager.setTitle('Maokai');

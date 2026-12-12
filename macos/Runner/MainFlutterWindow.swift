@@ -10,6 +10,8 @@ class MainFlutterWindow: NSWindow {
     self.setFrame(windowFrame, display: true)
 
     RegisterGeneratedPlugins(registry: flutterViewController)
+    (NSApp.delegate as? AppDelegate)?.registerPlaybackQuitChannel(
+      flutterViewController.engine.binaryMessenger)
     let credentials = FlutterMethodChannel(
       name: "maokai/credentials", binaryMessenger: flutterViewController.engine.binaryMessenger)
     credentials.setMethodCallHandler { call, result in

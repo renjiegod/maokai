@@ -1,5 +1,8 @@
 import 'dart:async';
+import 'dart:ffi';
+import 'dart:io';
 
+import 'package:flutter/services.dart';
 import 'package:flutter/widgets.dart';
 import 'package:media_kit/media_kit.dart';
 import 'package:media_kit_video/media_kit_video.dart';
@@ -175,7 +178,7 @@ class _MediaKitCommand {
 class MediaKitPlayer extends PlayerEngine {
   MediaKitPlayer({MediaKitSetup setup = const MediaKitSetup()})
     : _setup = setup,
-      _player = Player(configuration: setup.player) {
+      _player = _createPlayer(setup.player) {
     _controller = VideoController(_player, configuration: setup.video);
     for (final stream in [
       _player.stream.playing,
@@ -200,6 +203,45 @@ class MediaKitPlayer extends PlayerEngine {
       _fit,
       shaderHwdec: setup.shaderHwdec,
     );
+  }
+
+  static final _macOSPlayers = <NativePlayer>{};
+  static bool _macOSQuitting = false;
+
+  static Player _createPlayer(PlayerConfiguration configuration) {
+    if (_macOSQuitting) throw StateError('Maokai is quitting.');
+    final player = Player(configuration: configuration);
+    final native = player.platform;
+    if (Platform.isMacOS && native is NativePlayer) {
+      _macOSPlayers.add(native);
+      // Initialization may have been queued behind another player's command.
+      native.future?.then((_) {
+        if (_macOSQuitting) _detachWakeupCallback(native);
+      }).ignore();
+    }
+    return player;
+  }
+
+  static Future<void> installMacOSQuitHandler() async {
+    const channel = MethodChannel('maokai/playback_quit');
+    channel.setMethodCallHandler((call) async {
+      if (call.method != 'prepareToQuit') throw MissingPluginException();
+      _macOSQuitting = true;
+      // mpv can still produce events during a stalled read or seek. Remove
+      // its Dart callbacks while the VM is alive, without waiting for those
+      // commands (or media_kit's shared command lock).
+      for (final player in _macOSPlayers) {
+        _detachWakeupCallback(player);
+      }
+      return true;
+    });
+    await channel.invokeMethod<void>('ready');
+  }
+
+  static void _detachWakeupCallback(NativePlayer player) {
+    if (player.ctx != nullptr) {
+      player.mpv.mpv_set_wakeup_callback(player.ctx, nullptr, nullptr);
+    }
   }
 
   final MediaKitSetup _setup;
@@ -671,13 +713,20 @@ class MediaKitPlayer extends PlayerEngine {
         await subscription.cancel();
       }
       try {
-        await _cleanup('dispose', _player.dispose);
+        await _cleanup('dispose', _disposePlayer);
       } finally {
         await _snapshots.close();
         _fit.dispose();
         _subtitleStyle.dispose();
       }
     }
+  }
+
+  Future<void> _disposePlayer() async {
+    await _player.dispose();
+    // The watchdog can return with this disposal still queued. Keep the
+    // handle tracked until media_kit has actually detached its callback.
+    _macOSPlayers.remove(_player.platform);
   }
 }
 
