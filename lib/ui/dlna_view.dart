@@ -21,11 +21,46 @@ String _clock(Duration value) {
   return hours > 0 ? '$hours:$minutes:$seconds' : '$minutes:$seconds';
 }
 
+String _modeTitle(DlnaCastMode mode) => switch (mode) {
+  DlnaCastMode.automatic => '自动',
+  DlnaCastMode.relay => '本机转发',
+  DlnaCastMode.localTranscode => '本机转码',
+  DlnaCastMode.serverCompatible => 'Emby 兼容模式',
+};
+
+typedef DlnaCastTarget = ({UpnpDevice device, DlnaCastMode mode});
+
+class _CastModeTile extends StatelessWidget {
+  const _CastModeTile({required this.mode, required this.onChanged});
+
+  final DlnaCastMode mode;
+  final ValueChanged<DlnaCastMode?>? onChanged;
+
+  @override
+  Widget build(BuildContext context) => ListTile(
+    title: const Text('投屏方式'),
+    subtitle: Text(switch (mode) {
+      DlnaCastMode.automatic => '根据线路选择直连或转发',
+      DlnaCastMode.relay => '由本机拉流，通过局域网转发给电视',
+      DlnaCastMode.localTranscode => '本机实时转为 H.264/AAC，最高 720p',
+      DlnaCastMode.serverCompatible => '由 Emby 提供电视兼容的视频流',
+    }),
+    trailing: DropdownButton<DlnaCastMode>(
+      value: mode,
+      items: [
+        for (final option in DlnaCastMode.values)
+          DropdownMenuItem(value: option, child: Text(_modeTitle(option))),
+      ],
+      onChanged: onChanged,
+    ),
+  );
+}
+
 /// Live list of DLNA renderers; scans when shown.
 class DlnaDeviceList extends StatefulWidget {
   const DlnaDeviceList({super.key, required this.onPick});
 
-  final ValueChanged<UpnpDevice> onPick;
+  final ValueChanged<DlnaCastTarget> onPick;
 
   @override
   State<DlnaDeviceList> createState() => _DlnaDeviceListState();
@@ -33,6 +68,7 @@ class DlnaDeviceList extends StatefulWidget {
 
 class _DlnaDeviceListState extends State<DlnaDeviceList> {
   DlnaDiscovery get _discovery => DlnaDiscovery.instance;
+  var _mode = DlnaCastMode.automatic;
 
   @override
   void initState() {
@@ -67,6 +103,13 @@ class _DlnaDeviceListState extends State<DlnaDeviceList> {
                     icon: const Icon(Icons.refresh_rounded),
                   ),
           ),
+          if (devices.isNotEmpty)
+            _CastModeTile(
+              mode: _mode,
+              onChanged: (mode) {
+                if (mode != null) setState(() => _mode = mode);
+              },
+            ),
           for (final device in devices)
             ListTile(
               leading: const Icon(Icons.tv_rounded),
@@ -80,7 +123,7 @@ class _DlnaDeviceListState extends State<DlnaDeviceList> {
                 maxLines: 1,
                 overflow: TextOverflow.ellipsis,
               ),
-              onTap: () => widget.onPick(device),
+              onTap: () => widget.onPick((device: device, mode: _mode)),
             ),
           if (devices.isEmpty && !_discovery.scanning)
             Padding(
@@ -97,15 +140,15 @@ class _DlnaDeviceListState extends State<DlnaDeviceList> {
   );
 }
 
-Future<UpnpDevice?> pickDlnaRenderer(BuildContext context) =>
-    showModalBottomSheet<UpnpDevice>(
+Future<DlnaCastTarget?> pickDlnaRenderer(BuildContext context) =>
+    showModalBottomSheet<DlnaCastTarget>(
       context: context,
       showDragHandle: true,
       isScrollControlled: true,
       builder: (context) => SafeArea(
         child: SingleChildScrollView(
           child: DlnaDeviceList(
-            onPick: (device) => Navigator.of(context).pop(device),
+            onPick: (target) => Navigator.of(context).pop(target),
           ),
         ),
       ),
@@ -118,6 +161,7 @@ Future<void> castToDlna(
   required EmbyAccount account,
   required EmbyItem item,
   required UpnpDevice device,
+  DlnaCastMode mode = DlnaCastMode.automatic,
   List<EmbyItem> queue = const [],
   Duration? start,
 }) async {
@@ -141,6 +185,7 @@ Future<void> castToDlna(
     queue: episodes,
     autoNext: settings.autoplay,
     bitrate: settings.bitrate,
+    mode: mode,
   );
   await DlnaCasting.instance.start(session, start: start);
   await navigator.push<void>(
@@ -233,8 +278,13 @@ class _DlnaCastPageState extends State<DlnaCastPage> {
             if (season != null && episode != null)
               'S${season.toString().padLeft(2, '0')}E${episode.toString().padLeft(2, '0')}',
             status,
-            if (session.plan != null) session.transcoding ? '转码' : '原画',
-            if (session.viaRelay) '经本机转发',
+            if (session.plan != null &&
+                session.mode == DlnaCastMode.localTranscode)
+              '本机转码'
+            else if (session.plan != null)
+              session.transcoding ? 'Emby 转码' : '原画',
+            if (session.viaRelay && session.mode != DlnaCastMode.localTranscode)
+              '经本机转发',
           ].join(' · '),
           textAlign: TextAlign.center,
           style: const TextStyle(color: MaokaiColors.muted),
@@ -364,11 +414,15 @@ class _DlnaCastPageState extends State<DlnaCastPage> {
           ),
         ],
         const SizedBox(height: 12),
-        SwitchListTile(
-          title: const Text('兼容模式'),
-          subtitle: const Text('电视无法播放或没有声音时开启，由 Emby 转码为 H.264/AAC'),
-          value: session.compatible,
-          onChanged: (value) => _run(() => session.setCompatible(value)),
+        _CastModeTile(
+          mode: session.mode,
+          onChanged: phase == CastPhase.loading || phase == CastPhase.connecting
+              ? null
+              : (value) {
+                  if (value != null) {
+                    unawaited(_run(() => session.setMode(value)));
+                  }
+                },
         ),
         const SizedBox(height: 12),
         Center(
@@ -384,7 +438,7 @@ class _DlnaCastPageState extends State<DlnaCastPage> {
         if (session.viaRelay) ...[
           const SizedBox(height: 16),
           const Text(
-            '当前线路使用代理或 HTTPS，视频经本机转发给电视。投屏期间请保持 Maokai 在前台运行。',
+            '电视通过局域网向本机取流。投屏期间请保持 Maokai 在前台运行。',
             textAlign: TextAlign.center,
             style: TextStyle(color: MaokaiColors.muted),
           ),

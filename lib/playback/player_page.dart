@@ -1519,11 +1519,11 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
   Future<void> _castToDlna() async {
     _dialogOpen = true;
     _reveal();
-    final device = await pickDlnaRenderer(context).whenComplete(() {
+    final target = await pickDlnaRenderer(context).whenComplete(() {
       _dialogOpen = false;
       if (mounted) _updateHideTimer();
     });
-    if (device == null || !mounted) return;
+    if (target == null || !mounted) return;
     final navigator = Navigator.of(context);
     final item = _player.item;
     final queue = _player.queue;
@@ -1536,7 +1536,8 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
       account: account,
       item: item,
       queue: queue,
-      device: device,
+      device: target.device,
+      mode: target.mode,
       start: position,
     );
   }

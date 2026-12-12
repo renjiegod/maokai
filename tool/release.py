@@ -19,6 +19,7 @@ import time
 from urllib.parse import urlsplit
 from zipfile import ZIP_DEFLATED, ZipFile
 
+from build_transcoder import SOURCE_ASSET, build as build_transcoder, source_bundle
 from release_native import file_hash, prepare_native_assets
 
 
@@ -176,6 +177,8 @@ def build_android(flutter, update_flag, stage, receipt, reuse):
         with ZipFile(apk) as archive:
             if f"lib/{abi}/libapp.so" not in archive.namelist():
                 raise ValueError(f"APK 缺少指定架构的应用文件：{name}")
+            if f"lib/{abi}/libmaokai_transcoder.so" not in archive.namelist():
+                raise ValueError(f"APK 缺少指定架构的本机转码器：{name}")
         signing = run(signer, "verify", "--print-certs", apk, capture=True)
         certificate = re.findall(r"certificate SHA-256 digest: ([a-fA-F0-9]{64})", signing)
         if not certificate:
@@ -219,6 +222,8 @@ def build_macos(flutter, update_flag, stage, receipt, reuse):
         run(flutter, "build", "macos", "--release", "--no-pub", update_flag)
     app = ROOT / "build/macos/Build/Products/Release/maokai.app"
     _check_macos_app_permissions(app)
+    if not os.access(app / "Contents/Helpers/ffmpeg", os.X_OK):
+        raise ValueError("macOS 应用缺少本机转码器。")
     with (app / "Contents/Info.plist").open("rb") as stream:
         info = plistlib.load(stream)
     if info["CFBundleShortVersionString"] != receipt["version"] or str(info["CFBundleVersion"]) != str(receipt["build"]):
@@ -235,6 +240,7 @@ def build_macos(flutter, update_flag, stage, receipt, reuse):
         (package / "Applications").symlink_to("/Applications")
         run("hdiutil", "create", "-volname", "Maokai", "-format", "UDZO", "-srcfolder", package, stage / ASSETS["macos"][0])
     run("bash", ROOT / "macos/packaging/build-update-package.sh", app, stage / ASSETS["macos"][1])
+    source_bundle(stage)
 
 
 def build_windows(flutter, update_flag, stage, receipt, reuse):
@@ -410,6 +416,8 @@ def build(args):
             raise ValueError("请先将已安装的 Flutter SDK 加入 PATH。")
         run(flutter, "pub", "get", "--enforce-lockfile", "--offline")
         prepare_native_assets(ROOT, args.native_cache, target, android_x64=args.android_x64)
+        if target != "windows":
+            build_transcoder(target, android_x64=args.android_x64)
 
     update_flag = f"--dart-define=MAOKAI_UPDATE_URL={args.update_url}"
     builder = {"android": build_android, "macos": build_macos, "windows": build_windows}[target]
@@ -419,6 +427,9 @@ def build(args):
         builder(flutter, update_flag, stage, receipt, args.reuse_build)
         for name in package_names(target, receipt):
             _package_size(stage / name)
+        if target == "macos":
+            _package_size(stage / SOURCE_ASSET)
+            receipt["transcoder_source"] = SOURCE_ASSET
         (stage / "build.json").write_text(json.dumps(receipt) + "\n", encoding="utf-8")
         stage.rename(destination)
     print(destination)

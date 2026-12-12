@@ -10,6 +10,7 @@ import '../network/global_proxy.dart';
 import '../playback/desktop_media_source.dart';
 import '../playback/playback_plan.dart';
 import '../playback/session_reporter.dart';
+import 'local_transcode.dart';
 import 'network.dart';
 import 'renderer_client.dart';
 import 'upnp.dart';
@@ -19,11 +20,12 @@ import 'upnp.dart';
 /// H.264/AAC MPEG-TS stream (not HLS, which few renderers support).
 Map<String, Object?> dlnaDeviceProfile({
   bool compatible = false,
+  bool localTranscode = false,
   int? bitrate,
 }) => {
   'Name': 'Maokai DLNA',
-  'MaxStreamingBitrate': bitrate ?? 120000000,
-  'MaxStaticBitrate': bitrate ?? 200000000,
+  'MaxStreamingBitrate': localTranscode ? 1000000000 : bitrate ?? 120000000,
+  'MaxStaticBitrate': localTranscode ? 1000000000 : bitrate ?? 200000000,
   'SupportedMediaTypes': 'Video',
   'DirectPlayProfiles': compatible
       ? [
@@ -39,7 +41,9 @@ Map<String, Object?> dlnaDeviceProfile({
             'Type': 'Video',
             'Container': 'mp4,m4v,mkv,mov,ts,m2ts,mpegts,webm,avi',
             'VideoCodec': 'h264,hevc,mpeg2video,vp9,av1',
-            'AudioCodec': 'aac,mp3,ac3,eac3,mp2,flac,opus,vorbis,pcm',
+            'AudioCodec': localTranscode
+                ? 'aac,mp3,ac3,eac3,mp2,flac,opus,vorbis,pcm,dts,dca,truehd,alac'
+                : 'aac,mp3,ac3,eac3,mp2,flac,opus,vorbis,pcm',
           },
         ],
   'TranscodingProfiles': [
@@ -65,7 +69,7 @@ Map<String, Object?> dlnaDeviceProfile({
       'pgssub',
       'dvdsub',
     ])
-      {'Format': format, 'Method': 'Encode'},
+      {'Format': format, 'Method': localTranscode ? 'Embed' : 'Encode'},
   ],
 };
 
@@ -80,6 +84,8 @@ enum CastPhase {
   error,
 }
 
+enum DlnaCastMode { automatic, relay, localTranscode, serverCompatible }
+
 /// Plays Emby titles on a DLNA renderer and keeps Emby informed of progress.
 class DlnaCastSession extends ChangeNotifier implements RemotePlayable {
   DlnaCastSession({
@@ -91,7 +97,8 @@ class DlnaCastSession extends ChangeNotifier implements RemotePlayable {
     List<EmbyItem> queue = const [],
     this.autoNext = true,
     this.bitrate,
-    this.compatible = false,
+    this._mode = DlnaCastMode.automatic,
+    this.findTranscoder = bundledTranscoder,
   }) : item = item,
        queue = queue.any((entry) => entry.id == item.id)
            ? List.unmodifiable(queue)
@@ -106,9 +113,10 @@ class DlnaCastSession extends ChangeNotifier implements RemotePlayable {
   final int? bitrate;
   final EmbyAccount _account;
   final DlnaRendererClient _client;
+  final Future<String?> Function() findTranscoder;
 
-  /// Asks Emby for an H.264/AAC stream instead of the original file.
-  bool compatible;
+  DlnaCastMode _mode;
+  DlnaCastMode get mode => _mode;
 
   EmbyItem item;
   PlaybackPlan? plan;
@@ -121,6 +129,7 @@ class DlnaCastSession extends ChangeNotifier implements RemotePlayable {
   bool viaRelay = false;
 
   DesktopMediaSource? _relay;
+  DlnaLocalTranscode? _encoder;
   SessionReporter? _reporter;
   Timer? _poll;
   Timer? _heartbeat;
@@ -139,7 +148,8 @@ class DlnaCastSession extends ChangeNotifier implements RemotePlayable {
   bool get hasPrevious => index > 0;
   bool get hasNext => index >= 0 && index + 1 < queue.length;
   bool get active => !_closed && phase != CastPhase.stopped;
-  bool get transcoding => plan?.mode == DeliveryMode.transcode;
+  bool get transcoding =>
+      _encoder != null || plan?.mode == DeliveryMode.transcode;
 
   Duration get position {
     final hold = _seekHold;
@@ -204,20 +214,30 @@ class DlnaCastSession extends ChangeNotifier implements RemotePlayable {
     _rendererPosition = Duration.zero;
     _rendererDuration = Duration.zero;
     _pendingSeek = null;
+    viaRelay = false;
     _seekHold = start;
     _seekHoldUntil = DateTime.now().add(const Duration(seconds: 30));
     _update();
     var stage = 'playback_info';
+    final mode = _mode;
+    final local = mode == DlnaCastMode.localTranscode;
     try {
+      final executable = local ? await findTranscoder() : null;
+      if (_closed || generation != _generation) return;
+      if (local && executable == null) {
+        throw const EmbyException(EmbyErrorKind.server, '当前安装包缺少本机转码器。');
+      }
       final info = await api.playbackInfo(
         account,
         entry.id,
         deviceProfile: dlnaDeviceProfile(
-          compatible: compatible,
+          compatible: mode == DlnaCastMode.serverCompatible,
+          localTranscode: local,
           bitrate: bitrate,
         ),
-        positionTicks: anchored ? toTicks(start) : 0,
-        maxStreamingBitrate: bitrate,
+        positionTicks: anchored && !local ? toTicks(start) : 0,
+        maxStreamingBitrate: local ? null : bitrate,
+        directPlayOnly: local,
         diagnosticId: id,
       );
       if (_closed || generation != _generation) return;
@@ -227,15 +247,19 @@ class DlnaCastSession extends ChangeNotifier implements RemotePlayable {
         account: account,
         item: entry,
         info: info,
-        bitrate: bitrate,
+        bitrate: local ? null : bitrate,
+        originalOnly: local,
         subtitleFormats: const {},
       );
       plan = negotiated;
-      final transcoded = negotiated.mode == DeliveryMode.transcode;
+      final transcoded = local || negotiated.mode == DeliveryMode.transcode;
       // A progressive transcode starts at StartTimeTicks; others are seekable.
-      _offset = transcoded && anchored ? start : Duration.zero;
+      _offset = local || (transcoded && anchored) ? start : Duration.zero;
       _pendingSeek = transcoded ? null : (start > Duration.zero ? start : null);
-      if (transcoded && !anchored && start > const Duration(seconds: 5)) {
+      if (!local &&
+          transcoded &&
+          !anchored &&
+          start > const Duration(seconds: 5)) {
         // Restart the transcode at the resume point instead of seeking a pipe.
         unawaited(
           api
@@ -253,11 +277,16 @@ class DlnaCastSession extends ChangeNotifier implements RemotePlayable {
       stage = 'stream_url';
       final media = _withExtension(negotiated);
       final route = globalProxy.routeFor(account.route);
-      final relay = route.proxy != null || media.scheme == 'https';
+      final relay =
+          local ||
+          mode == DlnaCastMode.relay ||
+          route.proxy != null ||
+          media.scheme == 'https';
       viaRelay = relay;
       final Uri url;
       if (relay) {
         final address = await LanNetwork.relayAddress(device.location.host);
+        if (_closed || generation != _generation) return;
         if (address == null) {
           throw const EmbyException(
             EmbyErrorKind.network,
@@ -268,13 +297,45 @@ class DlnaCastSession extends ChangeNotifier implements RemotePlayable {
           route: route,
           headers: api.mediaHeaders(account, media),
           diagnosticId: id,
-          bindAddress: InternetAddress.anyIPv4,
-          advertisedHost: address.address,
+          bindAddress: local ? null : InternetAddress.anyIPv4,
+          advertisedHost: local ? null : address.address,
           operation: 'DLNA 投屏转发',
         );
         await source.start();
+        if (_closed || generation != _generation) {
+          await source.close();
+          return;
+        }
         _relay = source;
-        url = source.expose(media, hls: negotiated.hls);
+        final input = source.expose(media, hls: negotiated.hls);
+        if (local) {
+          stage = 'local_transcode';
+          final encoder = DlnaLocalTranscode(
+            executable: executable!,
+            input: input,
+            startAt: start,
+            onFailure: (failure) {
+              if (_closed || generation != _generation) return;
+              _generation++;
+              _fail(
+                DiagnosticLog.shared.record(
+                  id: id,
+                  operation: 'DLNA 本机转码',
+                  code: 'local_transcode',
+                  message: failure.message,
+                ),
+              );
+            },
+          );
+          url = await encoder.serve(address);
+          if (_closed || generation != _generation) {
+            await encoder.close();
+            return;
+          }
+          _encoder = encoder;
+        } else {
+          url = input;
+        }
       } else {
         url = _withToken(media);
       }
@@ -291,6 +352,7 @@ class DlnaCastSession extends ChangeNotifier implements RemotePlayable {
         duration: duration > Duration.zero ? duration - _offset : null,
         series: entry.seriesName,
         transcoded: transcoded,
+        contentFeatures: local ? localTranscodeFeatures : null,
       );
       try {
         await _client.setUri(url, metadata);
@@ -324,7 +386,9 @@ class DlnaCastSession extends ChangeNotifier implements RemotePlayable {
           failure,
           stack,
           operation: 'DLNA 投屏',
-          message: failure is UpnpFault
+          message: failure is EmbyException && local
+              ? failure.message
+              : failure is UpnpFault
               ? '${device.friendlyName} 拒绝播放：$failure'
               : failure is SocketException || failure is TimeoutException
               ? '连接不到 ${device.friendlyName}。请确认它已开机并在同一局域网。'
@@ -335,6 +399,7 @@ class DlnaCastSession extends ChangeNotifier implements RemotePlayable {
             'stage': stage,
             'delivery': ?plan?.mode.name,
             'relay': viaRelay,
+            'castMode': mode.name,
           },
         ),
       );
@@ -493,6 +558,7 @@ class DlnaCastSession extends ChangeNotifier implements RemotePlayable {
     error = failure;
     phase = CastPhase.error;
     _update();
+    if (_mode == DlnaCastMode.localTranscode) unawaited(_release());
   }
 
   Map<String, Object?> _payload() {
@@ -524,6 +590,8 @@ class DlnaCastSession extends ChangeNotifier implements RemotePlayable {
     _reporter = null;
     final relay = _relay;
     _relay = null;
+    final encoder = _encoder;
+    _encoder = null;
     if (reporter != null) {
       final ticks = finished ? 0 : toTicks(position);
       if (_seenPlaying) {
@@ -546,8 +614,11 @@ class DlnaCastSession extends ChangeNotifier implements RemotePlayable {
             .catchError((Object _) {}),
       );
     }
-    // Give the renderer a moment to finish reading before closing the relay.
-    if (relay != null) {
+    if (encoder != null) await encoder.close();
+    if (relay != null && encoder != null) {
+      await relay.close();
+    } else if (relay != null) {
+      // Give the renderer a moment to finish reading before closing the relay.
       unawaited(
         Future<void>.delayed(const Duration(seconds: 2))
             .then((_) => relay.close()),
@@ -656,9 +727,9 @@ class DlnaCastSession extends ChangeNotifier implements RemotePlayable {
   Future<void> retry() =>
       _load(item, position == Duration.zero ? Duration.zero : position);
 
-  Future<void> setCompatible(bool value) async {
-    if (compatible == value) return;
-    compatible = value;
+  Future<void> setMode(DlnaCastMode value) async {
+    if (_mode == value) return;
+    _mode = value;
     await _load(item, position);
   }
 

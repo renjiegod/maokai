@@ -40,6 +40,8 @@ android {
         }
     }
 
+    sourceSets["main"].jniLibs.srcDir("../../build/transcoder/android")
+
     signingConfigs {
         if (distributionKeystore.isPresent) {
             create("distribution") {
@@ -52,6 +54,8 @@ android {
     }
 
     packaging {
+        // The standalone encoder executes from the read-only native library directory.
+        jniLibs.useLegacyPackaging = true
         resources {
             // BouncyCastle, which SMBJ uses for SMB crypto, ships data files
             // for algorithms SMB never uses (about 1.2 MB).

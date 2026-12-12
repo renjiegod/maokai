@@ -26,8 +26,33 @@ permissions:
   contents: read
 
 jobs:
+  transcoder:
+    runs-on: ubuntu-latest
+    outputs:
+      available: ${{ steps.source.outputs.available }}
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+          ref: ${{ inputs.ref }}
+      - id: source
+        run: |
+          if test -f tool/build_transcoder.py; then echo 'available=true' >> "$GITHUB_OUTPUT"; fi
+      - if: steps.source.outputs.available == 'true'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y g++-mingw-w64-x86-64 nasm
+          python3 tool/build_transcoder.py windows
+      - uses: actions/upload-artifact@v6
+        if: steps.source.outputs.available == 'true'
+        with:
+          name: maokai-windows-transcoder
+          path: build/transcoder/windows/ffmpeg.exe
+          if-no-files-found: error
+          retention-days: 7
   windows:
     runs-on: windows-2025
+    needs: transcoder
     env:
       RELEASE_REF: ${{ inputs.ref }}
     steps:
@@ -44,7 +69,21 @@ jobs:
           flutter-version: '3.50.0'
           cache: true
       - run: flutter pub get --enforce-lockfile
+      - uses: actions/download-artifact@v7
+        if: needs.transcoder.outputs.available == 'true'
+        with:
+          name: maokai-windows-transcoder
+          path: build/transcoder/windows
       - run: flutter build windows --no-pub --release
+      - name: Check packaged transcoder
+        if: needs.transcoder.outputs.available == 'true'
+        shell: pwsh
+        run: |
+          $helper = 'build/windows/x64/runner/Release/ffmpeg.exe'
+          $encoders = (& $helper -hide_banner -encoders | Out-String)
+          if ($LASTEXITCODE -ne 0 -or $encoders -notmatch 'libopenh264' -or $encoders -notmatch '\baac\b') {
+            throw 'The packaged FFmpeg did not provide H.264 and AAC encoders'
+          }
       - name: Package Windows
         if: inputs.package
         shell: pwsh

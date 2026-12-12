@@ -417,10 +417,13 @@ String didlVideo({
   String? series,
   int? size,
   bool transcoded = false,
+  String? contentFeatures,
 }) {
-  final flags = transcoded
-      ? 'DLNA.ORG_OP=10;DLNA.ORG_CI=1;DLNA.ORG_FLAGS=01700000000000000000000000000000'
-      : dlnaStreamingFlags;
+  final flags =
+      contentFeatures ??
+      (transcoded
+          ? 'DLNA.ORG_OP=10;DLNA.ORG_CI=1;DLNA.ORG_FLAGS=01700000000000000000000000000000'
+          : dlnaStreamingFlags);
   final attributes = StringBuffer(
     'protocolInfo="http-get:*:${xmlEscape(mimeType)}:$flags"',
   );

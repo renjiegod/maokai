@@ -9,7 +9,6 @@ import '../cloud/cloud_sync.dart';
 import '../cloud/remote.dart';
 import '../cloud/remote_catalog.dart' show remoteCatalogVersion;
 import '../cloud/remote_settings.dart' show remoteSettingsVersion;
-import '../dlna/upnp.dart';
 import '../emby/emby.dart';
 import 'app_controller.dart';
 import 'dlna_view.dart';
@@ -952,7 +951,7 @@ class CastButton extends ConsumerWidget {
                   const Divider(),
                 ],
                 DlnaDeviceList(
-                  onPick: (device) => Navigator.of(context).pop(device),
+                  onPick: (target) => Navigator.of(context).pop(target),
                 ),
               ],
             ),
@@ -961,13 +960,14 @@ class CastButton extends ConsumerWidget {
       ),
     );
     if (!context.mounted) return;
-    if (target is UpnpDevice) {
+    if (target is DlnaCastTarget) {
       await castToDlna(
         context,
         controller: ref.read(appControllerProvider),
         account: account,
         item: item,
-        device: target,
+        device: target.device,
+        mode: target.mode,
       );
       return;
     }

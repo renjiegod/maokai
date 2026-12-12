@@ -30,6 +30,7 @@ import time
 from urllib.parse import quote
 from zipfile import BadZipFile, ZipFile
 
+from build_transcoder import SOURCE_ASSET
 from release import ASSETS, ROOT, VERSION, _publish_lock, file_hash, package_names, version_parts
 import workspace
 
@@ -280,7 +281,10 @@ def platform_receipt(packages, target):
 
 def platform_files(packages, target, receipt):
     files = []
-    for name in package_names(target, receipt):
+    names = package_names(target, receipt)
+    if target == "macos" and receipt.get("transcoder_source") == SOURCE_ASSET:
+        names += (SOURCE_ASSET,)
+    for name in names:
         path = packages / target / name
         if not path.is_file() or path.stat().st_size == 0:
             raise ValueError(f"缺少安装包：{path}")

@@ -316,6 +316,7 @@ void main() {
 
 class _EmbyTransport implements EmbyTransport {
   final requests = <String>[];
+  final playbackRequests = <Map<String, Object?>>[];
 
   @override
   Future<EmbyTransportResponse> send(
@@ -327,6 +328,11 @@ class _EmbyTransport implements EmbyTransport {
     CancelToken? cancelToken,
   }) async {
     requests.add('$method ${uri.path}');
+    if (uri.path.endsWith('/PlaybackInfo') && body != null) {
+      playbackRequests.add(
+        jsonDecode(utf8.decode(body)) as Map<String, Object?>,
+      );
+    }
     final payload = uri.path.endsWith('/PlaybackInfo')
         ? {
             'PlaySessionId': 'cast-session',
@@ -352,6 +358,68 @@ class _EmbyTransport implements EmbyTransport {
 }
 
 void castSessionTests() {
+  test(
+    'local cast offers a fresh MPEG-TS URL on seek and releases it on stop',
+    () async {
+      final service = DlnaRendererService.instance;
+      await service.start(name: 'TV', udn: 'uuid:local-tv', advertise: false);
+      service.launcher = (_) async {};
+      addTearDown(service.stop);
+      final store = EmbyStore(executor: NativeDatabase.memory());
+      addTearDown(store.close);
+      final http = HttpClient();
+      addTearDown(() => http.close(force: true));
+      final location = Uri.parse(
+        'http://127.0.0.1:${service.port}/dlna/description.xml',
+      );
+      final description = await (await (await http.getUrl(
+        location,
+      )).close()).transform(utf8.decoder).join();
+      final transport = _EmbyTransport();
+      final session = DlnaCastSession(
+        api: EmbyApi(transport: transport),
+        store: store,
+        device: parseDeviceDescription(description, location),
+        account: EmbyAccount(
+          serverId: 'server',
+          userId: 'user',
+          serverName: 'Emby',
+          userName: 'viewer',
+          token: 'test-token',
+          deviceId: 'device',
+          route: EmbyRoute(baseUri: Uri.parse('http://emby.test')),
+        ),
+        item: const EmbyItem(id: 'movie', name: '电影', type: 'Movie'),
+        mode: DlnaCastMode.localTranscode,
+        findTranscoder: () async => '/missing-test-transcoder',
+      );
+      addTearDown(session.dispose);
+
+      await session.begin(start: const Duration(seconds: 3));
+      expect(session.error, isNull);
+      expect(session.transcoding, isTrue);
+      expect(transport.playbackRequests.single['EnableTranscoding'], isFalse);
+      final first = service.media!.uri;
+      expect(first.host, '127.0.0.1');
+      expect(first.path, endsWith('/stream.ts'));
+      expect(service.media!.metadata, contains('DLNA.ORG_OP=00;DLNA.ORG_CI=1'));
+      final header = await (await http.headUrl(first)).close();
+      expect(header.statusCode, HttpStatus.ok);
+      expect(header.headers.contentType?.mimeType, 'video/mp2t');
+      await header.drain<void>();
+
+      await session.seek(const Duration(seconds: 5));
+      expect(session.error, isNull);
+      expect(session.position, const Duration(seconds: 5));
+      final second = service.media!.uri;
+      expect(second, isNot(first));
+      await expectLater(http.headUrl(first), throwsA(isA<SocketException>()));
+
+      await session.stop();
+      await expectLater(http.headUrl(second), throwsA(isA<SocketException>()));
+    },
+  );
+
   test('advertises a reachable IPv4 relay to a local renderer', () async {
     final service = DlnaRendererService.instance;
     await service.start(name: 'TV', udn: 'uuid:relay-tv', advertise: false);
@@ -461,6 +529,10 @@ void castSessionTests() {
     expect(transport.requests, contains('POST /emby/Sessions/Playing'));
 
     await session.pause();
+    await session.setMode(DlnaCastMode.relay);
+    expect(session.viaRelay, isTrue);
+    expect(service.media?.uri.host, '127.0.0.1');
+    expect(service.media?.uri.queryParameters, isEmpty);
     await session.stop();
     expect(target.calls, containsAllInOrder(['pause', 'stop']));
     await Future<void>.delayed(const Duration(milliseconds: 200));
