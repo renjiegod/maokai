@@ -11,6 +11,8 @@ class DirectMedia {
     this.defaultSubtitleIndex,
     this.source,
     this.label = '本地文件',
+    this.hls = false,
+    this.relay,
   });
 
   /// A `file:` URI for local files, or the http(s) address to stream.
@@ -33,7 +35,16 @@ class DirectMedia {
   /// storage name.
   final String label;
 
+  /// Whether [url] is an HLS playlist (e.g. `.m3u8`).
+  final bool hls;
+
+  /// Overrides whether desktop playback goes through the local relay.
+  /// Defaults to true for network URLs and false for local files.
+  final bool? relay;
+
   bool get isLocalFile => url.scheme == 'file';
+
+  bool get useRelay => relay ?? !isLocalFile;
 }
 
 /// Plays some titles directly instead of streaming them from Emby.
@@ -43,6 +54,9 @@ class DirectMedia {
 /// they were watched instead.
 abstract class DirectPlayback {
   const DirectPlayback();
+
+  /// Whether playback saves local resume points in the database.
+  bool get persistResume => true;
 
   /// The media for [item], or null to stream it from the Emby server.
   Future<DirectMedia?> mediaFor(EmbyItem item);

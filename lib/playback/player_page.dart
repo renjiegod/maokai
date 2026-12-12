@@ -10,6 +10,7 @@ import '../cloud/remote.dart';
 import '../danmaku/danmaku_overlay.dart';
 import '../danmaku/danmaku_panel.dart';
 import '../danmaku/danmaku_session.dart';
+import '../dlna/dlna_receiver_session.dart';
 import '../emby/emby.dart';
 import '../subtitles/online_subtitle_panel.dart';
 import '../subtitles/online_subtitle_session.dart';
@@ -56,6 +57,8 @@ class PlayerPage extends StatefulWidget {
     this.softwareDecode = false,
     this.automaticDecoding = true,
     this.engines,
+    this.television,
+    this.dlna,
   });
 
   final AppController controller;
@@ -92,6 +95,12 @@ class PlayerPage extends StatefulWidget {
   /// Creates the engine when [engine] is null; defaults to this platform's.
   final PlayerEngines? engines;
 
+  /// Overrides TV focus/layout mode; defaults to Android TV flavor.
+  final bool? television;
+
+  /// Bridges a DLNA receiver session across playback and kernel switches.
+  final DlnaReceiverSession? dlna;
+
   /// Continues the title of [player] with [kernel] from its current position,
   /// keeping the queue and the playback options.
   PlayerPage handOff(
@@ -118,6 +127,8 @@ class PlayerPage extends StatefulWidget {
     softwareDecode: softwareDecode,
     automaticDecoding: automaticDecoding,
     engines: engines,
+    television: television,
+    dlna: dlna,
   );
 
   @override
@@ -131,7 +142,7 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
   late final SeekThumbnails _thumbnails;
   late SubtitleStyleBinding _subtitleStyle;
   late Anime4kSession _anime4k;
-  late final PlaybackRemote _remote;
+  PlaybackRemote? _remote;
   late Widget _surface;
   final _shortcutsFocus = FocusNode();
   final _playFocus = FocusNode();
@@ -150,6 +161,7 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
   bool _switchingRoute = false;
   bool _enteringPictureInPicture = false;
   bool _handingOff = false;
+  bool _closingFromRemote = false;
   bool _softwareRetryOffered = false;
   late final _engines = widget.engines ?? PlayerEngines.platform;
   late final _preferredKernel = _engines.kernelFor(
@@ -175,7 +187,7 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
   static const _speeds = [0.25, 0.5, 0.75, 1.0, 1.25, 1.5, 1.75, 2.0, 2.5, 3.0];
 
   bool get _desktop => Platform.isMacOS || Platform.isWindows;
-  bool get _tv => Platform.isAndroid && appFlavor == 'tv';
+  bool get _tv => widget.television ?? (Platform.isAndroid && appFlavor == 'tv');
 
   bool get _hasEmbySession => _player.account.token.isNotEmpty;
 
@@ -227,8 +239,12 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
     _subtitleStyle = SubtitleStyleBinding(engine, extras.subtitleStyle);
     _anime4k = Anime4kSession(engine: engine, store: extras.anime4k);
     unawaited(_anime4k.start());
-    _remote = PlaybackRemote(_player, close: _closeFromRemote);
-    RemotePlayback.instance.attach(_remote);
+    if (widget.dlna case final DlnaReceiverSession dlna) {
+      dlna.attachPlayer(_player, close: _closeFromRemote);
+    } else {
+      _remote = PlaybackRemote(_player, close: _closeFromRemote);
+      RemotePlayback.instance.attach(_remote!);
+    }
     if (_touchGestures) _brightness.start();
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (!mounted) return;
@@ -1194,7 +1210,12 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
           onPointerUp: (_) => _recordActivity(),
           onPointerSignal: (_) => _reveal(),
           child: ListenableBuilder(
-            listenable: Listenable.merge([_player, _danmaku, _anime4k]),
+            listenable: Listenable.merge([
+              _player,
+              _danmaku,
+              _anime4k,
+              ?widget.dlna,
+            ]),
             builder: (context, child) {
               if (_player.snapshot.inPictureInPicture) {
                 return Stack(fit: StackFit.expand, children: [child!]);
@@ -1229,6 +1250,14 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
                   fit: StackFit.expand,
                   children: [
                     child!,
+                    if (widget.dlna?.media.audioOnly == true)
+                      const Center(
+                        child: Icon(
+                          Icons.music_note_rounded,
+                          size: 96,
+                          color: Colors.white24,
+                        ),
+                      ),
                     // Above the picture, below the controls.
                     if (_danmaku.enabled)
                       Positioned.fill(
@@ -1296,6 +1325,18 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
                                         .titleMedium,
                                   ),
                                 ),
+                                if (widget.dlna != null)
+                                  const Padding(
+                                    padding: EdgeInsets.symmetric(
+                                      horizontal: 6,
+                                    ),
+                                    child: Chip(
+                                      avatar: Icon(
+                                        Icons.cast_connected_rounded,
+                                      ),
+                                      label: Text('DLNA 投屏'),
+                                    ),
+                                  ),
                                 if (_player.plan case final PlaybackPlan plan)
                                   TextButton(
                                     onPressed: _info,
@@ -1543,7 +1584,8 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
   }
 
   Future<void> _closeFromRemote() async {
-    if (!mounted) return;
+    if (_closingFromRemote || !mounted) return;
+    _closingFromRemote = true;
     final route = ModalRoute.of(context);
     if (route == null) return;
     final navigator = Navigator.of(context);
@@ -1553,7 +1595,10 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
 
   @override
   void dispose() {
-    RemotePlayback.instance.detach(_remote);
+    if (_remote case final PlaybackRemote remote) {
+      RemotePlayback.instance.detach(remote);
+    }
+    widget.dlna?.detachPlayer(_player, handOff: _handingOff);
     WidgetsBinding.instance.removeObserver(this);
     _player.removeListener(_onPlayerChanged);
     _hideTimer.cancel();

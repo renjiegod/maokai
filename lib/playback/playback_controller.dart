@@ -519,6 +519,10 @@ class PlaybackController extends ChangeNotifier {
     await _load(target, fromTicks(target.userData.positionTicks));
   }
 
+  /// Replaces the playing title with [entry], e.g. a new DLNA cast URI.
+  Future<void> replace(EmbyItem entry, {Duration start = Duration.zero}) =>
+      _load(entry, start);
+
   /// Plays the next episode now, from the next-episode card.
   Future<void> playNext() => moveEpisode(1);
 
@@ -649,6 +653,7 @@ class PlaybackController extends ChangeNotifier {
         _hasRetriedNetwork = false;
         _originalMediaFailure = null;
       }
+      _update();
       final token = CancelToken();
       _negotiation = token;
       var stage = 'create_decoder';
@@ -780,7 +785,7 @@ class PlaybackController extends ChangeNotifier {
             url: media.url,
             playSessionId: '',
             mode: DeliveryMode.original,
-            hls: false,
+            hls: media.hls,
             subtitles: media.subtitles,
           );
           sources = const [];
@@ -800,7 +805,7 @@ class PlaybackController extends ChangeNotifier {
             : null;
         stage = 'open_engine';
         _playbackEvent('playback_open', context: {'stage': stage});
-        final play = playWhenReady && _sleepHold != generation;
+        final play = _playWhenReady && _sleepHold != generation;
         if (!play) _playWhenReady = false;
         await engine.open(
           PlayerOpen(
@@ -817,8 +822,9 @@ class PlaybackController extends ChangeNotifier {
             subtitles: [...negotiated.subtitles, ...attachedSubtitles],
             hls: negotiated.hls,
             playWhenReady: play,
-            // Local files open as they are; addresses go through the relay.
-            relay: media == null || !media.isLocalFile,
+            // Local files open as they are; addresses go through the relay
+            // unless the direct source opts out (e.g. DLNA streams).
+            relay: media == null || media.useRelay,
           ),
         );
         if (!_current(generation)) return;
@@ -1280,6 +1286,7 @@ class PlaybackController extends ChangeNotifier {
           'decode',
           'startup_timeout',
         }.contains(code);
+    final directSource = _directAttempt != null;
     final failure = DiagnosticLog.shared.record(
       id: _diagnosticId,
       operation: '播放媒体',
@@ -1288,11 +1295,13 @@ class PlaybackController extends ChangeNotifier {
         'proxy_unreachable' => '连不到电脑上的 Clash。请检查电脑、代理端口和局域网。',
         'proxy_auth' => 'Clash 代理认证失败，请检查代理账号和密码。',
         'proxy_tunnel' => 'Clash 未能连接 Emby。请检查出站规则和服务器地址。',
-        'tls' => 'Emby 的 HTTPS 证书校验失败。',
-        'http_401' => 'Emby 登录已失效。请重新登录后再播放。',
-        'http_403' => '当前账号没有播放此片源的权限。',
-        'http_404' => 'Emby 找不到当前片源。',
-        'http_error' => 'Emby 媒体请求失败。',
+        'tls' => directSource ? '视频地址的 HTTPS 证书无效。' : 'Emby 的 HTTPS 证书校验失败。',
+        'http_401' =>
+          directSource ? '视频地址需要授权，无法播放。' : 'Emby 登录已失效。请重新登录后再播放。',
+        'http_403' =>
+          directSource ? '视频地址需要授权，无法播放。' : '当前账号没有播放此片源的权限。',
+        'http_404' => directSource ? '视频地址已失效。' : 'Emby 找不到当前片源。',
+        'http_error' => directSource ? '媒体请求失败。' : 'Emby 媒体请求失败。',
         'network' => '播放时媒体连接中断。请检查网络后重试。',
         'network_timeout' => '媒体线路超时。请检查网络后重试。',
         'unsupported_format' || 'decode' => '设备无法解码当前片源。可以换版本或降低画质。',
@@ -1453,11 +1462,13 @@ class PlaybackController extends ChangeNotifier {
     if (playback == null) return;
     final at = position;
     try {
-      await store.saveResumePoint(
-        account,
-        entry.id,
-        finished ? 0 : toTicks(at),
-      );
+      if (playback.persistResume) {
+        await store.saveResumePoint(
+          account,
+          entry.id,
+          finished ? 0 : toTicks(at),
+        );
+      }
       await playback.saveProgress(entry, at, finished: finished);
     } catch (error, stack) {
       recordFailure(error, stack, operation: '保存播放进度', id: _diagnosticId);
@@ -1583,6 +1594,31 @@ class PlaybackController extends ChangeNotifier {
         playing ? '暂停播放' : '继续播放',
         playing ? engine.pause : engine.play,
       );
+    }
+  }
+
+  Future<void> play() async {
+    if (_closed) return;
+    if (error != null) {
+      await retry();
+      return;
+    }
+    if (_finished) {
+      _nextDismissed = false;
+      await _reopen(Duration.zero, play: true);
+      return;
+    }
+    _playWhenReady = true;
+    if (plan != null && snapshot.state != EngineState.playing) {
+      await _control('继续播放', engine.play);
+    }
+  }
+
+  Future<void> pause() async {
+    if (_closed) return;
+    _playWhenReady = false;
+    if (plan != null && !_finished && snapshot.state != EngineState.paused) {
+      await _control('暂停播放', engine.pause);
     }
   }
 

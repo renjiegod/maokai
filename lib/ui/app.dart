@@ -112,8 +112,11 @@ class _MaokaiAppState extends ConsumerState<MaokaiApp> {
     unawaited(
       navigator.push<void>(
         MaterialPageRoute(
-          builder: (_) =>
-              DlnaPlayerPage(media: media, television: widget.television),
+          builder: (_) => DlnaPlayerPage(
+            controller: ref.read(appControllerProvider),
+            media: media,
+            television: widget.television,
+          ),
         ),
       ),
     );
