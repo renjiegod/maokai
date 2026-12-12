@@ -52,6 +52,7 @@ class PlayerPage extends StatefulWidget {
     this.direct,
     this.extras,
     this.kernel,
+    this.softwareDecode = false,
     this.engines,
   });
 
@@ -82,31 +83,38 @@ class PlayerPage extends StatefulWidget {
   /// The Android kernel for this title; null uses the saved default.
   final PlayerKernel? kernel;
 
+  /// Opens an mpv software retry for this playback session.
+  final bool softwareDecode;
+
   /// Creates the engine when [engine] is null; defaults to this platform's.
   final PlayerEngines? engines;
 
   /// Continues the title of [player] with [kernel] from its current position,
   /// keeping the queue and the playback options.
-  PlayerPage handOff(PlaybackController player, PlayerKernel kernel) =>
-      PlayerPage(
-        controller: controller,
-        account: player.account,
-        item: player.item,
-        queue: player.queue,
-        autoplay: player.autoNext,
-        nextDismissed: player.nextDismissed,
-        resume: resume,
-        originalOnly: originalOnly,
-        bitrate: bitrate,
-        mediaSourceId:
-            player.plan?.source.id ??
-            (player.item.id == item.id ? mediaSourceId : null),
-        startPosition: player.position,
-        direct: direct,
-        extras: extras,
-        kernel: kernel,
-        engines: engines,
-      );
+  PlayerPage handOff(
+    PlaybackController player,
+    PlayerKernel kernel, {
+    bool softwareDecode = false,
+  }) => PlayerPage(
+    controller: controller,
+    account: player.account,
+    item: player.item,
+    queue: player.queue,
+    autoplay: player.autoNext,
+    nextDismissed: player.nextDismissed,
+    resume: resume,
+    originalOnly: originalOnly,
+    bitrate: bitrate,
+    mediaSourceId:
+        player.currentSourceId ??
+        (player.item.id == item.id ? mediaSourceId : null),
+    startPosition: player.position,
+    direct: direct,
+    extras: extras,
+    kernel: kernel,
+    softwareDecode: softwareDecode,
+    engines: engines,
+  );
 
   @override
   State<PlayerPage> createState() => _PlayerPageState();
@@ -123,6 +131,7 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
   late final Widget _surface;
   final _shortcutsFocus = FocusNode();
   final _playFocus = FocusNode();
+  final _softwareRetryFocus = FocusNode();
   final _seekFocus = FocusNode();
 
   /// Seeks once the remote's keys rest while a thumbnail shows the target.
@@ -137,6 +146,7 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
   bool _switchingRoute = false;
   bool _enteringPictureInPicture = false;
   bool _handingOff = false;
+  bool _softwareRetryOffered = false;
   late final _engines = widget.engines ?? PlayerEngines.platform;
   late final _kernel = _engines.kernelFor(
     widget.kernel,
@@ -159,7 +169,10 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
-    final engine = widget.engine ?? _engines.create(_kernel);
+    final softwareDecode = _kernel == PlayerKernel.mpv && widget.softwareDecode;
+    final engine =
+        widget.engine ??
+        _engines.create(_kernel, softwareDecode: softwareDecode);
     _surface = engine.surface();
     _player = PlaybackController(
       api: widget.controller.api,
@@ -173,6 +186,7 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
       originalOnly: widget.originalOnly,
       bitrate: widget.bitrate,
       direct: widget.direct,
+      originalRetryItemId: softwareDecode ? widget.item.id : null,
     )..addListener(_onPlayerChanged);
     final extras = widget.extras ?? PlayerExtras.shared;
     _danmaku = DanmakuSession(
@@ -248,6 +262,18 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
   void _recordActivity() => _updateHideTimer(restart: true);
 
   void _onPlayerChanged() {
+    final failure = _player.error;
+    final softwareRetryOffered =
+        failure != null &&
+        (_engines.canRetryMpvSoftware(_kernel, failure) ||
+            _engines.canRetryMpvSoftware(
+              _kernel,
+              _player.originalMediaFailure,
+            ));
+    if (softwareRetryOffered && !_softwareRetryOffered) {
+      _softwareRetryFocus.requestFocus();
+    }
+    _softwareRetryOffered = softwareRetryOffered;
     final state = _player.snapshot.state;
     final paused = state == EngineState.paused && _lastEngineState != state;
     _lastEngineState = state;
@@ -387,8 +413,8 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
       if (event is KeyDownEvent) unawaited(Navigator.of(context).maybePop());
       return KeyEventResult.handled;
     }
-    if (_panel != null) {
-      // Lists in the panel use the arrow keys.
+    if (_panel != null || _player.error != null) {
+      // The panel and error actions use the arrow keys.
       return KeyEventResult.ignored;
     }
     if (_tv &&
@@ -593,10 +619,14 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
 
   /// Replaces this page with one playing the title on [kernel] from the same
   /// position. The saved default kernel stays unchanged.
-  void _switchKernel(PlayerKernel kernel) {
+  void _switchKernel(PlayerKernel kernel, {bool softwareDecode = false}) {
     if (_handingOff) return;
     _handingOff = true;
-    final next = widget.handOff(_player, kernel);
+    final next = widget.handOff(
+      _player,
+      kernel,
+      softwareDecode: softwareDecode,
+    );
     unawaited(_player.close());
     unawaited(
       Navigator.of(context).pushReplacement(
@@ -1257,32 +1287,46 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
                                     textAlign: TextAlign.center,
                                   ),
                                   const SizedBox(height: 12),
-                                  Wrap(
-                                    spacing: 8,
-                                    alignment: WrapAlignment.center,
-                                    children: [
-                                      FilledButton(
-                                        autofocus: !unresponsive,
-                                        onPressed: _player.retry,
-                                        child: const Text('重试'),
-                                      ),
-                                      if (retryKernel
-                                          case final PlayerKernel kernel)
-                                        OutlinedButton(
-                                          autofocus: unresponsive,
-                                          onPressed: () =>
-                                              _switchKernel(kernel),
-                                          child: Text('用 ${kernel.label} 重试'),
-                                        )
-                                      else if (unresponsive)
-                                        OutlinedButton(
-                                          autofocus: true,
-                                          onPressed: () =>
-                                              Navigator.of(context).pop(),
-                                          child: const Text('退出播放'),
+                                  ControlRow(
+                                    acrossLines: true,
+                                    child: Wrap(
+                                      spacing: 8,
+                                      alignment: WrapAlignment.center,
+                                      children: [
+                                        FilledButton(
+                                          autofocus:
+                                              !unresponsive &&
+                                              !_softwareRetryOffered,
+                                          onPressed: _player.retry,
+                                          child: const Text('重试'),
                                         ),
-                                      FailureDetailsButton(failure: failure),
-                                    ],
+                                        if (_softwareRetryOffered)
+                                          OutlinedButton(
+                                            focusNode: _softwareRetryFocus,
+                                            onPressed: () => _switchKernel(
+                                              PlayerKernel.mpv,
+                                              softwareDecode: true,
+                                            ),
+                                            child: const Text('用 mpv 软解重试'),
+                                          ),
+                                        if (retryKernel
+                                            case final PlayerKernel kernel)
+                                          OutlinedButton(
+                                            autofocus: unresponsive,
+                                            onPressed: () =>
+                                                _switchKernel(kernel),
+                                            child: Text('用 ${kernel.label} 重试'),
+                                          )
+                                        else if (unresponsive)
+                                          OutlinedButton(
+                                            autofocus: true,
+                                            onPressed: () =>
+                                                Navigator.of(context).pop(),
+                                            child: const Text('退出播放'),
+                                          ),
+                                        FailureDetailsButton(failure: failure),
+                                      ],
+                                    ),
                                   ),
                                 ],
                               ),
@@ -1438,6 +1482,7 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
     _seekCommit?.cancel();
     _shortcutsFocus.dispose();
     _playFocus.dispose();
+    _softwareRetryFocus.dispose();
     _seekFocus.dispose();
     if (_touchGestures && (_fullscreen || _changingFullscreen)) {
       unawaited(_setAndroidFullscreen(false));

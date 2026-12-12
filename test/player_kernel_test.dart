@@ -262,6 +262,12 @@ void main() {
         );
         expect(styled.player.libass, isTrue);
         expect((await styled.capabilities())['pgs'], isTrue);
+
+        emulator = false;
+        final software = androidMpvSetup(softwareDecode: true);
+        expect(software.video.hwdec, 'no');
+        expect((await software.properties())['hwdec'], 'no');
+        expect(software.shaderHwdec, isNull);
       },
     );
 
@@ -603,9 +609,10 @@ void main() {
       await tester.pumpAndSettle();
       expect(find.text('重试'), findsOneWidget);
       expect(find.text('用 mpv 重试'), findsNothing);
+      expect(find.text('用 mpv 软解重试'), findsNothing);
     });
 
-    testWidgets('a failed automatic transcode still offers mpv', (
+    testWidgets('a failed automatic transcode offers mpv software retry', (
       tester,
     ) async {
       final harness = await _Harness.pump(tester, originalOnly: false);
@@ -621,6 +628,49 @@ void main() {
       await tester.pumpAndSettle();
       expect(find.text('用 mpv 重试'), findsOneWidget);
       expect(exo.opens, hasLength(1), reason: 'the fixture cannot transcode');
+
+      await tester.sendKeyEvent(LogicalKeyboardKey.arrowLeft);
+      await tester.pump();
+      await tester.sendKeyEvent(LogicalKeyboardKey.arrowRight);
+      await tester.pump();
+      await tester.sendKeyEvent(LogicalKeyboardKey.enter);
+      await _handOver(tester);
+
+      final page = tester.widget<PlayerPage>(find.byType(PlayerPage));
+      expect(page.kernel, PlayerKernel.mpv);
+      expect(page.softwareDecode, isTrue);
+      expect(page.mediaSourceId, 'source');
+      expect(page.originalOnly, isFalse);
+      expect(page.bitrate, 8000000);
+      expect(harness.app.playerKernel, PlayerKernel.exoplayer);
+
+      final mpv = harness.engines[PlayerKernel.mpv]!;
+      final request = mpv.opens.single;
+      expect(request.position, const Duration(minutes: 7));
+      expect(request.url.path, endsWith('/Videos/episode-2/stream'));
+      expect(request.url.queryParameters['MediaSourceId'], 'source');
+      expect(request.hls, isFalse);
+      final negotiation = harness.transport.playbackRequests.last;
+      expect(negotiation['EnableDirectPlay'], isTrue);
+      expect(negotiation['EnableTranscoding'], isFalse);
+      expect(negotiation, isNot(contains('MaxStreamingBitrate')));
+
+      mpv.events.add(
+        PlayerSnapshot(
+          generation: request.generation,
+          state: EngineState.playing,
+          position: request.position,
+          duration: const Duration(minutes: 24),
+          firstFrame: true,
+        ),
+      );
+      await tester.pumpAndSettle();
+      await tester.tap(find.byTooltip('下一集'));
+      await _handOver(tester);
+      expect(mpv.opens.last.url.path, endsWith('/Videos/episode-3/stream'));
+      final nextNegotiation = harness.transport.playbackRequests.last;
+      expect(nextNegotiation['EnableTranscoding'], isTrue);
+      expect(nextNegotiation['MaxStreamingBitrate'], 8000000);
     });
 
     testWidgets(
@@ -687,11 +737,12 @@ Future<void> _handOver(WidgetTester tester) async {
 }
 
 class _Harness {
-  _Harness(this.app, this.factory, this.engines);
+  _Harness(this.app, this.factory, this.engines, this.transport);
 
   final AppController app;
   final PlayerEngines factory;
   final Map<PlayerKernel?, _Engine> engines;
+  final _Transport transport;
 
   /// Opens episode 2 of 3 and lets it reach 7 minutes, paused.
   static Future<_Harness> pump(
@@ -710,15 +761,10 @@ class _Harness {
       android: android,
       build: (kernel) => engines[kernel] = _Engine(),
     );
-    final app =
-        AppController(
-            EmbyApi(
-              transport: _Transport(supportsTranscoding: supportsTranscoding),
-            ),
-            _Store(),
-          )
-          ..account = account
-          ..accounts = [account];
+    final transport = _Transport(supportsTranscoding: supportsTranscoding);
+    final app = AppController(EmbyApi(transport: transport), _Store())
+      ..account = account
+      ..accounts = [account];
     addTearDown(app.dispose);
     final item = episode(2);
     await tester.pumpWidget(
@@ -750,7 +796,7 @@ class _Harness {
       ),
     );
     await tester.pumpAndSettle();
-    return _Harness(app, factory, engines);
+    return _Harness(app, factory, engines, transport);
   }
 }
 
@@ -861,6 +907,7 @@ class _Transport implements EmbyTransport {
   _Transport({this.supportsTranscoding = false});
 
   final bool supportsTranscoding;
+  final playbackRequests = <Map<String, Object?>>[];
 
   @override
   Future<EmbyTransportResponse> send(
@@ -872,6 +919,9 @@ class _Transport implements EmbyTransport {
     CancelToken? cancelToken,
   }) async {
     if (uri.path.endsWith('/PlaybackInfo')) {
+      playbackRequests.add(
+        jsonDecode(utf8.decode(body!)) as Map<String, Object?>,
+      );
       return EmbyTransportResponse(
         statusCode: 200,
         headers: const {

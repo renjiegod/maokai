@@ -39,12 +39,12 @@ class PlayerEngines {
   PlayerKernel? kernelFor(PlayerKernel? requested, PlayerKernel saved) =>
       android ? requested ?? saved : null;
 
-  PlayerEngine create(PlayerKernel? kernel) =>
+  PlayerEngine create(PlayerKernel? kernel, {bool softwareDecode = false}) =>
       build?.call(kernel) ??
       switch (kernel) {
         null => DesktopPlayer(),
         PlayerKernel.exoplayer => AndroidPlayer(),
-        PlayerKernel.mpv => MpvPlayer(),
+        PlayerKernel.mpv => MpvPlayer(softwareDecode: softwareDecode),
       };
 
   /// Offers mpv for media failures in ExoPlayer and ExoPlayer when mpv stops
@@ -58,6 +58,12 @@ class PlayerEngines {
         ? PlayerKernel.mpv
         : null;
   }
+
+  /// Offers a separate software retry for decoding and format errors.
+  bool canRetryMpvSoftware(PlayerKernel? kernel, AppDiagnostic? failure) =>
+      android &&
+      kernel == PlayerKernel.exoplayer &&
+      const {'decode', 'unsupported_format'}.contains(failure?.code);
 
   /// Whether the engine failed on the media itself rather than on reaching
   /// it: an unsupported or broken format, or a decoder or audio output error.

@@ -29,6 +29,7 @@ class PlaybackController extends ChangeNotifier {
     DateTime Function()? clock,
     GlobalProxySettings? proxy,
     this.direct,
+    this._originalRetryItemId,
   }) : queue = _orderedQueue(item, queue),
        autoNext = autoplay,
        _proxy = proxy ?? globalProxy,
@@ -51,6 +52,9 @@ class PlaybackController extends ChangeNotifier {
   final List<EmbyItem> queue;
   final bool originalOnly;
   final int? bitrate;
+
+  /// A software retry uses the original stream for this title.
+  final String? _originalRetryItemId;
   final GlobalProxySettings _proxy;
   EmbyProxy? _effectiveProxy;
   late ProxyConnection _proxyConnection;
@@ -62,6 +66,9 @@ class PlaybackController extends ChangeNotifier {
   EmbyAccount _account;
 
   EmbyAccount get account => _account;
+
+  /// The selected source, including during a retry that failed to open it.
+  String? get currentSourceId => _sourceId;
 
   EmbyItem item;
   PlaybackPlan? plan;
@@ -460,6 +467,9 @@ class PlaybackController extends ChangeNotifier {
   }) {
     if (_closed) return Future.value();
     final attemptAccount = account;
+    final retryOriginal = entry.id == _originalRetryItemId;
+    final originalOnly = this.originalOnly || retryOriginal;
+    final bitrate = retryOriginal ? null : this.bitrate;
     final generation = ++_generation;
     final id = (retainRetry ? _diagnosticId : null) ?? DiagnosticLog.newId();
     _diagnosticId = id;
@@ -524,7 +534,13 @@ class PlaybackController extends ChangeNotifier {
       }
       final token = CancelToken();
       _negotiation = token;
-      _playbackEvent('playback_start', context: {'stage': 'capabilities'});
+      _playbackEvent(
+        'playback_start',
+        context: {
+          'stage': 'capabilities',
+          if (retryOriginal) 'recovery': 'mpv_software_decode',
+        },
+      );
 
       var stage = 'capabilities';
       try {
@@ -949,6 +965,7 @@ class PlaybackController extends ChangeNotifier {
         const {'network', 'network_timeout'}.contains(code);
     final retryTranscode =
         !originalOnly &&
+        item.id != _originalRetryItemId &&
         _proxyConnection != ProxyConnection.reconnecting &&
         _directAttempt == null &&
         !_forced &&

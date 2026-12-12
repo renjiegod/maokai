@@ -17,15 +17,17 @@ import 'desktop_player.dart';
 /// and subtitle formats that ExoPlayer cannot. Unlike ExoPlayer it does not
 /// request audio focus itself; [AudioFocusControl] does.
 class MpvPlayer extends MediaKitPlayer with AudioFocusControl {
-  MpvPlayer({this.audioFocus = const MethodChannelAudioFocusHost()})
-    : super(setup: _setup());
+  MpvPlayer({
+    this.audioFocus = const MethodChannelAudioFocusHost(),
+    bool softwareDecode = false,
+  }) : super(setup: _setup(softwareDecode));
 
   @override
   final AudioFocusHost audioFocus;
 
-  static MediaKitSetup _setup() {
+  static MediaKitSetup _setup(bool softwareDecode) {
     MediaKit.ensureInitialized();
-    return androidMpvSetup(subtitleFont: _font);
+    return androidMpvSetup(subtitleFont: _font, softwareDecode: softwareDecode);
   }
 
   static final _font = SubtitleFont.find();
@@ -33,13 +35,17 @@ class MpvPlayer extends MediaKitPlayer with AudioFocusControl {
 
 /// Android settings for libmpv. libass draws styled ASS and bitmap subtitles
 /// when a system font is available; otherwise Flutter shows subtitle text.
-MediaKitSetup androidMpvSetup({SubtitleFont? subtitleFont}) => MediaKitSetup(
+MediaKitSetup androidMpvSetup({
+  SubtitleFont? subtitleFont,
+  bool softwareDecode = false,
+}) => MediaKitSetup(
   player: PlayerConfiguration(
     libass: subtitleFont != null,
     logLevel: MPVLogLevel.warn,
   ),
   captureWarnings: true,
-  video: const VideoControllerConfiguration(
+  video: VideoControllerConfiguration(
+    hwdec: softwareDecode ? 'no' : null,
     // Without an OpenGL ES context, as in the Android emulator, mpv plays on
     // without a picture. With `gpu` alone it refuses every title the player
     // opens after the first, such as a replay after the end or the next
@@ -53,7 +59,7 @@ MediaKitSetup androidMpvSetup({SubtitleFont? subtitleFont}) => MediaKitSetup(
     // the fallback.
     'ao': 'audiotrack,opensles',
     // On devices, try zero-copy MediaCodec before the copy-back decoder.
-    'hwdec': (await _deviceFacts())['isEmulator'] == true
+    'hwdec': softwareDecode || (await _deviceFacts())['isEmulator'] == true
         ? 'no'
         : 'mediacodec,mediacodec-copy',
     ...?await subtitleFont?.mpvProperties(),
@@ -67,7 +73,7 @@ MediaKitSetup androidMpvSetup({SubtitleFont? subtitleFont}) => MediaKitSetup(
       mpvCapabilities(await _deviceFacts(), libass: subtitleFont != null),
   unresponsiveMessage: 'mpv 内核暂时没有响应。可以稍后重试或改用 ExoPlayer。',
   // Anime4K's shaders get every frame as an ordinary texture.
-  shaderHwdec: 'mediacodec-copy',
+  shaderHwdec: softwareDecode ? null : 'mediacodec-copy',
 );
 
 Future<Map<String, Object?>> _deviceFacts() async =>
