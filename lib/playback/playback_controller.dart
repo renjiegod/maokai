@@ -134,6 +134,7 @@ class PlaybackController extends ChangeNotifier {
   SessionReporter? _releasingReporter;
   Timer? _heartbeat;
   Timer? _startup;
+  Timer? _stall;
   CancelToken? _negotiation;
   late StreamSubscription<PlayerSnapshot> _subscription;
   Future<void> _transition = Future.value();
@@ -547,6 +548,7 @@ class PlaybackController extends ChangeNotifier {
     _proxyRecoveredDuringAttempt = false;
     _negotiation?.cancel();
     _startup?.cancel();
+    _stall?.cancel();
     _heartbeat?.cancel();
     _pendingLoad = (
       entry: entry,
@@ -868,6 +870,7 @@ class PlaybackController extends ChangeNotifier {
 
   void _onSnapshot(PlayerSnapshot next) {
     if (!_current(next.generation) || plan == null || _finished) return;
+    _watchForStall(next);
     final before = snapshot.state;
     final previousDecoder = snapshot.hardwareDecoder;
     snapshot = next;
@@ -1003,6 +1006,28 @@ class PlaybackController extends ChangeNotifier {
       _updateNextPrompt();
     }
     _update();
+  }
+
+  void _watchForStall(PlayerSnapshot next) {
+    final timeout = engine.stallTimeout;
+    if (timeout == null ||
+        error != null ||
+        !next.firstFrame ||
+        next.state != EngineState.playing) {
+      _stall?.cancel();
+      return;
+    }
+    if (_stall?.isActive == true && next.position == snapshot.position) return;
+    _stall?.cancel();
+    _stall = Timer(timeout, () {
+      if (_current(next.generation) && _playWhenReady) {
+        _handleFailure(
+          'playback_stalled',
+          stage: 'engine_event',
+          context: {'elapsedMs': timeout.inMilliseconds},
+        );
+      }
+    });
   }
 
   void _updateNextPrompt() {
@@ -1169,6 +1194,7 @@ class PlaybackController extends ChangeNotifier {
           'unsupported_format',
           'startup_timeout',
           'engine_unresponsive',
+          'playback_stalled',
         }.contains(failure.code) ||
         (failure.code == 'server' &&
             (stage == 'choose_source' ||
@@ -1179,6 +1205,13 @@ class PlaybackController extends ChangeNotifier {
     final compatibleFailed =
         mode == DecoderRecoveryMode.compatible &&
         (failedMode || failure.code == 'playback');
+    final preferredMpvStalled =
+        mode == null &&
+        engine.stallTimeout != null &&
+        const {
+          'engine_unresponsive',
+          'playback_stalled',
+        }.contains(failure.code);
     final cachedFailed =
         mode != null && _remembered == mode && (failedMode || compatibleFailed);
     if (cachedFailed) _forgetDecoder(mode);
@@ -1187,7 +1220,8 @@ class PlaybackController extends ChangeNotifier {
       _retryDecoder(DecoderRecoveryMode.compatible);
       return true;
     }
-    if (compatibleFailed &&
+    if ((compatibleFailed || preferredMpvStalled) &&
+        !_forced &&
         !originalOnly &&
         !_attemptedModes.contains(DecoderRecoveryMode.transcode)) {
       _originalMediaFailure ??= failure;
@@ -1263,6 +1297,7 @@ class PlaybackController extends ChangeNotifier {
         'network_timeout' => '媒体线路超时。请检查网络后重试。',
         'unsupported_format' || 'decode' => '设备无法解码当前片源。可以换版本或降低画质。',
         'startup_timeout' => '等待视频首帧超时。',
+        'playback_stalled' => '播放进度长时间没有变化。可以切换播放器或重试。',
         'external_resource_auth' => '媒体资源要求独立授权。',
         _ => '播放失败。请重试或选择其他版本。',
       },
@@ -1317,6 +1352,7 @@ class PlaybackController extends ChangeNotifier {
     error = failure;
     loading = false;
     _startup?.cancel();
+    _stall?.cancel();
     _heartbeat?.cancel();
     if (_playingEmby && _proxy.active != null && _isProxyFailure(failure)) {
       if (_proxyRecoveredDuringAttempt) {
@@ -1435,6 +1471,7 @@ class PlaybackController extends ChangeNotifier {
   }) async {
     _heartbeat?.cancel();
     _startup?.cancel();
+    _stall?.cancel();
     final reporter = _reporter;
     _reporter = null;
     final directAttempt = _directAttempt;
@@ -1692,6 +1729,7 @@ class PlaybackController extends ChangeNotifier {
     sleep.cancel();
     _negotiation?.cancel();
     _startup?.cancel();
+    _stall?.cancel();
     _heartbeat?.cancel();
     _closing = _transition
         .then((_) async {

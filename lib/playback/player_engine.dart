@@ -170,6 +170,7 @@ class PlayerOpen {
 abstract class PlayerEngine {
   Stream<PlayerSnapshot> get snapshots;
   Duration get startupTimeout => const Duration(seconds: 35);
+  Duration? get stallTimeout => null;
   Widget surface();
 
   Future<Map<String, Object?>> capabilities();

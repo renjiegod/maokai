@@ -56,7 +56,11 @@ class PlayerEngines {
   /// responding.
   PlayerKernel? retryKernel(PlayerKernel? kernel, AppDiagnostic? failure) {
     if (!android || failure == null) return null;
-    if (kernel == PlayerKernel.mpv && failure.code == 'engine_unresponsive') {
+    if (kernel == PlayerKernel.mpv &&
+        const {
+          'engine_unresponsive',
+          'playback_stalled',
+        }.contains(failure.code)) {
       return PlayerKernel.exoplayer;
     }
     return kernel == PlayerKernel.exoplayer && isMediaFailure(failure)

@@ -12,6 +12,7 @@ import '../subtitles/subtitle_style.dart';
 import 'anime4k.dart';
 import 'anime4k_mpv.dart';
 import 'desktop_media_source.dart';
+import 'mpv_statistics.dart';
 import 'player_engine.dart';
 import 'subtitle_rendering.dart';
 
@@ -246,6 +247,7 @@ class MediaKitPlayer extends PlayerEngine {
 
   final MediaKitSetup _setup;
   final _watchdog = MediaKitWatchdog.shared;
+  MpvStatistics? _statistics;
   String? _hardwareDecoder;
   int? _droppedFrames;
   final Player _player;
@@ -356,10 +358,23 @@ class MediaKitPlayer extends PlayerEngine {
   void _emit({String? failure, int? status}) {
     if (!_active || _snapshots.isClosed) return;
     final state = _player.state;
-    _firstFrame |=
+    final videoReady =
         (state.width ?? 0) > 0 &&
         (state.height ?? 0) > 0 &&
         state.position > Duration.zero;
+    if (!_firstFrame && videoReady) {
+      _firstFrame = true;
+      // Before video starts, hwdec-current can be "no" even on an active
+      // hardware path. Collect statistics once mpv reports decoded video.
+      final platform = _player.platform;
+      if (_setup.captureWarnings && platform is NativePlayer) {
+        _statistics = MpvStatistics.attach(platform, (decoder, drops) {
+          _hardwareDecoder = decoder;
+          _droppedFrames = drops;
+          _emit();
+        });
+      }
+    }
     final EngineState phase;
     if (failure != null) {
       phase = EngineState.error;
@@ -513,16 +528,6 @@ class MediaKitPlayer extends PlayerEngine {
           if (!_configured) {
             for (final property in (await _setup.properties()).entries) {
               await platform.setProperty(property.key, property.value);
-            }
-            if (_setup.captureWarnings) {
-              await platform.observeProperty('hwdec-current', (value) async {
-                _hardwareDecoder = value;
-                _emit();
-              });
-              await platform.observeProperty('frame-drop-count', (value) async {
-                _droppedFrames = int.tryParse(value);
-                _emit();
-              });
             }
             _configured = true;
           }
@@ -696,6 +701,8 @@ class MediaKitPlayer extends PlayerEngine {
   Future<void> stop() async {
     final wasActive = _active;
     _active = false;
+    _statistics?.dispose();
+    _statistics = null;
     _firstFrame = false;
     _hardwareDecoder = null;
     _droppedFrames = null;

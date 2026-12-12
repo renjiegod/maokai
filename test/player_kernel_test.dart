@@ -637,6 +637,59 @@ void main() {
       );
     });
 
+    testWidgets('only a playing mpv stall retries through ExoPlayer', (
+      tester,
+    ) async {
+      final harness = await _Harness.pump(
+        tester,
+        automaticDecoding: true,
+        savedKernel: PlayerKernel.mpv,
+        originalOnly: false,
+        supportsTranscoding: true,
+      );
+      final mpv = harness.engines[PlayerKernel.mpv]!;
+      final generation = mpv.opens.single.generation;
+      const at = Duration(minutes: 7);
+      await tester.pump(const Duration(seconds: 20));
+      expect(harness.transport.playbackRequests, hasLength(1));
+
+      void playing(Duration position) => mpv.events.add(
+        PlayerSnapshot(
+          generation: generation,
+          state: EngineState.playing,
+          position: position,
+          duration: const Duration(minutes: 24),
+          firstFrame: true,
+        ),
+      );
+
+      playing(at);
+      await tester.pump();
+      await tester.pump(const Duration(seconds: 10));
+      const lastPosition = Duration(minutes: 7, seconds: 10);
+      playing(lastPosition);
+      await tester.pump();
+      await tester.pump(const Duration(seconds: 10));
+      playing(lastPosition);
+      await tester.pump();
+      expect(harness.transport.playbackRequests, hasLength(1));
+      await tester.pump(const Duration(seconds: 5));
+      await _handOver(tester);
+
+      final exo = harness.engines[PlayerKernel.exoplayer]!;
+      expect(exo.opens.single.position, lastPosition);
+      expect(exo.opens.single.hls, isTrue);
+      expect(harness.transport.playbackRequests, hasLength(2));
+      expect(
+        harness.transport.playbackRequests.last['EnableDirectPlay'],
+        false,
+      );
+      expect(
+        harness.transport.playbackRequests.last['MaxStreamingBitrate'],
+        8000000,
+      );
+    });
+
     test('dropped frames and buffering interrupt the stability window', () {
       final tracker = StablePlayback();
       final start = DateTime.utc(2026);
@@ -1033,6 +1086,7 @@ class _Harness {
     bool supportsTranscoding = false,
     bool automaticDecoding = false,
     PlayerKernel? kernel,
+    PlayerKernel? savedKernel,
   }) async {
     tester.view.physicalSize = const Size(1280, 720);
     tester.view.devicePixelRatio = 1;
@@ -1041,7 +1095,11 @@ class _Harness {
     final engines = <PlayerKernel?, _Engine>{};
     final factory = PlayerEngines(
       android: android,
-      build: (kernel) => engines[kernel] = _Engine(),
+      build: (kernel) => engines[kernel] = _Engine(
+        stallTimeout: kernel == PlayerKernel.mpv
+            ? const Duration(seconds: 15)
+            : null,
+      ),
     );
     final transport = _Transport(supportsTranscoding: supportsTranscoding);
     final app =
@@ -1053,6 +1111,7 @@ class _Harness {
           ..account = account
           ..accounts = [account];
     addTearDown(app.dispose);
+    if (savedKernel != null) await app.updatePlayerKernel(savedKernel);
     final item = episode(2);
     await tester.pumpWidget(
       MaterialApp(
@@ -1151,6 +1210,11 @@ List<int> _nameTable(List<(int, String)> names) {
 }
 
 class _Engine extends PlayerEngine {
+  _Engine({this.stallTimeout});
+
+  @override
+  final Duration? stallTimeout;
+
   final events = StreamController<PlayerSnapshot>.broadcast();
   final opens = <PlayerOpen>[];
   Object? nextOpenError;

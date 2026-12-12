@@ -25,6 +25,9 @@ class MpvPlayer extends MediaKitPlayer with AudioFocusControl {
   @override
   final AudioFocusHost audioFocus;
 
+  @override
+  Duration get stallTimeout => const Duration(seconds: 15);
+
   static MediaKitSetup _setup(MpvDecoding decoding) {
     MediaKit.ensureInitialized();
     return androidMpvSetup(subtitleFont: _font, decoding: decoding);
