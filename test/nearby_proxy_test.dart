@@ -8,7 +8,9 @@ import 'package:maokai/emby/emby.dart';
 import 'package:maokai/nearby/discovery.dart';
 import 'package:maokai/nearby/pairing.dart';
 import 'package:maokai/nearby/pairing_store.dart';
+import 'package:maokai/nearby/share_server.dart';
 import 'package:maokai/network/global_proxy.dart';
+import 'package:maokai/storage/storage_repository.dart';
 
 const _id = '1234567890abcdef1234567890abcdef';
 
@@ -28,6 +30,77 @@ class _FixtureNetwork extends HttpOverrides {
 }
 
 void main() {
+  test('a new proxy pairing waits for local approval, while saved keys still verify', () async {
+    final identity = await NearbyPairingStore(secrets: MemorySecretStore())
+        .shareIdentity(NearbyDeviceKind.mac, proxy: true);
+    final requests = StreamController<List<NearbyProxyRequest>>.broadcast();
+    addTearDown(requests.close);
+    late final NearbyShareServer source;
+    source = await NearbyShareServer.startProxy(
+      [InternetAddress.loopbackIPv4],
+      identity: identity,
+      proxyPort: 7890,
+      onRequestsChanged: () => requests.add(source.proxyRequests),
+    );
+    addTearDown(source.close);
+    final client = HttpClient()..findProxy = (_) => 'DIRECT';
+    addTearDown(() => client.close(force: true));
+
+    Uri endpoint(String action, [Map<String, String>? query]) => Uri(
+      scheme: 'http',
+      host: '127.0.0.1',
+      port: source.port,
+      path: '$nearbyRoot/$action',
+      queryParameters: query,
+    );
+    Future<HttpClientResponse> requestPairing() async =>
+        (await client.postUrl(endpoint('proxy-pair', {'kind': 'tv'}))).close();
+    Future<NearbyProxyRequest> nextRequest() => requests.stream
+        .firstWhere((pending) => pending.isNotEmpty)
+        .timeout(const Duration(seconds: 3))
+        .then((pending) => pending.single);
+
+    final pendingDenial = nextRequest();
+    final denied = requestPairing();
+    final first = await pendingDenial;
+    expect(first.kind, NearbyDeviceKind.tv);
+    expect(first.address, InternetAddress.loopbackIPv4);
+    source.decideProxyRequest(first, allowed: false);
+    final rejected = await denied;
+    expect(rejected.statusCode, HttpStatus.forbidden);
+    expect(await utf8.decodeStream(rejected), isEmpty);
+
+    final pendingApproval = nextRequest();
+    var answered = false;
+    final approval = requestPairing().then((response) {
+      answered = true;
+      return response;
+    });
+    final second = await pendingApproval;
+    source.decideProxyRequest(first, allowed: true);
+    final priorPair = identity.pairing(newNearbyId());
+    final challenge = newNearbyId();
+    final verify = await (await client.getUrl(
+      endpoint('identity', {'pair': priorPair.id, 'challenge': challenge}),
+    )).close();
+    final description = jsonDecode(await utf8.decodeStream(verify)) as Map;
+    expect(description['id'], identity.id);
+    expect(
+      description['proof'],
+      priorPair.proxyProof(challenge, '127.0.0.1', 7890),
+    );
+    expect(answered, isFalse);
+    source.decideProxyRequest(second, allowed: true);
+    final accepted = await approval;
+    expect(accepted.statusCode, HttpStatus.ok);
+    final paired = jsonDecode(await utf8.decodeStream(accepted)) as Map;
+    expect(paired['id'], identity.id);
+    expect(paired['proxyPort'], 7890);
+    final key = NearbyPairing.fromValues(paired['pair'], paired['key']);
+    expect(key?.key, identity.pairing(paired['pair'] as String).key);
+    expect(source.proxyRequests, isEmpty);
+  });
+
   test(
     'checks that a proxy proof belongs to the advertised host and port',
     () async {

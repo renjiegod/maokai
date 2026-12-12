@@ -43,11 +43,22 @@ Future<NearbyConnection> connectNearby(NearbyDevice device, String code) async {
 
 typedef NearbyProxyAddress = ({NearbyDevice device, int port});
 
-Future<({SavedNearbyDevice saved, int port})> pairNearbyProxy(
-  NearbyDevice device,
-  String code,
-) async {
-  final response = _decode((await _request(device, 'connect', code: code))!);
+typedef PairedNearbyProxy = ({SavedNearbyDevice saved, int port});
+
+Future<PairedNearbyProxy> pairNearbyProxy(
+  NearbyDevice device, {
+  required NearbyDeviceKind kind,
+  required HttpClient client,
+}) async {
+  final response = _decode(
+    (await _request(
+      device,
+      'proxy-pair',
+      query: {'kind': kind.name},
+      timeout: nearbyProxyApprovalTimeout + const Duration(seconds: 6),
+      transport: client,
+    ))!,
+  );
   final paired = _identified(device, response);
   final pairing = NearbyPairing.fromValues(response['pair'], response['key']);
   if (pairing == null || response['proxyPort'] is! int) throw _invalidResponse;
@@ -211,8 +222,10 @@ Future<String?> _request(
   String? code,
   Map<String, String>? query,
   Duration timeout = const Duration(seconds: 8),
+  HttpClient? transport,
 }) async {
-  final client = HttpClient()
+  final approval = action == 'proxy-pair';
+  final client = (transport ?? HttpClient())
     ..connectionTimeout = const Duration(seconds: 5)
     ..findProxy = (_) => 'DIRECT';
   try {
@@ -225,7 +238,7 @@ Future<String?> _request(
     );
     return await (() async {
       final request = await client.openUrl(
-        code == null ? 'GET' : 'POST',
+        code == null && !approval ? 'GET' : 'POST',
         endpoint,
       );
       request.followRedirects = false;
@@ -235,6 +248,9 @@ Future<String?> _request(
       }
       final response = await request.close();
       final status = response.statusCode;
+      if (approval && status != HttpStatus.ok) {
+        throw _proxyApprovalError(status);
+      }
       if (code == null &&
           (status == HttpStatus.unauthorized ||
               status == HttpStatus.notFound)) {
@@ -276,6 +292,26 @@ Future<String?> _request(
       '无法连接。请确认设备在同一 Wi-Fi，且对方已开启共享。',
     );
   } finally {
-    client.close(force: true);
+    if (transport == null) client.close(force: true);
   }
 }
+
+StorageException _proxyApprovalError(int status) => switch (status) {
+  HttpStatus.forbidden => const StorageException(
+    EmbyErrorKind.forbidden,
+    '共享电脑拒绝了这次连接。',
+  ),
+  HttpStatus.requestTimeout => const StorageException(
+    EmbyErrorKind.timeout,
+    '等待电脑确认超时，请重新选择代理设备。',
+  ),
+  HttpStatus.tooManyRequests => const StorageException(
+    EmbyErrorKind.network,
+    '共享电脑的待处理请求过多，请稍后重试。',
+  ),
+  HttpStatus.notFound => const StorageException(
+    EmbyErrorKind.invalidResponse,
+    '请更新共享电脑的 Maokai，再重新连接。',
+  ),
+  _ => _invalidResponse,
+};

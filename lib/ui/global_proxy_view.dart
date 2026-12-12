@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:io';
 
 import 'package:flutter/services.dart';
@@ -9,7 +10,6 @@ import '../nearby/discovery.dart';
 import '../nearby/pairing.dart';
 import '../nearby/pairing_store.dart';
 import '../nearby/proxy_sharing.dart';
-import '../nearby/share_server.dart';
 import '../network/global_proxy.dart';
 import '../storage/storage_models.dart';
 import 'tv_field_editor.dart';
@@ -214,27 +214,12 @@ class _GlobalProxyPageState extends State<GlobalProxyPage> {
         ),
       );
       if (!mounted || device == null || device.id == _device?.device.id) return;
-      final code = await showDialog<String>(
+      final pair = await showDialog<PairedNearbyProxy>(
         context: context,
-        builder: (_) => TvFieldEditor(
-          label: '输入电脑上显示的连接码',
-          initial: '',
-          hint: '8 位连接码',
-          secret: false,
-          keyboard: TextInputType.number,
-          inputFormatters: [
-            FilteringTextInputFormatter.digitsOnly,
-            LengthLimitingTextInputFormatter(nearbyCodeLength),
-          ],
-        ),
+        builder: (_) =>
+            _ProxyApprovalDialog(device: device, television: widget.television),
       );
-      if (!mounted || code == null) return;
-      if (code.length != nearbyCodeLength) {
-        setState(() => _error = '请输入 8 位连接码。');
-        return;
-      }
-      final pair = await pairNearbyProxy(device, code);
-      if (!mounted) return;
+      if (!mounted || pair == null) return;
       setState(() {
         _device = pair.saved;
         _nearbyPort = pair.port;
@@ -412,6 +397,61 @@ class _GlobalProxyPageState extends State<GlobalProxyPage> {
   );
 }
 
+class _ProxyApprovalDialog extends StatefulWidget {
+  const _ProxyApprovalDialog({required this.device, required this.television});
+
+  final NearbyDevice device;
+  final bool television;
+
+  @override
+  State<_ProxyApprovalDialog> createState() => _ProxyApprovalDialogState();
+}
+
+class _ProxyApprovalDialogState extends State<_ProxyApprovalDialog> {
+  final _client = HttpClient();
+  String? _error;
+
+  @override
+  void initState() {
+    super.initState();
+    unawaited(_connect());
+  }
+
+  Future<void> _connect() async {
+    try {
+      final pair = await pairNearbyProxy(
+        widget.device,
+        kind: NearbyDeviceKind.current(television: widget.television),
+        client: _client,
+      );
+      if (mounted && ModalRoute.of(context)?.isCurrent == true) {
+        Navigator.of(context).pop(pair);
+      }
+    } on StorageException catch (error) {
+      if (mounted) setState(() => _error = error.message);
+    }
+  }
+
+  @override
+  void dispose() {
+    _client.close(force: true);
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) => AlertDialog(
+    title: Text(nearbyProxyLabel(widget.device)),
+    content: Text(_error ?? '请在共享电脑的「全局 HTTP 代理 → 共享本机代理地址」下，点这次连接请求的「允许」。'),
+    actions: [
+      TextButton(
+        autofocus: widget.television,
+        onPressed: () => Navigator.of(context).pop(),
+        child: Text(_error == null ? '取消' : '关闭'),
+      ),
+    ],
+  );
+}
+
 class _ProxySharingPanel extends StatelessWidget {
   const _ProxySharingPanel();
 
@@ -475,12 +515,29 @@ class _ProxySharingPanel extends StatelessWidget {
             ListTile(
               contentPadding: EdgeInsets.zero,
               title: Text('端口 $port'),
-              subtitle: Text(switch (sharing.code) {
-                final code? => '${sharing.name} · 连接码 $code',
-                null => '正在等待可用的局域网连接',
-              }),
+              subtitle: Text(sharing.online ? sharing.name! : '正在等待可用的局域网连接'),
               trailing: const Icon(Icons.edit_outlined),
               onTap: () => _setPort(context, sharing),
+            ),
+          for (final request in sharing.requests)
+            ListTile(
+              contentPadding: EdgeInsets.zero,
+              title: Text('${request.kind.label} 请求使用代理'),
+              subtitle: Text(request.address.address),
+              trailing: Row(
+                mainAxisSize: MainAxisSize.min,
+                spacing: 6,
+                children: [
+                  TextButton(
+                    onPressed: () => sharing.decide(request, allowed: false),
+                    child: const Text('拒绝'),
+                  ),
+                  FilledButton(
+                    onPressed: () => sharing.decide(request, allowed: true),
+                    child: const Text('允许'),
+                  ),
+                ],
+              ),
             ),
         ],
       ),

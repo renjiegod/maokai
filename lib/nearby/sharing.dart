@@ -47,11 +47,8 @@ class NearbySharing extends ChangeNotifier {
   bool get busy => _busy;
   String? get error => _error;
 
-  NearbyDeviceKind get _kind => switch (Platform.operatingSystem) {
-    'macos' => NearbyDeviceKind.mac,
-    'windows' => NearbyDeviceKind.windows,
-    _ => appFlavor == 'tv' ? NearbyDeviceKind.tv : NearbyDeviceKind.phone,
-  };
+  NearbyDeviceKind get _kind =>
+      NearbyDeviceKind.current(television: appFlavor == 'tv');
 
   void _changed() {
     if (!_disposed) notifyListeners();

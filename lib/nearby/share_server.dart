@@ -18,6 +18,20 @@ const nearbyRoot = '/maokai-nearby/v1';
 const nearbyUser = 'maokai';
 const nearbyCodeLength = 8;
 
+const nearbyProxyApprovalTimeout = Duration(minutes: 1);
+
+class NearbyProxyRequest {
+  NearbyProxyRequest._(this.kind, this.address);
+
+  final NearbyDeviceKind kind;
+  final InternetAddress address;
+  final _decision = Completer<bool?>();
+
+  void _finish(bool allowed) {
+    if (!_decision.isCompleted) _decision.complete(allowed);
+  }
+}
+
 /// Serves the explicitly selected files or folder. A short-lived code exchanges
 /// for a session password so incorrect codes cannot interrupt a valid stream.
 class NearbyShareServer {
@@ -26,10 +40,11 @@ class NearbyShareServer {
     this._root,
     this._identity,
     this._proxyPort,
-    this.code,
+    this._videoCode,
+    this._onProxyRequestsChanged,
   );
 
-  static String newCode() => Random.secure()
+  static String _newCode() => Random.secure()
       .nextInt(100000000)
       .toString()
       .padLeft(nearbyCodeLength, '0');
@@ -38,7 +53,10 @@ class NearbyShareServer {
   final SharedFolder? _root;
   final int? _proxyPort;
   final NearbyShareIdentity? _identity;
-  final String code;
+  final String? _videoCode;
+  final void Function()? _onProxyRequestsChanged;
+  final _proxyRequests = <InternetAddress, NearbyProxyRequest>{};
+  bool _closed = false;
   final _clock = Stopwatch()..start();
   final _password = const Uuid().v4();
   final _session = newNearbyId();
@@ -47,7 +65,15 @@ class NearbyShareServer {
   var _invalidCodes = 0;
   var _retryAfter = Duration.zero;
 
+  String get code => _videoCode!;
   int get port => _servers.first.port;
+  List<NearbyProxyRequest> get proxyRequests =>
+      List.unmodifiable(_proxyRequests.values);
+
+  void decideProxyRequest(NearbyProxyRequest request, {required bool allowed}) {
+    if (_proxyRequests[request.address] == request) request._finish(allowed);
+  }
+
   String? get deviceId => _identity?.id;
   List<String> get endpoints => [
     for (final server in _servers) '${server.address.address}:$port',
@@ -57,21 +83,32 @@ class NearbyShareServer {
     SharedFolder folder,
     List<InternetAddress> addresses, {
     NearbyShareIdentity? identity,
-  }) => _start(addresses, folder: folder, identity: identity, code: newCode());
+  }) => _start(
+    addresses,
+    folder: folder,
+    identity: identity,
+    videoCode: _newCode(),
+  );
 
   static Future<NearbyShareServer> startProxy(
     List<InternetAddress> addresses, {
     required NearbyShareIdentity identity,
     required int proxyPort,
-    required String code,
-  }) => _start(addresses, identity: identity, proxyPort: proxyPort, code: code);
+    required void Function() onRequestsChanged,
+  }) => _start(
+    addresses,
+    identity: identity,
+    proxyPort: proxyPort,
+    onProxyRequestsChanged: onRequestsChanged,
+  );
 
   static Future<NearbyShareServer> _start(
     List<InternetAddress> addresses, {
     SharedFolder? folder,
     NearbyShareIdentity? identity,
     int? proxyPort,
-    required String code,
+    String? videoCode,
+    void Function()? onProxyRequestsChanged,
   }) async {
     final servers = <HttpServer>[];
     for (final address in addresses.toSet()) {
@@ -97,7 +134,8 @@ class NearbyShareServer {
       folder,
       identity,
       proxyPort,
-      code,
+      videoCode,
+      onProxyRequestsChanged,
     );
     for (final server in servers) {
       server.listen(
@@ -108,6 +146,14 @@ class NearbyShareServer {
   }
 
   Future<void> close() async {
+    _closed = true;
+    if (_proxyRequests.isNotEmpty) {
+      for (final request in _proxyRequests.values) {
+        request._finish(false);
+      }
+      _proxyRequests.clear();
+      _onProxyRequestsChanged?.call();
+    }
     await Future.wait(_servers.map((server) => server.close(force: true)));
   }
 
@@ -120,18 +166,23 @@ class NearbyShareServer {
         response.statusCode = HttpStatus.forbidden;
         return;
       }
-      if (request.uri.path == '$nearbyRoot/connect' &&
-          request.method == 'POST') {
-        _connect(request);
-        return;
-      }
       if (request.uri.path == '$nearbyRoot/identity' &&
           request.method == 'GET') {
         _describe(request, host);
         return;
       }
-      if (_proxyPort != null) {
-        response.statusCode = HttpStatus.notFound;
+      if (_proxyPort case final proxyPort?) {
+        if (request.uri.path == '$nearbyRoot/proxy-pair' &&
+            request.method == 'POST') {
+          await _pairProxy(request, peer, proxyPort);
+        } else {
+          response.statusCode = HttpStatus.notFound;
+        }
+        return;
+      }
+      if (request.uri.path == '$nearbyRoot/connect' &&
+          request.method == 'POST') {
+        _connect(request);
         return;
       }
       if (!_authorized(
@@ -205,26 +256,78 @@ class NearbyShareServer {
     final identity = _identity;
     if (identity != null &&
         request.headers.value(HttpHeaders.acceptHeader) == 'application/json') {
-      final pairing = identity.pairing(newNearbyId());
-      response.headers.contentType = ContentType.json;
-      response.write(
-        jsonEncode({
-          'id': identity.id,
-          'kind': identity.kind.name,
-          'pair': pairing.id,
-          'key': pairing.key,
-          if (_proxyPort == null) 'password': _password,
-          'proxyPort': ?_proxyPort,
-        }),
-      );
-      return;
-    }
-    if (_proxyPort != null) {
-      response.statusCode = HttpStatus.notAcceptable;
+      _writePairing(response, identity, password: _password);
       return;
     }
     response.headers.contentType = ContentType.text;
     response.write(_password);
+  }
+
+  Future<void> _pairProxy(
+    HttpRequest request,
+    InternetAddress peer,
+    int port,
+  ) async {
+    final response = request.response;
+    final kind = NearbyDeviceKind.fromName(
+      request.uri.queryParameters['kind'] ?? '',
+    );
+    if (kind == null || _closed) {
+      response.statusCode = HttpStatus.badRequest;
+      return;
+    }
+    if (_proxyRequests.length >= 8 && !_proxyRequests.containsKey(peer)) {
+      response.statusCode = HttpStatus.tooManyRequests;
+      return;
+    }
+
+    // A newer attempt from this device replaces a cancelled or stale request.
+    final pending = NearbyProxyRequest._(kind, peer);
+    _proxyRequests[peer]?._finish(false);
+    _proxyRequests[peer] = pending;
+    _onProxyRequestsChanged?.call();
+
+    unawaited(
+      response.done.then<void>(
+        (_) => pending._finish(false),
+        onError: (Object _) => pending._finish(false),
+      ),
+    );
+    final allowed = await pending._decision.future.timeout(
+      nearbyProxyApprovalTimeout,
+      onTimeout: () => null,
+    );
+    if (_proxyRequests[peer] == pending) {
+      _proxyRequests.remove(peer);
+      _onProxyRequestsChanged?.call();
+    }
+    if (allowed == null) {
+      response.statusCode = HttpStatus.requestTimeout;
+    } else if (!allowed || _closed) {
+      response.statusCode = HttpStatus.forbidden;
+    } else {
+      _writePairing(response, _identity!, proxyPort: port);
+    }
+  }
+
+  void _writePairing(
+    HttpResponse response,
+    NearbyShareIdentity identity, {
+    String? password,
+    int? proxyPort,
+  }) {
+    final pairing = identity.pairing(newNearbyId());
+    response.headers.contentType = ContentType.json;
+    response.write(
+      jsonEncode({
+        'id': identity.id,
+        'kind': identity.kind.name,
+        'pair': pairing.id,
+        'key': pairing.key,
+        'password': ?password,
+        'proxyPort': ?proxyPort,
+      }),
+    );
   }
 
   void _describe(HttpRequest request, String host) {

@@ -21,22 +21,25 @@ class NearbyProxySharing extends ChangeNotifier {
 
   late final _preferences = SharedPreferencesAsync();
   final _pairings = NearbyPairingStore();
-  final _kind = Platform.isMacOS
-      ? NearbyDeviceKind.mac
-      : NearbyDeviceKind.windows;
+  final _kind = NearbyDeviceKind.current(television: false);
   NearbyShareIdentity? _identity;
   NearbyShareServer? _server;
   NearbyAnnouncement? _announcement;
   List<InternetAddress> _boundAddresses = const [];
   Timer? _timer;
   Future<void> _work = Future.value();
-  String? _code;
   int? _port;
   bool _loaded = false;
 
   int? get port => _port;
   bool get loaded => _loaded;
-  String? get code => _announcement == null ? null : _code;
+  bool get online => _announcement != null;
+  List<NearbyProxyRequest> get requests => _server?.proxyRequests ?? const [];
+
+  void decide(NearbyProxyRequest request, {required bool allowed}) {
+    _server?.decideProxyRequest(request, allowed: allowed);
+  }
+
   String? get name {
     final id = _identity?.id;
     return id == null
@@ -68,7 +71,6 @@ class NearbyProxySharing extends ChangeNotifier {
     }
     await _close();
     _port = port;
-    _code = port == null ? null : NearbyShareServer.newCode();
     notifyListeners();
     _schedule();
     await _refresh();
@@ -102,7 +104,7 @@ class NearbyProxySharing extends ChangeNotifier {
           addresses,
           identity: identity,
           proxyPort: port,
-          code: _code ??= NearbyShareServer.newCode(),
+          onRequestsChanged: notifyListeners,
         );
         _announcement = await NearbyAnnouncement.start(
           port: server.port,

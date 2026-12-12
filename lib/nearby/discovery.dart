@@ -28,6 +28,13 @@ enum NearbyDeviceKind {
 
   final String label;
 
+  static NearbyDeviceKind current({required bool television}) =>
+      switch (Platform.operatingSystem) {
+        'macos' => mac,
+        'windows' => windows,
+        _ => television ? tv : phone,
+      };
+
   static NearbyDeviceKind? fromName(String value) =>
       values.where((kind) => kind.name == value).firstOrNull;
 }
