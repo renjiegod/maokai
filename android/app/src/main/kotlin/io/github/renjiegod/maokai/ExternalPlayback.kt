@@ -42,10 +42,13 @@ internal fun Activity.closeExternalPlayback() {
 @Suppress("DEPRECATION")
 internal fun Activity.externalPlayers(): Map<String, String> {
     val probe = Intent(Intent.ACTION_VIEW).setDataAndType(Uri.parse("http://127.0.0.1/stream"), "video/*")
+    // MATCH_DEFAULT_ONLY can resolve HTTP solely to the framework stub.
+    // Query all, then require the default category on the matching filter.
     return packageManager.queryIntentActivities(
-        probe, PackageManager.MATCH_DEFAULT_ONLY or PackageManager.MATCH_ALL,
+        probe, PackageManager.GET_RESOLVED_FILTER,
     ).filter {
-        it.activityInfo.exported && it.activityInfo.packageName != "com.android.tv.frameworkpackagestubs"
+        it.filter?.hasCategory(Intent.CATEGORY_DEFAULT) == true &&
+            it.activityInfo.exported && it.activityInfo.packageName != "com.android.tv.frameworkpackagestubs"
     }.distinctBy { it.activityInfo.packageName }.associate {
         ComponentName(it.activityInfo.packageName, it.activityInfo.name).flattenToString() to
             it.loadLabel(packageManager).toString()
