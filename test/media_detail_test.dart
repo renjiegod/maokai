@@ -316,6 +316,8 @@ void main() {
     expect(find.text('73%'), findsOneWidget);
     expect(find.text('2 小时 49 分钟'), findsOneWidget);
     expect(find.textContaining('结束'), findsOneWidget);
+    expect(find.widgetWithText(MetaPill, '4K'), findsOneWidget);
+    expect(find.widgetWithText(MetaPill, '3840×2160'), findsOneWidget);
     expect(find.text('我们终将找到答案'), findsOneWidget);
     expect(find.text('演职员'), findsOneWidget);
     expect(find.text('导演 / 编剧'), findsOneWidget);
@@ -1002,6 +1004,16 @@ void main() {
       ),
       '1080p',
     );
+    expect(resolutionLabelForSize(2560, 1440), '2K');
+    expect(resolutionLabelForSize(1280, 720), '720p');
+    expect(resolutionLabelForSize(640, 480), '480p');
+    expect(resolutionLabelForSize(0, 0), isNull);
+    expect(resolutionDimensionsForSize(3840, 2160), '3840×2160');
+    expect(resolutionDimensionsForSize(3840, 0), isNull);
+    expect(resolutionSummaryForSize(3840, 2160), '4K (3840×2160)');
+    expect(resolutionSummaryForSize(1920, 804), '1080p (1920×804)');
+    expect(resolutionSummaryForSize(0, 720), '720p');
+    expect(resolutionSummaryForSize(null, null), isNull);
     expect(
       dynamicRangeLabel(
         const EmbyMediaStream(index: 0, type: 'Video', videoRange: 'SDR'),
@@ -1039,5 +1051,101 @@ void main() {
     );
     expect(languageName('jpn'), '日语');
     expect(languageName('und'), isNull);
+  });
+
+  testWidgets('detail header updates resolution across versions', (
+    tester,
+  ) async {
+    const multiVersionFilm = EmbyItem(
+      id: 'multi',
+      name: '双版本影片',
+      type: 'Movie',
+      mediaSources: [
+        EmbyMediaSource(
+          id: 'uhd',
+          name: '4K Remux',
+          streams: [
+            EmbyMediaStream(
+              index: 0,
+              type: 'Video',
+              codec: 'hevc',
+              width: 3840,
+              height: 2160,
+            ),
+          ],
+        ),
+        EmbyMediaSource(
+          id: 'hd',
+          name: '1080p WebDL',
+          streams: [
+            EmbyMediaStream(
+              index: 0,
+              type: 'Video',
+              codec: 'h264',
+              width: 1920,
+              height: 1080,
+            ),
+          ],
+        ),
+      ],
+    );
+    await _open(tester, multiVersionFilm);
+
+    expect(find.widgetWithText(MetaPill, '4K'), findsOneWidget);
+    expect(find.widgetWithText(MetaPill, '3840×2160'), findsOneWidget);
+
+    await tester.tap(find.text('选择版本'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.textContaining('1080p WebDL'));
+    await tester.pumpAndSettle();
+
+    expect(find.widgetWithText(MetaPill, '1080p'), findsOneWidget);
+    expect(find.widgetWithText(MetaPill, '1920×1080'), findsOneWidget);
+    expect(find.widgetWithText(MetaPill, '4K'), findsNothing);
+  });
+
+  testWidgets('episode rows show resolution when media sources include it', (
+    tester,
+  ) async {
+    const series = EmbyItem(id: 'series-res', name: '高画质剧集', type: 'Series');
+    const episodeWithRes = EmbyItem(
+      id: 'ep-uhd',
+      name: '第一话',
+      type: 'Episode',
+      seriesId: 'series-res',
+      seasonId: 'season-1',
+      seasonNumber: 1,
+      episodeNumber: 1,
+      runtimeTicks: 27000000000,
+      mediaSources: [
+        EmbyMediaSource(
+          id: 'ep-source',
+          streams: [
+            EmbyMediaStream(
+              index: 0,
+              type: 'Video',
+              width: 3840,
+              height: 2160,
+            ),
+          ],
+        ),
+      ],
+    );
+    await _open(
+      tester,
+      series,
+      setup: (api) {
+        api.seasonItems = const [
+          EmbyItem(
+            id: 'season-1',
+            name: '第 1 季',
+            type: 'Season',
+            seasonNumber: 1,
+          ),
+        ];
+        api.episodeItems = const [episodeWithRes];
+      },
+    );
+    expect(find.text('45 分钟 · 4K'), findsOneWidget);
   });
 }

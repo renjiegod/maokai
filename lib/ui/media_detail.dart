@@ -1014,7 +1014,7 @@ class _MediaDetailPageState extends State<MediaDetailPage> {
           spacing: 14,
           runSpacing: 6,
           crossAxisAlignment: WrapCrossAlignment.center,
-          children: _meta(item, canResume),
+          children: _meta(item, source, canResume),
         ),
         _ratingBadges(item, douban, imdb),
         if (item.tagline?.isNotEmpty == true) ...[
@@ -1202,7 +1202,7 @@ class _MediaDetailPageState extends State<MediaDetailPage> {
     );
   }
 
-  List<Widget> _meta(EmbyItem item, bool canResume) {
+  List<Widget> _meta(EmbyItem item, EmbyMediaSource? source, bool canResume) {
     final runtime = item.runtimeTicks ?? 0;
     final rating = item.communityRating;
     final critic = item.criticRating;
@@ -1214,6 +1214,9 @@ class _MediaDetailPageState extends State<MediaDetailPage> {
         : runtime;
     final year = item.productionYear ?? item.premiereDate?.toUtc().year;
     final endYear = item.endDate?.toUtc().year;
+    final video = source?.video;
+    final resolution = item.isPlayable ? resolutionLabel(video) : null;
+    final dimensions = item.isPlayable ? resolutionDimensions(video) : null;
     return [
       if (item.type == 'Episode' && item.premiereDate != null)
         MetaPill(label: dateLabel(item.premiereDate!))
@@ -1248,6 +1251,14 @@ class _MediaDetailPageState extends State<MediaDetailPage> {
             label: endTimeLabel(Duration(microseconds: remaining ~/ 10)),
           ),
       ],
+      if (resolution != null)
+        MetaPill(
+          label: resolution,
+          outlined: true,
+          semanticLabel: '分辨率 $resolution',
+        ),
+      if (dimensions != null)
+        MetaPill(label: dimensions, semanticLabel: '像素分辨率 $dimensions'),
       if (item.type == 'Series') ...[
         if (item.status == 'Continuing')
           const MetaPill(label: '连载中')
@@ -1598,9 +1609,11 @@ class _EpisodeRow extends StatelessWidget {
     final runtime = item.runtimeTicks ?? 0;
     final position = item.userData.positionTicks;
     final played = item.userData.played;
+    final resolution = resolutionLabel(item.mediaSources.firstOrNull?.video);
     final meta = [
       if (item.premiereDate != null) dateLabel(item.premiereDate!),
       if (runtime >= 600000000) runtimeLabel(runtime),
+      ?resolution,
       if (played)
         '已观看'
       else if (position > 0 && runtime > 0)

@@ -18,6 +18,7 @@ import '../subtitles/subtitle_style_panel.dart';
 import '../ui/app_controller.dart';
 import '../ui/connection_routes.dart';
 import '../ui/dlna_view.dart';
+import '../ui/media_info.dart';
 import '../ui/widgets.dart';
 import 'anime4k_view.dart';
 import 'decoder_recovery.dart';
@@ -859,45 +860,77 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
     }
   }
 
-  void _info() {
+  ({int? width, int? height}) _playbackVideoSize() {
+    final state = _player.snapshot;
+    if ((state.videoWidth ?? 0) > 0 && (state.videoHeight ?? 0) > 0) {
+      return (width: state.videoWidth, height: state.videoHeight);
+    }
+    final sourceVideo = _player.plan?.source.video;
+    if ((sourceVideo?.width ?? 0) > 0 || (sourceVideo?.height ?? 0) > 0) {
+      return (width: sourceVideo?.width, height: sourceVideo?.height);
+    }
+    return (width: null, height: null);
+  }
+
+  String _playbackInfoBadge(PlaybackPlan plan) {
+    final size = _playbackVideoSize();
+    final resolution = resolutionLabelForSize(size.width, size.height);
+    return [?resolution, plan.mode.label].join(' · ');
+  }
+
+  List<String> _playbackInfoLines() {
     final state = _player.snapshot;
     final plan = _player.plan;
+    final liveResolution = resolutionSummaryForSize(
+      state.videoWidth,
+      state.videoHeight,
+    );
+    final sourceVideo = plan?.source.video;
+    final sourceResolution = resolutionSummaryForSize(
+      sourceVideo?.width,
+      sourceVideo?.height,
+    );
+    final resolution = liveResolution ?? sourceResolution;
+    return [
+      if (plan != null) '方式  ${plan.mode.label}',
+      if (resolution != null) '分辨率  $resolution',
+      if (liveResolution != null &&
+          sourceResolution != null &&
+          liveResolution != sourceResolution)
+        '片源分辨率  $sourceResolution',
+      if (plan?.source.container case final String format) '容器  $format',
+      if (state.videoCodec case final String codec) '视频  $codec',
+      if (state.audioCodec case final String codec) '音频  $codec',
+      if (state.hardwareDecoder case final String decoder) '视频解码  $decoder',
+      if (state.audioDecoder case final String decoder) '音频解码  $decoder',
+      if (state.tunneling case final bool enabled when _tv)
+        '隧道播放  ${enabled ? "已启用" : "未启用"}',
+      if (state.droppedFrames case final int frames) '丢帧  $frames',
+      if (_player.firstFrameMilliseconds case final int ms) '首帧  $ms ms',
+      if (plan?.reason case final String reason)
+        if (RegExp(r'^[a-zA-Z0-9 _,]+$').hasMatch(reason)) '转码原因  $reason',
+      if (_hasEmbySession) '线路  ${connectionRouteLabel(_player.account.route)}',
+    ];
+  }
+
+  void _info() {
     _dialogOpen = true;
     _updateHideTimer();
     unawaited(
       showDialog<void>(
         context: context,
-        builder: (context) => AlertDialog(
-          title: const Text('播放信息'),
-          content: Text(
-            [
-              if (plan != null) '方式  ${plan.mode.label}',
-              if (plan?.source.container case final String format)
-                '容器  $format',
-              if (state.videoCodec case final String codec) '视频  $codec',
-              if (state.audioCodec case final String codec) '音频  $codec',
-              if (state.hardwareDecoder case final String decoder)
-                '视频解码  $decoder',
-              if (state.audioDecoder case final String decoder)
-                '音频解码  $decoder',
-              if (state.tunneling case final bool enabled when _tv)
-                '隧道播放  ${enabled ? "已启用" : "未启用"}',
-              if (state.droppedFrames case final int frames) '丢帧  $frames',
-              if (_player.firstFrameMilliseconds case final int ms)
-                '首帧  $ms ms',
-              if (plan?.reason case final String reason)
-                if (RegExp(r'^[a-zA-Z0-9 _,]+$').hasMatch(reason))
-                  '转码原因  $reason',
-              if (_hasEmbySession)
-                '线路  ${connectionRouteLabel(_player.account.route)}',
-            ].join('\n'),
+        builder: (context) => ListenableBuilder(
+          listenable: _player,
+          builder: (context, _) => AlertDialog(
+            title: const Text('播放信息'),
+            content: Text(_playbackInfoLines().join('\n')),
+            actions: [
+              TextButton(
+                onPressed: () => Navigator.pop(context),
+                child: const Text('关闭'),
+              ),
+            ],
           ),
-          actions: [
-            TextButton(
-              onPressed: () => Navigator.pop(context),
-              child: const Text('关闭'),
-            ),
-          ],
         ),
       ).whenComplete(() {
         _dialogOpen = false;
@@ -1412,7 +1445,7 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
                                 if (_player.plan case final PlaybackPlan plan)
                                   TextButton(
                                     onPressed: _info,
-                                    child: Text(plan.mode.label),
+                                    child: Text(_playbackInfoBadge(plan)),
                                   ),
                                 if (_hasEmbySession) ...[
                                   if (!_tv)

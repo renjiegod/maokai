@@ -192,17 +192,40 @@ class _StreamGroup extends StatelessWidget {
   );
 }
 
+/// 4K, 2K, 1080p, 720p or the height, from the larger of width and height so
+/// cropped widescreen films still count as 4K or 1080p.
+String? resolutionLabelForSize(int? width, int? height) {
+  final w = width ?? 0;
+  final h = height ?? 0;
+  if (w <= 0 && h <= 0) return null;
+  if (w >= 3200 || h >= 2000) return '4K';
+  if (w >= 2400 || h >= 1400) return '2K';
+  if (w >= 1800 || h >= 1000) return '1080p';
+  if (w >= 1200 || h >= 700) return '720p';
+  return h > 0 ? '${h}p' : 'SD';
+}
+
 /// 4K, 1080p, 720p or the height, from the larger of width and height so
 /// cropped widescreen films still count as 4K or 1080p.
-String? resolutionLabel(EmbyMediaStream? video) {
-  final width = video?.width ?? 0;
-  final height = video?.height ?? 0;
-  if (width <= 0 && height <= 0) return null;
-  if (width >= 3200 || height >= 2000) return '4K';
-  if (width >= 2400 || height >= 1400) return '2K';
-  if (width >= 1800 || height >= 1000) return '1080p';
-  if (width >= 1200 || height >= 700) return '720p';
-  return height > 0 ? '${height}p' : 'SD';
+String? resolutionLabel(EmbyMediaStream? video) =>
+    resolutionLabelForSize(video?.width, video?.height);
+
+/// Exact pixel dimensions when both width and height are known, e.g. `3840×2160`.
+String? resolutionDimensionsForSize(int? width, int? height) {
+  if (width == null || width <= 0 || height == null || height <= 0) return null;
+  return '$width×$height';
+}
+
+/// Exact pixel dimensions of [video], e.g. `3840×2160`.
+String? resolutionDimensions(EmbyMediaStream? video) =>
+    resolutionDimensionsForSize(video?.width, video?.height);
+
+/// Tier label with exact pixel dimensions when known, e.g. `4K (3840×2160)`.
+String? resolutionSummaryForSize(int? width, int? height) {
+  final label = resolutionLabelForSize(width, height);
+  if (label == null) return null;
+  final dimensions = resolutionDimensionsForSize(width, height);
+  return dimensions == null ? label : '$label ($dimensions)';
 }
 
 /// Dolby Vision, HDR10+, HDR10, HLG or HDR. SDR returns null.
@@ -239,12 +262,10 @@ String? bitrateLabel(int? bitsPerSecond) {
 }
 
 String videoDescription(EmbyMediaStream video) {
-  final width = video.width;
-  final height = video.height;
   final rate = video.frameRate;
   return [
     [?_codec(video.codec), ?video.profile].join(' '),
-    if (width != null && height != null) '$width×$height',
+    ?resolutionDimensions(video),
     if (rate != null && rate > 0)
       '${rate.toStringAsFixed(rate == rate.roundToDouble() ? 0 : 3)} fps',
     ?dynamicRangeLabel(video),

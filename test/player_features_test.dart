@@ -665,6 +665,94 @@ void main() {
     await tester.pump(const Duration(seconds: 1));
     expect(volumes.every((value) => value > 0.5), isTrue);
   });
+
+  testWidgets('player bar and playback info dialog show video resolution', (
+    tester,
+  ) async {
+    final transport = _Transport(
+      source: const {
+        'Id': 'source-4k',
+        'Container': 'mkv',
+        'SupportsDirectPlay': true,
+        'MediaStreams': [
+          {
+            'Index': 0,
+            'Type': 'Video',
+            'Codec': 'hevc',
+            'Width': 3840,
+            'Height': 2160,
+          },
+        ],
+      },
+    );
+    final engine = _Engine();
+    final app = AppController(EmbyApi(transport: transport), _Store())
+      ..account = account
+      ..accounts = [account];
+    addTearDown(app.dispose);
+    await tester.pumpWidget(
+      MaterialApp(
+        home: PlayerPage(
+          controller: app,
+          account: account,
+          item: episode(1),
+          originalOnly: true,
+          resume: false,
+          engine: engine,
+        ),
+      ),
+    );
+    await tester.pump();
+    final open = engine.opens.single;
+    // Before live video dimensions arrive, fall back to source metadata.
+    expect(find.text('4K · 原画'), findsOneWidget);
+
+    await tester.tap(find.text('4K · 原画'));
+    await tester.pumpAndSettle();
+    expect(find.text('播放信息'), findsOneWidget);
+    expect(find.textContaining('分辨率  4K (3840×2160)'), findsOneWidget);
+    expect(find.textContaining('片源分辨率'), findsNothing);
+
+    // Matching live dimensions do not duplicate the source resolution row.
+    engine.events.add(
+      PlayerSnapshot(
+        generation: open.generation,
+        state: EngineState.paused,
+        position: const Duration(seconds: 5),
+        duration: const Duration(minutes: 24),
+        seekable: true,
+        firstFrame: true,
+        videoWidth: 3840,
+        videoHeight: 2160,
+        videoCodec: 'hevc',
+      ),
+    );
+    await tester.pump();
+    expect(find.textContaining('分辨率  4K (3840×2160)'), findsOneWidget);
+    expect(find.textContaining('片源分辨率'), findsNothing);
+
+    // Different live dimensions update the dialog and top bar badge.
+    engine.events.add(
+      PlayerSnapshot(
+        generation: open.generation,
+        state: EngineState.paused,
+        position: const Duration(seconds: 6),
+        duration: const Duration(minutes: 24),
+        seekable: true,
+        firstFrame: true,
+        videoWidth: 1920,
+        videoHeight: 1080,
+        videoCodec: 'h264',
+      ),
+    );
+    await tester.pump();
+    expect(find.textContaining('分辨率  1080p (1920×1080)'), findsOneWidget);
+    expect(find.textContaining('片源分辨率  4K (3840×2160)'), findsOneWidget);
+
+    await tester.tap(find.text('关闭'));
+    await tester.pumpAndSettle();
+    expect(find.text('1080p · 原画'), findsOneWidget);
+  });
 }
 
 class _Harness {

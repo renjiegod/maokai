@@ -83,6 +83,8 @@ class PlayerSnapshot {
     this.errorStatus,
     this.errorDetails = const {},
     this.errorStack,
+    this.videoWidth,
+    this.videoHeight,
     this.videoCodec,
     this.audioCodec,
     this.droppedFrames,
@@ -107,6 +109,8 @@ class PlayerSnapshot {
   final int? errorStatus;
   final Map<String, Object?> errorDetails;
   final StackTrace? errorStack;
+  final int? videoWidth;
+  final int? videoHeight;
   final String? videoCodec;
   final String? audioCodec;
   final int? droppedFrames;

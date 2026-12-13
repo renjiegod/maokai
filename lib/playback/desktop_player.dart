@@ -191,6 +191,8 @@ class MediaKitPlayer extends PlayerEngine {
       _player.stream.tracks,
       _player.stream.track,
       _player.stream.rate,
+      _player.stream.width,
+      _player.stream.height,
     ]) {
       _subscriptions.add(stream.listen((_) => _emit()));
     }
@@ -400,6 +402,8 @@ class MediaKitPlayer extends PlayerEngine {
         speed: state.rate,
         errorCode: failure,
         errorStatus: status,
+        videoWidth: (state.width ?? 0) > 0 ? state.width : null,
+        videoHeight: (state.height ?? 0) > 0 ? state.height : null,
         videoCodec: state.track.video.codec,
         audioCodec: state.track.audio.codec,
         hardwareDecoder: _hardwareDecoder,

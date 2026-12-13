@@ -42,6 +42,10 @@ class AndroidPlayer extends PlayerEngine {
     Duration time(String key) => Duration(
       milliseconds: (data[key] as num?)?.toInt().clamp(0, 1 << 52) ?? 0,
     );
+    int? positiveInt(Object? value) {
+      final number = (value as num?)?.toInt();
+      return number != null && number > 0 ? number : null;
+    }
     _snapshots.add(
       PlayerSnapshot(
         generation: (data['generation'] as int?) ?? _generation,
@@ -58,6 +62,8 @@ class AndroidPlayer extends PlayerEngine {
         errorCode: data['errorCode']?.toString(),
         errorStatus: nativeHttpStatus(data['errorDetails']),
         errorDetails: nativeDiagnosticDetails(data['errorDetails']),
+        videoWidth: positiveInt(data['videoWidth']),
+        videoHeight: positiveInt(data['videoHeight']),
         videoCodec: data['videoCodec'] as String?,
         audioCodec: data['audioCodec'] as String?,
         hardwareDecoder: data['videoDecoder'] as String?,

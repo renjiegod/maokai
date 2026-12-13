@@ -317,6 +317,8 @@ internal class PlayerBridge(
         private var preferredSubtitleId: String? = null
         private var audioCodec: String? = null
         private var videoCodec: String? = null
+        private var videoWidth: Int? = null
+        private var videoHeight: Int? = null
         private var videoDecoder: String? = null
         private var audioDecoder: String? = null
         private var recovery: DecoderRetry? = null
@@ -383,6 +385,8 @@ internal class PlayerBridge(
             droppedFrames = 0
             videoCodec = null
             audioCodec = null
+            videoWidth = null
+            videoHeight = null
             videoDecoder = null
             audioDecoder = null
             if (previous == null) {
@@ -501,6 +505,10 @@ internal class PlayerBridge(
                 ) {
                     if (player !== current) return
                     videoCodec = format.codecs ?: format.sampleMimeType
+                    if (format.width > 0 && format.height > 0) {
+                        videoWidth = format.width
+                        videoHeight = format.height
+                    }
                 }
 
                 override fun onAudioInputFormatChanged(
@@ -606,6 +614,9 @@ internal class PlayerBridge(
                 else -> "paused"
             }
             updateScreenAwake()
+            val size = current.videoSize
+            val currentWidth = size.width.takeIf { it > 0 } ?: videoWidth
+            val currentHeight = size.height.takeIf { it > 0 } ?: videoHeight
             val value = mapOf(
                 "playerId" to id,
                 "generation" to generation,
@@ -624,6 +635,8 @@ internal class PlayerBridge(
                 "errorDetails" to errorDetails,
                 "proxyError" to error?.code?.startsWith("proxy_"),
                 "droppedFrames" to droppedFrames,
+                "videoWidth" to currentWidth,
+                "videoHeight" to currentHeight,
                 "videoCodec" to videoCodec,
                 "audioCodec" to audioCodec,
                 "videoDecoder" to videoDecoder,
