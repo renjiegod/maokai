@@ -1,11 +1,15 @@
 import 'dart:async';
+import 'dart:io';
 
 import 'package:dio/dio.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../emby/emby.dart';
 import '../metadata/ratings.dart';
+import '../network/global_proxy.dart';
 import '../playback/direct_media.dart';
+import '../playback/external_player.dart';
+import '../playback/playback_plan.dart';
 import '../playback/player_page.dart';
 import 'app_controller.dart';
 import 'cloud_view.dart';
@@ -90,6 +94,7 @@ class _MediaDetailPageState extends State<MediaDetailPage> {
   bool? _played;
   bool _updating = false;
   bool _launching = false;
+  final _external = ExternalPlayer();
   String? _version;
   String? _seasonId;
   int _localResumeTicks = 0;
@@ -186,6 +191,7 @@ class _MediaDetailPageState extends State<MediaDetailPage> {
   void dispose() {
     _request?.cancel();
     _extras?.cancel();
+    unawaited(_external.close());
     super.dispose();
   }
 
@@ -321,6 +327,47 @@ class _MediaDetailPageState extends State<MediaDetailPage> {
             ?.id ??
         seasons.firstOrNull?.id;
     return seasons.where((season) => season.id == selected).firstOrNull;
+  }
+
+  // Bypass both built-in engines, even if opening the title crashes the TV.
+  Future<void> _playExternal(EmbyItem item, {String? sourceId}) async {
+    if (_launching) return;
+    _launching = true;
+    final account = _account;
+    try {
+      if (sourceId == null && item.mediaSources.isEmpty) {
+        item = await _api.detail(account, item.id);
+      }
+      if (!mounted) return;
+      sourceId ??= item.mediaSources.firstOrNull?.id;
+      if (sourceId == null || sourceId.isEmpty) {
+        showMessage(context, '没有可供外置播放器打开的媒体版本。');
+        return;
+      }
+      final ticks = item.userData.positionTicks;
+      final opened = await _external.launch(
+        api: _api,
+        account: account,
+        route: globalProxy.routeFor(account.route),
+        itemId: item.id,
+        sourceId: sourceId,
+        position: item.userData.played
+            ? Duration.zero
+            : fromTicks(
+                ticks > 0 || item.id != widget.item.id
+                    ? ticks
+                    : _localResumeTicks,
+              ),
+        stillCurrent: () => mounted && _account.key == account.key,
+      );
+      if (mounted && !opened) {
+        showMessage(context, '未找到可用的外置播放器，请先安装 Kodi、VLC 等播放器。');
+      }
+    } catch (_) {
+      if (mounted) showMessage(context, '无法启动外置播放，请检查播放器和媒体线路。');
+    } finally {
+      _launching = false;
+    }
   }
 
   Future<void> _play(
@@ -535,6 +582,8 @@ class _MediaDetailPageState extends State<MediaDetailPage> {
                   : Icons.check_circle_outline_rounded,
               label: played ? '标为未看' : '标为已看',
             ),
+            if (Platform.isAndroid)
+              (id: 'external', icon: Icons.open_in_new, label: '外置播放器打开原画…'),
             (id: 'details', icon: Icons.info_outline_rounded, label: '查看详情'),
           ].indexed)
             ListTile(
@@ -564,6 +613,8 @@ class _MediaDetailPageState extends State<MediaDetailPage> {
         );
       case 'played':
         await _setPlayed(episode, value: !played);
+      case 'external':
+        await _playExternal(episode);
       case 'details':
         await _open(episode, reload: true);
     }
@@ -1042,6 +1093,13 @@ class _MediaDetailPageState extends State<MediaDetailPage> {
                       onPressed: () => _play(item, resume: false),
                       icon: const Icon(Icons.restart_alt_rounded),
                       label: const Text('从头播放'),
+                    ),
+                  if (Platform.isAndroid)
+                    OutlinedButton.icon(
+                      onPressed: () =>
+                          _playExternal(item, sourceId: source?.id),
+                      icon: const Icon(Icons.open_in_new),
+                      label: const Text('外置播放器打开原画…'),
                     ),
                   if (!widget.television)
                     CastButton(account: _account, item: item),

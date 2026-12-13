@@ -179,6 +179,8 @@ def build_android(flutter, update_flag, stage, receipt, reuse):
                 raise ValueError(f"APK 缺少指定架构的应用文件：{name}")
             if f"lib/{abi}/libmaokai_transcoder.so" not in archive.namelist():
                 raise ValueError(f"APK 缺少指定架构的本机转码器：{name}")
+            if f"lib/{abi}/libffmpegJNI.so" not in archive.namelist():
+                raise ValueError(f"APK 缺少指定架构的 FFmpeg 音频解码器：{name}")
         signing = run(signer, "verify", "--print-certs", apk, capture=True)
         certificate = re.findall(r"certificate SHA-256 digest: ([a-fA-F0-9]{64})", signing)
         if not certificate:

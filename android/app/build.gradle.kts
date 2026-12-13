@@ -40,6 +40,7 @@ android {
         }
     }
 
+    sourceSets["main"].java.srcDir("../third_party/media3_ffmpeg/java")
     sourceSets["main"].jniLibs.srcDir("../../build/transcoder/android")
 
     signingConfigs {
@@ -81,6 +82,7 @@ flutter {
 }
 
 dependencies {
+    compileOnly("org.checkerframework:checker-qual:3.43.0")
     val media3Version = "1.11.1"
     implementation("androidx.media3:media3-exoplayer:$media3Version")
     implementation("androidx.media3:media3-exoplayer-hls:$media3Version")

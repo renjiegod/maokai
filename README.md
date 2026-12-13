@@ -26,6 +26,9 @@
 - **画面比例**：适应画面、填充裁切、拉伸铺满，桌面版和 Android 的 mpv 内核另有强制 16:9 和强制 4:3。切换剧集后保持所选比例。
 - **Anime4K 超分**（mpv）：用 [Anime4K](https://github.com/bloc97/Anime4K) 修复并放大动画画面，适合动画，不适合真人影视。有模式 A、B、C 和快速、高质量两档画质，默认快速，手机和电视建议用快速。在「设置 → 播放 → Anime4K 超分」开启后每次播放自动使用；播放中点工具栏的「Anime4K 超分」可只为当前影片换模式或关闭。电脑版和 Android 的 mpv 内核可用；用 ExoPlayer 播放时按钮提示「需要 mpv 内核」，可直接切换到 mpv 从当前进度继续。超分很吃 GPU，可能掉帧、发热和更耗电；Android 开启时改用复制模式的硬件解码。着色器来自 Anime4K v4.0.1（bloc97，MIT 许可证，见 `assets/anime4k/LICENSE`）。
 - **播放内核**（仅 Android）：在「设置 → 播放 → 播放内核」选择 ExoPlayer（默认）或 mpv。mpv 优先用 MediaCodec 硬件解码，设备不支持时自动改用软件解码，可直接播放 DTS、TrueHD、AV1 等更多格式，并完整渲染 ASS 特效字幕和 PGS 图形字幕；不支持画中画。播放中可点工具栏的「播放内核」只为当前影片切换，从当前进度继续，不改默认设置。ExoPlayer 无法打开或解码片源时，错误提示里有「用 mpv 重试」。
+- **ExoPlayer 解码**（Android）：视频仍由 MediaCodec 播放，优先选择符合片源要求的 HEVC 硬解器。杜比视界按 Media3 识别的兼容基底层回退，Profile 5 不强转 HDR10。音频默认优先系统解码或直通，设备不支持时可用 FFmpeg。播放中在「播放内核」选「ExoPlayer · FFmpeg 音频软解」，可单独用软件解码 E-AC-3（含 JOC）、AC-3、DTS、TrueHD 等音轨并输出 PCM，此时不保留 Atmos 对象音效。点播放页顶部的「原画」等播放方式可查看实际解码器。
+- **隧道播放**（Android TV）：在「播放内核」按本次播放选择，默认关闭。只有音视频轨道和设备均支持时才会生效，实际状态见播放信息。切回普通 ExoPlayer 可退出。网络缓冲依据是否按流量计费、设备内存和堆大小设定。
+- **外置播放器**（Android）：可在 Emby 影片详情、单集更多菜单、播放内核菜单或错误提示中选「外置播放器打开原画…」。播放器须支持 HTTP 视频。Maokai 仅转发本次选定的原画，不向外置应用提供 Emby 令牌。返回 Maokai、关闭页面或满 8 小时后停止转发。是否从当前进度开始取决于外置应用，外置播放进度不会回传，外挂字幕和弹幕也不会随行。
 - **耳机和来电**（Android）：拔出耳机或蓝牙耳机断开时暂停，其他应用开始播放时也会暂停。来电响铃、语音助手等临时占用声音时暂停，结束后自动继续；通知提示音响起时临时调低音量。ExoPlayer 和 mpv 内核表现相同。
 - **倍速**：0.25× 到 3×。
 - **手机手势**（仅 Android 手机）：双击左侧或右侧快退、快进 10 秒，连续双击会累加；双击中间暂停或继续；长按临时 2 倍速；左右滑动拖动进度；左半边上下滑动调节屏幕亮度，退出播放器后恢复系统亮度；右半边上下滑动调节播放器音量（不改系统音量）。
@@ -215,6 +218,7 @@ macOS 版将本机凭据保存在应用沙盒内。升级时，旧版仅存在�
 - **投屏到电视**：在影片详情页点「投放」，或在播放页右上角点投屏图标，选择同一局域网内的 DLNA 设备（电视、盒子等）。投屏控制页可暂停、跳转、调音量和切换剧集，进度会同步到 Emby。
 - **投屏方式**：选择电视前或在投屏控制页可设定。「自动」沿用原线路，直连 HTTP 由电视读取，代理或 HTTPS 经本机转发。「本机转发」让手机或电脑始终通过自己的网络取流，电视通过局域网读取。「本机转码」由发送端实时输出最高 720p、30 fps 的 H.264/AAC MPEG-TS 视频，电视通过局域网读取。跳转时从新位置重新开始转码。需要由 Emby 处理兼容性时，选择「Emby 兼容模式」。本机转发和转码期间请保持 Maokai 在前台运行。
 - **转码器**：正式安装包含独立的 FFmpeg（LGPL 2.1 或更高版本）与 OpenH264（BSD-2-Clause），相应源码与构建脚本在 Release 附件 `Maokai-transcoder-source.zip`。开发构建可先用 `python3 tool/build_transcoder.py macos` 或 `python3 tool/build_transcoder.py android` 准备转码器。Windows 转码器在 Linux 上交叉编译。
+- **Android 音频扩展**：运行 `python3 tool/build_transcoder.py android` 会同时编译 FFmpeg 音频库，附加 `--android-x64` 可包含 x86_64。未准备音频库的开发构建只使用系统解码器。官方 Media3 1.11.1 FFmpeg 音频扩展采用 Apache-2.0，FFmpeg 采用 LGPL 2.1 或更高版本，源码、构建与重新链接说明见同一 Release 的 `Maokai-transcoder-source.zip` 和 [Android 扩展说明](android/third_party/media3_ffmpeg/README.md)。
 - **接收投屏**：在「设置 → 投屏」打开「接收 DLNA 投屏」，手机上支持 DLNA 的视频 App 即可把视频投到这台设备。电视版默认开启，手机和电脑默认关闭。Maokai 需在前台运行才会显示投来的视频。Windows 首次开启时可能弹出防火墙提示，需允许专用网络访问。
 
 [开源调研和技术方案](docs/emby-client-technical-proposal.md)

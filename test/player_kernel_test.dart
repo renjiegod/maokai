@@ -844,6 +844,57 @@ void main() {
   });
 
   group('kernel handoff', () {
+    testWidgets(
+      'TV offers tunneling, external playback and audio-only FFmpeg at the same position',
+      (tester) async {
+        final harness = await _Harness.pump(tester, television: true);
+        await tester.tap(find.byTooltip('播放内核'));
+        await tester.pumpAndSettle();
+        expect(find.text('ExoPlayer · 隧道播放（实验性）'), findsOneWidget);
+        expect(find.text('外置播放器打开原画…'), findsOneWidget);
+        await tester.tap(find.text('ExoPlayer · FFmpeg 音频软解'));
+        await _handOver(tester);
+        final page = tester.widget<PlayerPage>(find.byType(PlayerPage));
+        expect(page.kernel, PlayerKernel.exoplayer);
+        expect(page.exoMode, ExoMode.ffmpeg);
+        expect(page.startPosition, const Duration(minutes: 7));
+        expect(harness.app.playerKernel, PlayerKernel.exoplayer);
+      },
+    );
+
+    testWidgets(
+      'audio retry after a failed transcode reopens the original stream',
+      (tester) async {
+        final harness = await _Harness.pump(tester, originalOnly: false);
+        final engine = harness.engines[PlayerKernel.exoplayer]!;
+        engine.events.add(
+          PlayerSnapshot(
+            generation: engine.opens.single.generation,
+            state: EngineState.error,
+            errorCode: 'decode',
+            errorDetails: const {
+              'component': 'audio',
+              'engineCodeNumber': 4003,
+            },
+          ),
+        );
+        await tester.pumpAndSettle();
+        expect(find.text('外置播放器打开原画…'), findsOneWidget);
+        await tester.tap(find.text('用 FFmpeg 音频软解重试'));
+        await _handOver(tester);
+        final page = tester.widget<PlayerPage>(find.byType(PlayerPage));
+        expect(page.exoMode, ExoMode.ffmpeg);
+        expect(
+          harness.transport.playbackRequests.last['EnableTranscoding'],
+          isFalse,
+        );
+        expect(
+          harness.transport.playbackRequests.last,
+          isNot(contains('MaxStreamingBitrate')),
+        );
+      },
+    );
+
     testWidgets('switching the kernel reopens the title on mpv where it '
         'was, keeping the queue and options but not the default', (
       tester,
@@ -1082,6 +1133,7 @@ class _Harness {
   static Future<_Harness> pump(
     WidgetTester tester, {
     bool android = true,
+    bool television = false,
     bool originalOnly = true,
     bool supportsTranscoding = false,
     bool automaticDecoding = false,
@@ -1126,6 +1178,7 @@ class _Harness {
           resume: false,
           kernel: kernel,
           automaticDecoding: automaticDecoding,
+          television: television,
           engines: factory,
         ),
       ),

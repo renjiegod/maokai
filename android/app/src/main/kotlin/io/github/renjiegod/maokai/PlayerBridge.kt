@@ -28,6 +28,7 @@ import androidx.media3.datasource.DefaultDataSource
 import androidx.media3.datasource.HttpDataSource
 import androidx.media3.datasource.okhttp.OkHttpDataSource
 import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.exoplayer.trackselection.DefaultTrackSelector
 import androidx.media3.exoplayer.analytics.AnalyticsListener
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.media3.session.MediaSession
@@ -116,6 +117,18 @@ internal class PlayerBridge(
 
     override fun onMethodCall(call: MethodCall, result: MethodChannel.Result) {
         try {
+            if (call.method == "openExternal") {
+                result.success(activity.openExternalPlayback(
+                    call.argument<String>("url") ?: throw IllegalArgumentException(),
+                    call.argument<Number>("positionMs")?.toLong() ?: 0,
+                ))
+                return
+            }
+            if (call.method == "closeExternal") {
+                activity.closeExternalPlayback()
+                result.success(null)
+                return
+            }
             if (call.method == "capabilities") {
                 result.success(playbackCapabilities(activity))
                 return
@@ -272,6 +285,7 @@ internal class PlayerBridge(
     }
 
     fun dispose() {
+        activity.closeExternalPlayback()
         setFullscreen(false)
         commands.setMethodCallHandler(null)
         events.setStreamHandler(null)
@@ -298,6 +312,10 @@ internal class PlayerBridge(
         private var preferredSubtitleId: String? = null
         private var audioCodec: String? = null
         private var videoCodec: String? = null
+        private var videoDecoder: String? = null
+        private var audioDecoder: String? = null
+        private var recovery: DecoderRetry? = null
+        private var retryPending = false
         private var mediaSession: MediaSession? = null
         private var resizeMode = AspectRatioFrameLayout.RESIZE_MODE_FIT
         private var subtitleAppearance = SubtitleAppearance()
@@ -317,14 +335,23 @@ internal class PlayerBridge(
             view?.resizeMode = resizeMode
         }
 
-        fun open(call: MethodCall, attempt: Long) {
+        fun open(call: MethodCall, attempt: Long, retry: DecoderRetry? = null) {
+            val previous = player.takeIf { retry != null }
+            val mode = call.argument<String>("exoMode")
+            val preferFfmpeg = mode == "ffmpeg" || retry == DecoderRetry.FFMPEG_AUDIO
+            val tunnel = mode == "tunneling" && retry == null && isTelevision(activity)
+            val exclude = videoDecoder.takeIf { retry == DecoderRetry.OTHER_VIDEO }
+            val previousTracks = previous?.trackSelectionParameters
+            val previousSpeed = previous?.playbackParameters
+            val previousVolume = previous?.volume
             val url = call.argument<String>("url")
             // Downloaded titles open from app storage without an Emby route.
             val route = if (isLocalFile(url)) null else RouteConfig.parse(call.argument<Any>("route"))
             val uri = parseMediaUri(url)
             val headers = call.argument<Map<String, String>>("headers").orEmpty()
-            val position = call.argument<Number>("positionMs")?.toLong()?.coerceAtLeast(0) ?: 0
-            val startPlaying = call.argument<Boolean>("playWhenReady") ?: true
+            val position = previous?.currentPosition?.coerceAtLeast(0)
+                ?: call.argument<Number>("positionMs")?.toLong()?.coerceAtLeast(0) ?: 0
+            val startPlaying = previous?.playWhenReady ?: call.argument<Boolean>("playWhenReady") ?: true
             val subtitles = call.argument<List<Map<String, Any?>>>("subtitles").orEmpty()
                 .map(::subtitleConfiguration)
             val item = MediaItem.Builder()
@@ -337,7 +364,12 @@ internal class PlayerBridge(
             } else {
                 OkHttpDataSource.Factory(clients.client(route)).setDefaultRequestProperties(headers)
             }
+            val selector = DefaultTrackSelector(activity)
+            val builder = ExoPlayer.Builder(activity, PlaybackRenderers(activity, preferFfmpeg, exclude))
+                .setTrackSelector(selector)
+            if (route != null) builder.setLoadControl(streamingLoadControl(activity))
             release()
+            recovery = retry
             generation = attempt
             lastSnapshot = null
             firstFrame = false
@@ -346,11 +378,15 @@ internal class PlayerBridge(
             droppedFrames = 0
             videoCodec = null
             audioCodec = null
-            preferredAudioId = call.argument<String>("audioTrackId")
-            preferredSubtitleId = call.argument<String>("subtitleTrackId")
-            setSubtitleAppearance(SubtitleAppearance.parse(call.argument<Any>("subtitleStyle")))
+            videoDecoder = null
+            audioDecoder = null
+            if (previous == null) {
+                preferredAudioId = call.argument<String>("audioTrackId")
+                preferredSubtitleId = call.argument<String>("subtitleTrackId")
+                setSubtitleAppearance(SubtitleAppearance.parse(call.argument<Any>("subtitleStyle")))
+            }
 
-            val current = ExoPlayer.Builder(activity)
+            val current = builder
                 // Wrapped so that subtitles saved in app storage load from file: URIs.
                 .setMediaSourceFactory(DefaultMediaSourceFactory(DefaultDataSource.Factory(activity, factory)))
                 .setAudioAttributes(
@@ -370,7 +406,10 @@ internal class PlayerBridge(
                 selection.setTrackTypeDisabled(C.TRACK_TYPE_TEXT, true)
                 preferredSubtitleId = null
             }
-            current.trackSelectionParameters = selection.build()
+            current.trackSelectionParameters = previousTracks ?: selection.build()
+            selector.setParameters(selector.buildUponParameters().setTunnelingEnabled(tunnel))
+            previousSpeed?.let { current.playbackParameters = it }
+            previousVolume?.let { current.volume = it }
             current.addListener(object : Player.Listener {
                 override fun onEvents(player: Player, events: Player.Events) {
                     if (this@Session.player !== player) return
@@ -386,6 +425,27 @@ internal class PlayerBridge(
 
                 override fun onPlayerError(failure: PlaybackException) {
                     if (player !== current) return
+                    val next = failure.recovery(
+                        activity, retry != null, current.isTunnelingEnabled, preferFfmpeg, videoDecoder,
+                    )
+                    if (next != null && !retryPending) {
+                        // Never release the player inside its own listener dispatch.
+                        retryPending = true
+                        val fallback = lastSnapshot.orEmpty()
+                        main.post {
+                            if (player !== current) return@post
+                            try {
+                                open(call, attempt, next)
+                            } catch (error: RuntimeException) {
+                                release()
+                                sink?.success(fallback + mapOf(
+                                    "playerId" to id, "generation" to attempt, "state" to "error",
+                                    "errorCode" to "decode", "errorDetails" to error.diagnosticDetails("decoder_retry"),
+                                ))
+                            }
+                        }
+                        return
+                    }
                     val causes = generateSequence(failure as Throwable) { it.cause }.take(12).toList()
                     val status = causes.filterIsInstance<HttpDataSource.InvalidResponseCodeException>()
                         .firstOrNull()?.responseCode
@@ -394,6 +454,7 @@ internal class PlayerBridge(
                         putAll(failure.diagnosticDetails("media3"))
                         put("engineCode", failure.errorCodeName)
                         put("engineCodeNumber", failure.errorCode)
+                        failure.component()?.let { put("component", it) }
                         val httpStatus = status ?: 407.takeIf { error?.code == "proxy_auth" }
                         if (httpStatus != null) put("httpStatus", httpStatus)
                     }
@@ -401,6 +462,24 @@ internal class PlayerBridge(
                 }
             })
             current.addAnalyticsListener(object : AnalyticsListener {
+                override fun onAudioDecoderInitialized(
+                    eventTime: AnalyticsListener.EventTime, decoderName: String,
+                    initializedTimestampMs: Long, initializationDurationMs: Long,
+                ) {
+                    if (player === current) audioDecoder = decoderName
+                }
+
+                override fun onVideoDecoderInitialized(
+                    eventTime: AnalyticsListener.EventTime, decoderName: String,
+                    initializedTimestampMs: Long, initializationDurationMs: Long,
+                ) {
+                    if (player === current) videoDecoder = decoderName
+                }
+
+                override fun onAudioDecoderReleased(eventTime: AnalyticsListener.EventTime, decoderName: String) {
+                    if (player === current && audioDecoder == decoderName) audioDecoder = null
+                }
+
                 override fun onDroppedVideoFrames(
                     eventTime: AnalyticsListener.EventTime,
                     droppedFrames: Int,
@@ -452,6 +531,7 @@ internal class PlayerBridge(
         }
 
         fun release() {
+            retryPending = false
             view?.player = null
             view?.keepScreenOn = false
             val current = player
@@ -510,6 +590,7 @@ internal class PlayerBridge(
         }
 
         fun publish() {
+            if (retryPending) return
             val current = player ?: return
             val state = when {
                 error != null -> "error"
@@ -540,6 +621,10 @@ internal class PlayerBridge(
                 "droppedFrames" to droppedFrames,
                 "videoCodec" to videoCodec,
                 "audioCodec" to audioCodec,
+                "videoDecoder" to videoDecoder,
+                "audioDecoder" to audioDecoder,
+                "tunneling" to current.isTunnelingEnabled,
+                "decoderRetry" to recovery?.name,
             )
             if (value != lastSnapshot) {
                 lastSnapshot = value

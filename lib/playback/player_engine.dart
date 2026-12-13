@@ -87,6 +87,9 @@ class PlayerSnapshot {
     this.audioCodec,
     this.droppedFrames,
     this.hardwareDecoder,
+    this.audioDecoder,
+    this.decoderRetry,
+    this.tunneling,
     this.inPictureInPicture = false,
   });
 
@@ -108,6 +111,9 @@ class PlayerSnapshot {
   final String? audioCodec;
   final int? droppedFrames;
   final String? hardwareDecoder;
+  final String? audioDecoder;
+  final String? decoderRetry;
+  final bool? tunneling;
   final bool inPictureInPicture;
 }
 

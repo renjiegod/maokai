@@ -23,6 +23,7 @@ import 'anime4k_view.dart';
 import 'decoder_recovery.dart';
 import 'direct_media.dart';
 import 'engine_factory.dart';
+import 'external_player.dart';
 import 'playback_controller.dart';
 import 'playback_controls.dart';
 import 'playback_plan.dart';
@@ -54,6 +55,7 @@ class PlayerPage extends StatefulWidget {
     this.direct,
     this.extras,
     this.kernel,
+    this.exoMode = ExoMode.automatic,
     this.softwareDecode = false,
     this.automaticDecoding = true,
     this.engines,
@@ -87,8 +89,9 @@ class PlayerPage extends StatefulWidget {
 
   /// The Android kernel for this title; null uses the saved default.
   final PlayerKernel? kernel;
+  final ExoMode exoMode;
 
-  /// Opens an mpv software retry for this playback session.
+  /// Retry this specific title with its original stream and software decoder.
   final bool softwareDecode;
   final bool automaticDecoding;
 
@@ -107,6 +110,7 @@ class PlayerPage extends StatefulWidget {
     PlaybackController player,
     PlayerKernel kernel, {
     bool softwareDecode = false,
+    ExoMode exoMode = ExoMode.automatic,
   }) => PlayerPage(
     controller: controller,
     account: player.account,
@@ -124,6 +128,7 @@ class PlayerPage extends StatefulWidget {
     direct: direct,
     extras: extras,
     kernel: kernel,
+    exoMode: exoMode,
     softwareDecode: softwareDecode,
     automaticDecoding: automaticDecoding,
     engines: engines,
@@ -158,6 +163,10 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
   bool _fullscreen = false;
   bool _changingFullscreen = false;
   bool _dialogOpen = false;
+  final _external = ExternalPlayer();
+  bool _launchingExternal = false;
+  bool get _canOpenExternal =>
+      _engines.android && (_player.externalSourceId?.isNotEmpty ?? false);
   bool _switchingRoute = false;
   bool _enteringPictureInPicture = false;
   bool _handingOff = false;
@@ -187,7 +196,8 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
   static const _speeds = [0.25, 0.5, 0.75, 1.0, 1.25, 1.5, 1.75, 2.0, 2.5, 3.0];
 
   bool get _desktop => Platform.isMacOS || Platform.isWindows;
-  bool get _tv => widget.television ?? (Platform.isAndroid && appFlavor == 'tv');
+  bool get _tv =>
+      widget.television ?? (Platform.isAndroid && appFlavor == 'tv');
 
   bool get _hasEmbySession => _player.account.token.isNotEmpty;
 
@@ -204,6 +214,7 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
         widget.engine ??
         _engines.create(
           _preferredKernel,
+          exoMode: widget.exoMode,
           decoding: softwareDecode
               ? MpvDecoding.software
               : MpvDecoding.automatic,
@@ -221,7 +232,10 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
       originalOnly: widget.originalOnly,
       bitrate: widget.bitrate,
       direct: widget.direct,
-      originalRetryItemId: softwareDecode ? widget.item.id : null,
+      originalRetryItemId: widget.softwareDecode ? widget.item.id : null,
+      originalRetryCode: widget.exoMode == ExoMode.ffmpeg
+          ? 'ffmpeg_audio_retry'
+          : 'mpv_software_decode',
       decoderMemory: _automaticDecoding
           ? widget.controller.decoderMemory
           : null,
@@ -666,12 +680,58 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
   }
 
   Future<void> _kernelMenu(PlayerKernel current) async {
+    final mode = widget.exoMode;
+    final exo = current == PlayerKernel.exoplayer;
     final answer = await _menu('播放内核（仅本次播放）', [
-      for (final kernel in PlayerKernel.values)
-        (id: kernel.name, label: kernel.label, selected: kernel == current),
+      (
+        id: 'automatic',
+        label: 'ExoPlayer',
+        selected: exo && mode == ExoMode.automatic,
+      ),
+      (
+        id: 'ffmpeg',
+        label: 'ExoPlayer · FFmpeg 音频软解',
+        selected: exo && mode == ExoMode.ffmpeg,
+      ),
+      if (_tv)
+        (
+          id: 'tunneling',
+          label: 'ExoPlayer · 隧道播放（实验性）',
+          selected: exo && mode == ExoMode.tunneling,
+        ),
+      (id: 'mpv', label: 'mpv', selected: !exo),
+      if (_canOpenExternal)
+        (id: 'external', label: '外置播放器打开原画…', selected: false),
     ]);
-    if (mounted && answer != null && answer != current.name) {
-      _switchKernel(PlayerKernel.values.byName(answer));
+    if (!mounted || answer == null) return;
+    if (answer == 'external') {
+      await _openExternal();
+    } else if (answer == 'mpv') {
+      if (exo) _switchKernel(PlayerKernel.mpv);
+    } else if (!exo || answer != mode.name) {
+      _switchKernel(
+        PlayerKernel.exoplayer,
+        exoMode: ExoMode.values.byName(answer),
+      );
+    }
+  }
+
+  Future<void> _openExternal() async {
+    if (_launchingExternal || !_canOpenExternal) return;
+    _launchingExternal = true;
+    String? message;
+    try {
+      if (!await _player.openExternal(_external)) {
+        message = '没有可打开视频的外置播放器。请先安装 Kodi、VLC 等播放器。';
+      }
+    } catch (_) {
+      message = '无法启动外置播放，请检查播放器和媒体线路。';
+    } finally {
+      _launchingExternal = false;
+    }
+    if (mounted && message != null) {
+      ScaffoldMessenger.of(context)
+          .showSnackBar(SnackBar(content: Text(message)));
     }
   }
 
@@ -691,12 +751,17 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
 
   /// Replaces this page with one playing the title on [kernel] from the same
   /// position. The saved default kernel stays unchanged.
-  void _switchKernel(PlayerKernel kernel, {bool softwareDecode = false}) {
+  void _switchKernel(
+    PlayerKernel kernel, {
+    bool softwareDecode = false,
+    ExoMode exoMode = ExoMode.automatic,
+  }) {
     if (_handingOff) return;
     _handingOff = true;
     final next = widget.handOff(
       _player,
       kernel,
+      exoMode: exoMode,
       softwareDecode: softwareDecode,
     );
     unawaited(_player.close());
@@ -809,7 +874,11 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
               if (state.videoCodec case final String codec) '视频  $codec',
               if (state.audioCodec case final String codec) '音频  $codec',
               if (state.hardwareDecoder case final String decoder)
-                '解码  $decoder',
+                '视频解码  $decoder',
+              if (state.audioDecoder case final String decoder)
+                '音频解码  $decoder',
+              if (state.tunneling case final bool enabled when _tv)
+                '隧道播放  ${enabled ? "已启用" : "未启用"}',
               if (state.droppedFrames case final int frames) '丢帧  $frames',
               if (_player.firstFrameMilliseconds case final int ms)
                 '首帧  $ms ms',
@@ -1371,7 +1440,7 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
                           constraints: const BoxConstraints(maxWidth: 480),
                           child: Card(
                             margin: const EdgeInsets.all(24),
-                            child: Padding(
+                            child: SingleChildScrollView(
                               padding: const EdgeInsets.all(24),
                               child: Column(
                                 mainAxisSize: MainAxisSize.min,
@@ -1424,6 +1493,28 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
                                             onPressed: () =>
                                                 Navigator.of(context).pop(),
                                             child: const Text('退出播放'),
+                                          ),
+                                        if (_engines.android &&
+                                            widget.exoMode != ExoMode.ffmpeg &&
+                                            (_player.originalMediaFailure !=
+                                                    null ||
+                                                PlayerEngines.isMediaFailure(
+                                                  failure,
+                                                )))
+                                          OutlinedButton(
+                                            onPressed: () => _switchKernel(
+                                              PlayerKernel.exoplayer,
+                                              exoMode: ExoMode.ffmpeg,
+                                              softwareDecode: true,
+                                            ),
+                                            child: const Text(
+                                              '用 FFmpeg 音频软解重试',
+                                            ),
+                                          ),
+                                        if (_canOpenExternal)
+                                          OutlinedButton(
+                                            onPressed: _openExternal,
+                                            child: const Text('外置播放器打开原画…'),
                                           ),
                                         FailureDetailsButton(failure: failure),
                                       ],
@@ -1618,6 +1709,7 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
     _thumbnails.dispose();
     _subtitleStyle.dispose();
     _anime4k.dispose();
+    unawaited(_external.close());
     _player.dispose();
     super.dispose();
   }

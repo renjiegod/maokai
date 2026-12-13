@@ -257,6 +257,7 @@ Map<String, Object?> nativeDiagnosticDetails(Object? details) {
       'nativeCause',
       'nativeStage',
       'engineCode',
+      'component',
     ])
       if (details[key] case final String value when _identifier.hasMatch(value))
         key: value,

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Build the standalone, LGPL FFmpeg used for DLNA encoding."""
+"""Build LGPL FFmpeg for DLNA encoding and Android Media3 audio playback."""
 
 import argparse
 from concurrent.futures import ThreadPoolExecutor
@@ -13,7 +13,9 @@ import tempfile
 from zipfile import ZipFile
 
 
-ROOT = Path(__file__).resolve().parents[1]
+HERE = Path(__file__).resolve().parent
+ROOT = HERE.parent if HERE.name == "tool" else HERE
+BRIDGE = ROOT / "android/third_party/media3_ffmpeg"
 NDK = "28.2.13676358"
 SOURCE_ASSET = "Maokai-transcoder-source.zip"
 SOURCES = {
@@ -63,6 +65,10 @@ def sources(cache):
             path = directory / name
             if path.is_file() and digest(path) == expected:
                 continue
+            bundled = HERE / name
+            if bundled.is_file() and digest(bundled) == expected:
+                shutil.copyfile(bundled, path)
+                continue
             partial = directory / f".{name}.partial"
             run("curl", "-fL", "--retry", "2", "--connect-timeout", "20", "-o", partial, url)
             if digest(partial) != expected:
@@ -79,6 +85,9 @@ def source_bundle(output):
         for path in sources(cache_dir()):
             archive.write(path, path.name)
         archive.write(__file__, "build_transcoder.py")
+        for path in sorted(BRIDGE.rglob("*")):
+            if path.is_file():
+                archive.write(path, path.relative_to(ROOT))
     temporary.replace(destination)
     return destination
 
@@ -178,6 +187,46 @@ def build_one(target, abi, cache, archives, jobs):
     print(destination, flush=True)
 
 
+def build_audio(abi, cache, archive, jobs):
+    """Build the audio-only JNI extension separately from the PIE encoder."""
+    import fcntl
+
+    _, flags, _ = toolchain("android", abi)
+    flags = [flag for flag in flags if not flag.startswith(("--extra-cflags=", "--extra-ldflags="))]
+    compiler = next(flag[5:] for flag in flags if flag.startswith("--cc="))
+    bridge = BRIDGE / "ffmpeg_jni.cc"
+    recipe = digest(Path(__file__))[:16] + digest(bridge)[:16]
+    cached = cache / "binaries" / f"{recipe}-{platform.system()}-audio-{abi}"
+    cached.parent.mkdir(parents=True, exist_ok=True)
+    destination = ROOT / "build/transcoder/android" / abi / "libffmpegJNI.so"
+    with cached.with_suffix(".lock").open("w") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        if not cached.exists():
+            with tempfile.TemporaryDirectory(prefix=f"audio-{abi}-", dir=cache) as temp:
+                run("tar", "-xf", archive, "-C", temp)
+                source = Path(temp) / archive.name.removesuffix(".tar.xz")
+                run(
+                    "./configure", *flags, "--enable-pic", "--disable-autodetect",
+                    "--disable-doc", "--disable-debug", "--disable-programs", "--disable-everything",
+                    "--disable-avdevice", "--disable-avfilter", "--disable-avformat",
+                    "--disable-swscale", "--disable-x86asm", "--disable-network",
+                    "--enable-decoder=ac3,eac3,dca,truehd,aac,mp3,flac,alac,vorbis,opus",
+                    cwd=source,
+                )
+                run("make", f"-j{jobs}", cwd=source)
+                run(
+                    compiler + "++", "-std=c++17", "-fPIC", "-fvisibility=hidden", "-shared",
+                    "-static-libstdc++", "-idirafter", ".", bridge, "libavcodec/libavcodec.a",
+                    "libswresample/libswresample.a", "libavutil/libavutil.a", "-llog", "-lm",
+                    "-Wl,-Bsymbolic,--exclude-libs,ALL,-z,defs,-z,max-page-size=16384",
+                    "-Wl,-soname,libffmpegJNI.so", "-s", "-o", "libffmpegJNI.so", cwd=source,
+                )
+                (source / "libffmpegJNI.so").replace(cached)
+    destination.parent.mkdir(parents=True, exist_ok=True)
+    shutil.copy2(cached, destination)
+    print(destination, flush=True)
+
+
 def build(target, *, android_x64=False):
     cache = cache_dir()
     archives = sources(cache)
@@ -190,6 +239,10 @@ def build(target, *, android_x64=False):
         builds = [pool.submit(build_one, target, abi, cache, archives, jobs) for abi in abis]
         for result in builds:
             result.result()
+        if target == "android":
+            builds = [pool.submit(build_audio, abi, cache, archives[0], jobs) for abi in abis]
+            for result in builds:
+                result.result()
 
 
 def main():

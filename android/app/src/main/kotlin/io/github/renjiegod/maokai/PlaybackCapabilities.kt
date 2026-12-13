@@ -13,6 +13,9 @@ import android.media.MediaCodecList
 import android.os.Build
 import android.view.Display
 import android.view.WindowManager
+import androidx.media3.common.MimeTypes
+import androidx.media3.common.util.UnstableApi
+import androidx.media3.decoder.ffmpeg.FfmpegLibrary
 
 private data class Decoder(val name: String, val hardware: Boolean, val capabilities: MediaCodecInfo.CodecCapabilities)
 
@@ -28,6 +31,7 @@ internal fun isEmulator(hardware: String, manufacturer: String): Boolean =
 internal fun supportsPlaybackPip(context: Context): Boolean =
     !isTelevision(context) && context.packageManager.hasSystemFeature(PackageManager.FEATURE_PICTURE_IN_PICTURE)
 
+@UnstableApi
 @Suppress("DEPRECATION")
 internal fun playbackCapabilities(context: Context): Map<String, Any> {
     val codecInfos = runCatching { MediaCodecList(MediaCodecList.REGULAR_CODECS).codecInfos.toList() }
@@ -66,8 +70,10 @@ internal fun playbackCapabilities(context: Context): Map<String, Any> {
         "hasHevc" to hevc.isNotEmpty(),
         "hasHevcMain10" to hevcMain10,
         "hasAv1" to av1.isNotEmpty(),
-        "hasAc3" to (decoders("audio/ac3").isNotEmpty() || supportsAudioOutput(context, AudioFormat.ENCODING_AC3)),
-        "hasEac3" to (decoders("audio/eac3").isNotEmpty() || supportsAudioOutput(context, AudioFormat.ENCODING_E_AC3)),
+        "hasDts" to FfmpegLibrary.supportsFormat(MimeTypes.AUDIO_DTS),
+        "hasTrueHd" to FfmpegLibrary.supportsFormat(MimeTypes.AUDIO_TRUEHD),
+        "hasAc3" to (FfmpegLibrary.supportsFormat(MimeTypes.AUDIO_AC3) || decoders("audio/ac3").isNotEmpty() || supportsAudioOutput(context, AudioFormat.ENCODING_AC3)),
+        "hasEac3" to (FfmpegLibrary.supportsFormat(MimeTypes.AUDIO_E_AC3) || decoders("audio/eac3").isNotEmpty() || supportsAudioOutput(context, AudioFormat.ENCODING_E_AC3)),
         "supportsHdr10" to (Display.HdrCapabilities.HDR_TYPE_HDR10 in displayHdr),
         "maxWidth" to dimensions.first,
         "maxHeight" to dimensions.second,

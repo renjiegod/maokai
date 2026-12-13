@@ -9,3 +9,8 @@
 -dontwarn javax.el.**
 -dontwarn org.slf4j.**
 -dontwarn org.bouncycastle.**
+
+# Media3 discovers the audio renderer by name. JNI_OnLoad registers the
+# decoder methods (including growOutputBuffer) with exact descriptors.
+-keep class androidx.media3.decoder.ffmpeg.** { *; }
+-keepnames class androidx.media3.decoder.SimpleDecoderOutputBuffer

@@ -10,6 +10,7 @@ import '../emby/emby.dart';
 import '../network/global_proxy.dart';
 import 'decoder_recovery.dart';
 import 'direct_media.dart';
+import 'external_player.dart';
 import 'playback_plan.dart';
 import 'player_engine.dart';
 import 'session_reporter.dart';
@@ -32,6 +33,7 @@ class PlaybackController extends ChangeNotifier {
     GlobalProxySettings? proxy,
     this.direct,
     this._originalRetryItemId,
+    this._originalRetryCode = 'mpv_software_decode',
     this.decoderMemory,
     this.createDecoder,
     this.onDecoderChanged,
@@ -81,6 +83,7 @@ class PlaybackController extends ChangeNotifier {
 
   /// A software retry uses the original stream for this title.
   final String? _originalRetryItemId;
+  final String _originalRetryCode;
   final GlobalProxySettings _proxy;
   EmbyProxy? _effectiveProxy;
   late ProxyConnection _proxyConnection;
@@ -95,6 +98,30 @@ class PlaybackController extends ChangeNotifier {
 
   /// The selected source, including during a retry that failed to open it.
   String? get currentSourceId => _sourceId;
+
+  String? get externalSourceId {
+    if (_closed || loading || direct != null || account.token.isEmpty) {
+      return null;
+    }
+    return _sourceId ?? item.mediaSources.singleOrNull?.id;
+  }
+
+  Future<bool> openExternal(ExternalPlayer external) async {
+    final source = externalSourceId;
+    if (source == null || source.isEmpty) return false;
+    final generation = _generation;
+    if (error == null) await pause();
+    if (!_current(generation)) return false;
+    return external.launch(
+      api: api,
+      account: account,
+      route: _proxy.routeFor(account.route),
+      itemId: item.id,
+      sourceId: source,
+      position: position,
+      stillCurrent: () => _current(generation),
+    );
+  }
 
   EmbyItem item;
   PlaybackPlan? plan;
@@ -667,7 +694,7 @@ class PlaybackController extends ChangeNotifier {
             if (mode != null)
               'recovery': mode.diagnosticCode
             else if (retryOriginal)
-              'recovery': 'mpv_software_decode',
+              'recovery': _originalRetryCode,
           },
         );
         final caps = await engine.capabilities();
@@ -878,13 +905,17 @@ class PlaybackController extends ChangeNotifier {
     if (!_current(next.generation) || plan == null || _finished) return;
     _watchForStall(next);
     final before = snapshot.state;
-    final previousDecoder = snapshot.hardwareDecoder;
+    final previous = snapshot;
     snapshot = next;
-    if (next.hardwareDecoder != null &&
-        next.hardwareDecoder != previousDecoder) {
+    if ((next.hardwareDecoder != null &&
+            next.hardwareDecoder != previous.hardwareDecoder) ||
+        (next.audioDecoder != null &&
+            next.audioDecoder != previous.audioDecoder) ||
+        (next.decoderRetry != null &&
+            next.decoderRetry != previous.decoderRetry)) {
       _playbackEvent(
         'playback_decoder',
-        context: {'nativeCode': next.hardwareDecoder},
+        context: {'nativeCode': ?next.hardwareDecoder},
       );
     }
     if (next.state == EngineState.buffering && _hasMotion && _playWhenReady) {
@@ -1124,6 +1155,10 @@ class PlaybackController extends ChangeNotifier {
     'bufferedMs': snapshot.buffered.inMilliseconds,
     'videoCodec': ?snapshot.videoCodec,
     'audioCodec': ?snapshot.audioCodec,
+    'audioDecoder': ?snapshot.audioDecoder,
+    'videoDecoder': ?snapshot.hardwareDecoder,
+    'decoderRetry': ?snapshot.decoderRetry,
+    if (snapshot.tunneling case final enabled?) 'tunneling': enabled ? 1 : 0,
     'droppedFrames': ?snapshot.droppedFrames,
   };
 
@@ -1296,10 +1331,8 @@ class PlaybackController extends ChangeNotifier {
         'proxy_auth' => 'Clash 代理认证失败，请检查代理账号和密码。',
         'proxy_tunnel' => 'Clash 未能连接 Emby。请检查出站规则和服务器地址。',
         'tls' => directSource ? '视频地址的 HTTPS 证书无效。' : 'Emby 的 HTTPS 证书校验失败。',
-        'http_401' =>
-          directSource ? '视频地址需要授权，无法播放。' : 'Emby 登录已失效。请重新登录后再播放。',
-        'http_403' =>
-          directSource ? '视频地址需要授权，无法播放。' : '当前账号没有播放此片源的权限。',
+        'http_401' => directSource ? '视频地址需要授权，无法播放。' : 'Emby 登录已失效。请重新登录后再播放。',
+        'http_403' => directSource ? '视频地址需要授权，无法播放。' : '当前账号没有播放此片源的权限。',
         'http_404' => directSource ? '视频地址已失效。' : 'Emby 找不到当前片源。',
         'http_error' => directSource ? '媒体请求失败。' : 'Emby 媒体请求失败。',
         'network' => '播放时媒体连接中断。请检查网络后重试。',

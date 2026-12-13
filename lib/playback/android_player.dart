@@ -12,8 +12,11 @@ import '../subtitles/subtitle_style.dart';
 import 'player_engine.dart';
 import 'subtitle_rendering.dart';
 
+enum ExoMode { automatic, ffmpeg, tunneling }
+
 class AndroidPlayer extends PlayerEngine {
-  AndroidPlayer() {
+  final ExoMode mode;
+  AndroidPlayer({this.mode = ExoMode.automatic}) {
     _subscription = _events.listen(_onEvent, onError: _onStreamError);
   }
 
@@ -57,6 +60,10 @@ class AndroidPlayer extends PlayerEngine {
         errorDetails: nativeDiagnosticDetails(data['errorDetails']),
         videoCodec: data['videoCodec'] as String?,
         audioCodec: data['audioCodec'] as String?,
+        hardwareDecoder: data['videoDecoder'] as String?,
+        audioDecoder: data['audioDecoder'] as String?,
+        tunneling: data['tunneling'] as bool?,
+        decoderRetry: data['decoderRetry'] as String?,
         droppedFrames: data['droppedFrames'] as int?,
         inPictureInPicture: data['inPictureInPicture'] == true,
       ),
@@ -115,6 +122,7 @@ class AndroidPlayer extends PlayerEngine {
     _generation = request.generation;
     return _command('open', {
       'generation': request.generation,
+      'exoMode': mode.name,
       'url': request.url.toString(),
       'route': request.route.toPlatformMap(),
       'headers': request.headers,

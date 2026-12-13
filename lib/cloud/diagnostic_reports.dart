@@ -264,6 +264,9 @@ const _identifiers = {
   'resource',
   'videoCodec',
   'audioCodec',
+  'audioDecoder',
+  'videoDecoder',
+  'decoderRetry',
   'component',
   'reason',
 };
@@ -275,6 +278,7 @@ const _numbers = {
   'elapsedMs',
   'bufferedMs',
   'droppedFrames',
+  'tunneling',
   'redirects',
   'exitStatus',
 };
