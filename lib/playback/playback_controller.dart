@@ -12,6 +12,7 @@ import 'decoder_recovery.dart';
 import 'direct_media.dart';
 import 'external_player.dart';
 import 'playback_plan.dart';
+import 'playback_routes.dart';
 import 'player_engine.dart';
 import 'session_reporter.dart';
 import 'sleep_timer.dart';
@@ -28,6 +29,7 @@ class PlaybackController extends ChangeNotifier {
     required this.originalOnly,
     required this.bitrate,
     bool autoplay = true,
+    this._autoRoute = true,
     this._nextDismissed = false,
     DateTime Function()? clock,
     GlobalProxySettings? proxy,
@@ -89,6 +91,16 @@ class PlaybackController extends ChangeNotifier {
   late ProxyConnection _proxyConnection;
   bool _proxyRecoveredDuringAttempt = false;
   DateTime? _bufferingSince;
+  final _routes = PlaybackRoutes();
+  bool _autoRoute;
+  bool get autoRoute => _autoRoute;
+  Timer? _bufferTimer;
+  CancelToken? _routeProbe;
+  String? _routeFailureCode;
+  bool get checkingRoutes => _routeProbe != null;
+  bool _switchingAutomatically = false;
+  bool get switchingAutomatically => loading && _switchingAutomatically;
+  Duration? _failurePosition;
 
   /// Plays downloaded or network-storage titles without the Emby server.
   final DirectPlayback? direct;
@@ -376,7 +388,8 @@ class PlaybackController extends ChangeNotifier {
   }
 
   Duration get position =>
-      _hasMotion ? snapshot.position + _resumeOffset : _requestedPosition;
+      _failurePosition ??
+      (_hasMotion ? snapshot.position + _resumeOffset : _requestedPosition);
   Duration get duration {
     final negotiated = fromTicks(
       plan?.source.runTimeTicks ?? item.runtimeTicks,
@@ -417,7 +430,9 @@ class PlaybackController extends ChangeNotifier {
   Future<void> changeVersion(String id) => _load(item, position, sourceId: id);
 
   Future<void> changeRoute(EmbyRoute route) {
-    if (_closed || route.key == account.route.key) return Future.value();
+    if (_closed) return Future.value();
+    setAutoRoute(false);
+    if (route.key == account.route.key) return Future.value();
     _account = account.withRoute(route);
     if (_generation == 0) {
       _update();
@@ -430,11 +445,108 @@ class PlaybackController extends ChangeNotifier {
     return _reloadOnNetworkChange();
   }
 
-  Future<void> _reloadOnNetworkChange({bool retainRetry = false}) {
+  void setAutoRoute(bool enabled) {
+    if (_closed || enabled == _autoRoute) return;
+    _autoRoute = enabled;
+    _routes.reset();
+    _cancelRouteCheck();
+    if (enabled) _watchBuffering();
+    _update();
+  }
+
+  bool get _canSwitchAutomatically =>
+      _autoRoute &&
+      _playingEmby &&
+      account.token.isNotEmpty &&
+      _playWhenReady &&
+      error == null &&
+      _proxyConnection != ProxyConnection.reconnecting;
+
+  void _cancelRouteCheck() {
+    _bufferTimer?.cancel();
+    _bufferTimer = null;
+    _routeProbe?.cancel();
+  }
+
+  void _watchBuffering() {
+    if (!_canSwitchAutomatically ||
+        !_hasMotion ||
+        snapshot.state != EngineState.buffering) {
+      _bufferTimer?.cancel();
+      _bufferTimer = null;
+      if (_routeFailureCode == null) _routeProbe?.cancel();
+      return;
+    }
+    // Keep the expired timer until buffering ends. Repeated engine snapshots
+    // must not restart the deadline or continuously poll offline routes.
+    _bufferTimer ??= Timer(_routes.bufferThreshold(_clock()), () {
+      if (_canSwitchAutomatically && !checkingRoutes) {
+        unawaited(_findRoute('buffering'));
+      }
+    });
+  }
+
+  bool _routeFailure(AppDiagnostic failure) => switch (failure.code) {
+    'network' ||
+    'network_timeout' ||
+    'timeout' ||
+    'proxy_unreachable' ||
+    'proxyUnreachable' ||
+    'proxy_tunnel' => true,
+    'server' ||
+    'http_error' => const {408, 502, 503, 504}.contains(failure.statusCode),
+    'startup_timeout' || 'playback_stalled' =>
+      snapshot.buffered <= snapshot.position + const Duration(seconds: 1),
+    _ => false,
+  };
+
+  Future<void> _findRoute(String reason, {VoidCallback? fallback}) async {
+    final generation = _generation;
+    _routeProbe?.cancel();
+    final token = _routeProbe = CancelToken();
+    _routeFailureCode = fallback == null ? null : reason;
+    _update();
+    final route = await _routes.bestAlternative(
+      itemId: item.id,
+      plan: plan,
+      account: account,
+      store: store,
+      api: api,
+      proxy: _proxy,
+      token: token,
+    );
+    if (!_current(generation) || !identical(token, _routeProbe)) return;
+    _routeProbe = null;
+    _routeFailureCode = null;
+    if (_finished || error != null) return;
+    if (route == null ||
+        !_canSwitchAutomatically ||
+        (fallback == null && snapshot.state != EngineState.buffering)) {
+      if (fallback == null) {
+        _update();
+      } else {
+        fallback();
+      }
+      return;
+    }
+    _routes.markFailed(_proxy.routeFor(account.route));
+    _playbackEvent(
+      'playback_route_switch',
+      context: {'reason': reason, 'recovery': 'auto_route'},
+    );
+    // Keep the selection local to this player and its episode queue.
+    _account = account.withRoute(route);
+    unawaited(_reloadOnNetworkChange(retainRetry: true, automatic: true));
+  }
+
+  Future<void> _reloadOnNetworkChange({
+    bool retainRetry = false,
+    bool automatic = false,
+  }) {
     final pending = _pendingLoad;
     return _load(
       pending?.entry ?? item,
-      pending?.start ?? position,
+      pending?.start ?? _pendingSeek ?? position,
       sourceId: pending == null ? _sourceId : pending.sourceId,
       forceTranscode: pending?.forceTranscode ?? _forced,
       recoveryMode: pending == null ? _mode : pending.recoveryMode,
@@ -444,6 +556,7 @@ class PlaybackController extends ChangeNotifier {
           (pending?.playWhenReady ?? _playWhenReady),
       retainRetry: retainRetry,
       networkChange: true,
+      automaticRoute: automatic,
     );
   }
 
@@ -571,8 +684,15 @@ class PlaybackController extends ChangeNotifier {
     bool anchored = false,
     bool playWhenReady = true,
     bool networkChange = false,
+    bool automaticRoute = false,
   }) {
     if (_closed) return Future.value();
+    _cancelRouteCheck();
+    _routeProbe = null;
+    _routeFailureCode = null;
+    _switchingAutomatically = automaticRoute;
+    _routes.resetBuffering();
+    if (entry.id != item.id) _routes.reset();
     final attemptAccount = account;
     final generation = ++_generation;
     final id = (retainRetry ? _diagnosticId : null) ?? DiagnosticLog.newId();
@@ -659,6 +779,7 @@ class PlaybackController extends ChangeNotifier {
         generation: generation,
         state: EngineState.buffering,
       );
+      _failurePosition = null;
       _requestedPosition = start;
       _resumeOffset = anchored ? start : Duration.zero;
       _sourceId = selectedSource;
@@ -879,7 +1000,13 @@ class PlaybackController extends ChangeNotifier {
             id: id,
             context: {..._playbackContext, 'stage': stage},
           );
-          if (!_recoverDecoder(error, requested: mode)) _showError(error);
+          if (_canSwitchAutomatically && _routeFailure(error)) {
+            unawaited(
+              _findRoute(error.code, fallback: () => _showError(error)),
+            );
+          } else if (!_recoverDecoder(error, requested: mode)) {
+            _showError(error);
+          }
         }
       }
     });
@@ -904,6 +1031,26 @@ class PlaybackController extends ChangeNotifier {
 
   void _onSnapshot(PlayerSnapshot next) {
     if (!_current(next.generation) || plan == null || _finished) return;
+    if (_routeFailureCode != null && snapshot.state == EngineState.error) {
+      return;
+    }
+    if ((_routeFailureCode == 'startup_timeout' && next.firstFrame) ||
+        (_routeFailureCode == 'playback_stalled' &&
+            (next.position != snapshot.position ||
+                next.state != EngineState.playing))) {
+      // The engine recovered during a watchdog probe. Discard its fallback too.
+      _cancelRouteCheck();
+      _routeProbe = null;
+      _routeFailureCode = null;
+    }
+    if (next.state == EngineState.error) {
+      // Some engines reset their position to zero when a stream breaks.
+      _failurePosition =
+          _pendingSeek ??
+          (next.position == Duration.zero || !_hasMotion
+              ? position
+              : next.position + _resumeOffset);
+    }
     _watchForStall(next);
     final before = snapshot.state;
     final previous = snapshot;
@@ -956,6 +1103,7 @@ class PlaybackController extends ChangeNotifier {
       _playWhenReady = true;
       sleepPaused = false;
     } else if (next.state == EngineState.paused) {
+      _routes.resetBuffering();
       if (_hasMotion) _playWhenReady = false;
       if (!_playWhenReady && next.duration > Duration.zero) {
         // Some engines report readiness before rendering a paused frame.
@@ -973,6 +1121,13 @@ class PlaybackController extends ChangeNotifier {
       );
       return;
     }
+    if (next.state == EngineState.playing &&
+        next.position > previous.position) {
+      _routes.observeProgress(_clock());
+    } else if (next.state != EngineState.playing) {
+      _routes.interrupt();
+    }
+    _watchBuffering();
     _observeDecoderStability(next);
     if (_pendingSelections &&
         (next.audioTracks.isNotEmpty || next.subtitleTracks.isNotEmpty)) {
@@ -1138,6 +1293,7 @@ class PlaybackController extends ChangeNotifier {
     if (_closed || (!opening && (plan == null || _finished))) return;
     sleepPaused = true;
     _playWhenReady = false;
+    _cancelRouteCheck();
     // A title that is still starting opens paused instead.
     if (opening) _sleepHold = _generation;
     if (plan != null && !_finished) {
@@ -1303,7 +1459,7 @@ class PlaybackController extends ChangeNotifier {
   }) {
     if (_closed || error != null) return;
     final active = plan;
-    final start = position;
+    final start = _pendingSeek ?? position;
     final retryNetwork =
         !_hasRetriedNetwork &&
         const {'network', 'network_timeout'}.contains(code);
@@ -1354,44 +1510,54 @@ class PlaybackController extends ChangeNotifier {
         if (retryTranscode) 'recovery': 'force_transcode',
       },
     );
-    if (_recoverDecoder(failure)) return;
-    if (retryNetwork) {
-      _hasRetriedNetwork = true;
-      unawaited(
-        _load(
-          item,
-          start,
-          sourceId: _sourceId,
-          forceTranscode: _forced,
-          recoveryMode: _mode,
-          retainRetry: true,
-          anchored: _resumeOffset > Duration.zero,
-          playWhenReady: _playWhenReady,
-        ),
-      );
-      return;
+    void recover() {
+      if (_recoverDecoder(failure)) return;
+      if (retryNetwork) {
+        _hasRetriedNetwork = true;
+        unawaited(
+          _load(
+            item,
+            start,
+            sourceId: _sourceId,
+            forceTranscode: _forced,
+            recoveryMode: _mode,
+            retainRetry: true,
+            anchored: _resumeOffset > Duration.zero,
+            playWhenReady: _playWhenReady,
+          ),
+        );
+        return;
+      }
+      if (retryTranscode) {
+        if (code != 'startup_timeout') _originalMediaFailure = failure;
+        unawaited(
+          _load(
+            item,
+            start,
+            sourceId: _sourceId,
+            forceTranscode: true,
+            recoveryMode: createDecoder == null
+                ? null
+                : DecoderRecoveryMode.transcode,
+            retainRetry: true,
+            playWhenReady: _playWhenReady,
+          ),
+        );
+        return;
+      }
+      _showError(failure);
     }
-    if (retryTranscode) {
-      if (code != 'startup_timeout') _originalMediaFailure = failure;
-      unawaited(
-        _load(
-          item,
-          start,
-          sourceId: _sourceId,
-          forceTranscode: true,
-          recoveryMode: createDecoder == null
-              ? null
-              : DecoderRecoveryMode.transcode,
-          retainRetry: true,
-          playWhenReady: _playWhenReady,
-        ),
-      );
-      return;
+
+    if (_canSwitchAutomatically && _routeFailure(failure)) {
+      _startup?.cancel();
+      unawaited(_findRoute(code, fallback: recover));
+    } else {
+      recover();
     }
-    _showError(failure);
   }
 
   void _showError(AppDiagnostic failure) {
+    _cancelRouteCheck();
     error = failure;
     loading = false;
     _startup?.cancel();
@@ -1624,6 +1790,7 @@ class PlaybackController extends ChangeNotifier {
     } else {
       final playing = snapshot.state == EngineState.playing;
       _playWhenReady = !playing;
+      if (playing) _cancelRouteCheck();
       await _control(
         playing ? '暂停播放' : '继续播放',
         playing ? engine.pause : engine.play,
@@ -1651,6 +1818,7 @@ class PlaybackController extends ChangeNotifier {
   Future<void> pause() async {
     if (_closed) return;
     _playWhenReady = false;
+    _cancelRouteCheck();
     if (plan != null && !_finished && snapshot.state != EngineState.paused) {
       await _control('暂停播放', engine.pause);
     }
@@ -1669,6 +1837,8 @@ class PlaybackController extends ChangeNotifier {
 
   Future<void> seek(Duration target) async {
     if (plan == null) return;
+    _cancelRouteCheck();
+    _routes.resetBuffering();
     _stablePlayback.reset();
     final bound = duration;
     final ms = target.inMilliseconds.clamp(
@@ -1793,6 +1963,7 @@ class PlaybackController extends ChangeNotifier {
     if (_closing != null) return _closing!;
     if (_generation > 0 && !_finished) _playbackEvent('playback_closed');
     _closed = true;
+    _cancelRouteCheck();
     _proxy.removeListener(_onProxySettingsChanged);
     _proxy.connection.removeListener(_onProxyConnectionChanged);
     _stopNextCountdown();

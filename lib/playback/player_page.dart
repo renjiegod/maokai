@@ -46,6 +46,7 @@ class PlayerPage extends StatefulWidget {
     required this.item,
     this.queue = const [],
     this.autoplay = true,
+    this.autoRoute = true,
     this.nextDismissed = false,
     this.resume = true,
     this.originalOnly = false,
@@ -69,6 +70,7 @@ class PlayerPage extends StatefulWidget {
   final EmbyItem item;
   final List<EmbyItem> queue;
   final bool autoplay;
+  final bool autoRoute;
 
   /// Carries a cancelled countdown through a switch of playback kernel.
   final bool nextDismissed;
@@ -118,6 +120,7 @@ class PlayerPage extends StatefulWidget {
     item: player.item,
     queue: player.queue,
     autoplay: player.autoNext,
+    autoRoute: player.autoRoute,
     nextDismissed: player.nextDismissed,
     resume: resume,
     originalOnly: originalOnly,
@@ -229,6 +232,7 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
       item: widget.item,
       queue: widget.queue,
       autoplay: widget.autoplay,
+      autoRoute: widget.autoRoute,
       nextDismissed: widget.nextDismissed,
       originalOnly: widget.originalOnly,
       bitrate: widget.bitrate,
@@ -805,12 +809,28 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
           children: [
             SizedBox(
               width: 420,
-              child: ConnectionRoutes(
-                api: widget.controller.api,
-                store: widget.controller.store,
-                account: _player.account,
-                autofocus: true,
-                onSelect: (route) => Navigator.pop(context, route),
+              child: ListenableBuilder(
+                listenable: _player,
+                builder: (context, _) => Column(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    if (_player.direct == null)
+                      SwitchListTile(
+                        contentPadding: EdgeInsets.zero,
+                        title: const Text('自动切换线路'),
+                        subtitle: const Text('本次播放卡顿或断线时，尝试更快的线路。手动选线后关闭。'),
+                        value: _player.autoRoute,
+                        onChanged: _player.setAutoRoute,
+                      ),
+                    ConnectionRoutes(
+                      api: widget.controller.api,
+                      store: widget.controller.store,
+                      account: _player.account,
+                      autofocus: true,
+                      onSelect: (route) => Navigator.pop(context, route),
+                    ),
+                  ],
+                ),
               ),
             ),
           ],
@@ -818,7 +838,14 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
       );
       if (!mounted || route == null) return;
       setState(() => _switchingRoute = true);
-      await widget.controller.select(_player.account.withRoute(route));
+      final wasAutomatic = _player.autoRoute;
+      _player.setAutoRoute(false);
+      try {
+        await widget.controller.select(_player.account.withRoute(route));
+      } catch (_) {
+        if (mounted) _player.setAutoRoute(wasAutomatic);
+        rethrow;
+      }
       if (mounted) unawaited(_player.changeRoute(route));
     } catch (error, stack) {
       final failure = recordFailure(error, stack, operation: '切换播放线路');
@@ -1335,6 +1362,15 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
                           _player.originalMediaFailure,
                         );
               final next = _shownNext;
+              final progressMessage = _player.checkingRoutes
+                  ? '正在检测备用线路'
+                  : _player.switchingAutomatically
+                  ? '正在自动切换线路'
+                  : !_player.loading || _player.requestedRecovery == null
+                  ? null
+                  : _player.requestedRecovery == DecoderRecoveryMode.transcode
+                  ? '正在请求 Emby 转码'
+                  : '正在切换解码方式';
               // Keeps cards above the controls, which wrap on narrow phones.
               final overControls = MediaQuery.sizeOf(context).width < 600
                   ? 270.0
@@ -1563,24 +1599,19 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
                         ),
                       )
                     else if (_player.loading ||
+                        _player.checkingRoutes ||
                         _player.snapshot.state == EngineState.buffering)
                       Center(
-                        child:
-                            _player.loading && _player.requestedRecovery != null
-                            ? Column(
-                                mainAxisSize: MainAxisSize.min,
-                                children: [
-                                  const CircularProgressIndicator(),
-                                  const SizedBox(height: 12),
-                                  Text(
-                                    _player.requestedRecovery ==
-                                            DecoderRecoveryMode.transcode
-                                        ? '正在请求 Emby 转码'
-                                        : '正在切换解码方式',
-                                  ),
-                                ],
-                              )
-                            : const CircularProgressIndicator(),
+                        child: Column(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            const CircularProgressIndicator(),
+                            if (progressMessage != null) ...[
+                              const SizedBox(height: 12),
+                              Text(progressMessage),
+                            ],
+                          ],
+                        ),
                       ),
                     if (_controls && failure == null) _playerControls(),
                     if (failure == null && !_player.loading)

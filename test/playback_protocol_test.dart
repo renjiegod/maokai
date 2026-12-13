@@ -9,6 +9,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:maokai/diagnostics.dart';
 import 'package:maokai/emby/emby.dart';
 import 'package:maokai/network/global_proxy.dart';
+import 'package:maokai/playback/direct_media.dart';
 import 'package:maokai/playback/playback_controller.dart';
 import 'package:maokai/playback/playback_plan.dart';
 import 'package:maokai/playback/player_engine.dart';
@@ -62,6 +63,339 @@ const transcode = EmbyMediaSource(
 );
 
 void main() {
+  group('automatic Emby routes', () {
+    final slow = EmbyRoute(baseUri: Uri.parse('https://slow.example/emby/'));
+    final invalid = EmbyRoute(
+      baseUri: Uri.parse('https://wrong.example/emby/'),
+    );
+    const at = Duration(seconds: 48);
+    late _Engine engine;
+    late _RouteStore store;
+    late _RouteApi api;
+    late PlaybackController player;
+
+    Future<void> start(WidgetTester tester, {DirectPlayback? direct}) async {
+      engine = _Engine();
+      store = _RouteStore([account.route, slow, invalid, alternateRoute]);
+      api = _RouteApi()
+        ..delays[slow] = const Duration(milliseconds: 400)
+        ..wrong = invalid;
+      player = PlaybackController(
+        api: api,
+        store: store,
+        account: account,
+        engine: engine,
+        item: movie,
+        queue: const [],
+        originalOnly: true,
+        bitrate: null,
+        clock: tester.binding.clock.now,
+        direct: direct,
+      );
+      addTearDown(() {
+        player.dispose();
+        api.close();
+      });
+      await player.begin(resume: false);
+    }
+
+    Future<void> finish(WidgetTester tester) async {
+      final closed = player.close();
+      // StreamSubscription.cancel completes on the real event loop.
+      await tester.pump();
+      await tester.runAsync(() => Future<void>.delayed(Duration.zero));
+      await tester.pump();
+      await closed;
+    }
+
+    Future<void> emit(
+      WidgetTester tester,
+      EngineState state, {
+      String? code,
+      Duration position = at,
+    }) async {
+      engine.events.add(
+        PlayerSnapshot(
+          generation: engine.opens.last.generation,
+          state: state,
+          position: position,
+          duration: const Duration(minutes: 10),
+          firstFrame: code == null,
+          errorCode: code,
+        ),
+      );
+      await tester.pump();
+    }
+
+    testWidgets(
+      'sustained buffering chooses the fastest verified route once and resumes the same source',
+      (tester) async {
+        await start(tester);
+        await emit(tester, EngineState.playing);
+        await tester.pump(const Duration(minutes: 1));
+        await emit(tester, EngineState.buffering);
+        await tester.pump(const Duration(seconds: 7));
+        await emit(tester, EngineState.buffering);
+        expect(api.measured, isEmpty);
+        await tester.pump(const Duration(seconds: 1));
+        expect(api.measured, [slow, invalid, alternateRoute]);
+        expect(engine.opens, hasLength(2));
+        final resumed = engine.opens.last;
+        expect(resumed.route, same(alternateRoute));
+        expect(resumed.url.queryParameters['MediaSourceId'], original.id);
+        expect(resumed.position, at);
+        expect(resumed.diagnosticId, engine.opens.first.diagnosticId);
+        expect(resumed.playWhenReady, isTrue);
+        expect(store.selected, isNull);
+        expect(player.autoRoute, isTrue);
+        await finish(tester);
+      },
+    );
+
+    testWidgets(
+      'short pauses do not switch, repeated rebuffering shortens the deadline',
+      (tester) async {
+        await start(tester);
+        await emit(tester, EngineState.paused);
+        await emit(tester, EngineState.buffering);
+        await tester.pump(const Duration(seconds: 12));
+        for (var i = 0; i < 3; i++) {
+          await emit(tester, EngineState.playing);
+          await emit(tester, EngineState.buffering);
+          await tester.pump(const Duration(seconds: 2));
+          expect(api.measured, isEmpty);
+        }
+        await tester.pump(const Duration(seconds: 1));
+        expect(engine.opens.last.route, same(alternateRoute));
+        await finish(tester);
+      },
+    );
+
+    testWidgets(
+      'network loss preserves position and exhausts each route before retrying in place',
+      (tester) async {
+        await start(tester);
+        await emit(tester, EngineState.playing);
+        for (final route in [alternateRoute, slow, slow]) {
+          await emit(
+            tester,
+            EngineState.error,
+            code: 'network_timeout',
+            position: Duration.zero,
+          );
+          expect(engine.opens.last.route, same(route));
+          expect(engine.opens.last.position, at);
+        }
+        await emit(tester, EngineState.error, code: 'network_timeout');
+        expect(engine.opens, hasLength(4));
+        expect(player.error?.code, 'network_timeout');
+        expect(api.measured, isNot(contains(account.route)));
+        expect(
+          api.measured.where((route) => route == alternateRoute),
+          hasLength(1),
+        );
+        await finish(tester);
+      },
+    );
+
+    testWidgets('a healthy minute makes a recovered route eligible again', (
+      tester,
+    ) async {
+      await start(tester);
+      store.savedRoutes.remove(slow);
+      await emit(tester, EngineState.error, code: 'network');
+      expect(player.account.route, same(alternateRoute));
+      await emit(tester, EngineState.playing);
+      await tester.pump(const Duration(minutes: 1));
+      await emit(
+        tester,
+        EngineState.playing,
+        position: at + const Duration(minutes: 1),
+      );
+      await emit(tester, EngineState.error, code: 'network');
+      expect(player.account.route, same(account.route));
+      await finish(tester);
+    });
+
+    for (final action in ['resume', 'manual', 'pause', 'disable', 'close']) {
+      testWidgets('$action supersedes an in-flight buffer check', (
+        tester,
+      ) async {
+        await start(tester);
+        api.block = Completer<void>();
+        await emit(tester, EngineState.playing);
+        await emit(tester, EngineState.buffering);
+        await tester.pump(const Duration(seconds: 8));
+        expect(player.checkingRoutes, isTrue);
+        switch (action) {
+          case 'resume':
+            await emit(tester, EngineState.playing);
+          case 'manual':
+            await player.changeRoute(slow);
+            expect(player.autoRoute, isFalse);
+          case 'pause':
+            await player.pause();
+          case 'disable':
+            player.setAutoRoute(false);
+          case 'close':
+            await finish(tester);
+        }
+        expect(api.token!.isCancelled, isTrue);
+        api.block!.complete();
+        await tester.pump(const Duration(seconds: 5));
+        expect(engine.opens, hasLength(action == 'manual' ? 2 : 1));
+        expect(
+          player.account.route,
+          same(action == 'manual' ? slow : account.route),
+        );
+        await finish(tester);
+      });
+    }
+
+    testWidgets('an unreachable alternative does not cause unbounded probing', (
+      tester,
+    ) async {
+      await start(tester);
+      api.block = Completer<void>();
+      await emit(tester, EngineState.playing);
+      await emit(tester, EngineState.buffering);
+      await tester.pump(const Duration(seconds: 8));
+      await tester.pump(const Duration(seconds: 3));
+      expect(api.token!.isCancelled, isTrue);
+      await emit(tester, EngineState.buffering);
+      await tester.pump(const Duration(seconds: 20));
+      expect(api.measured, hasLength(3));
+      expect(player.checkingRoutes, isFalse);
+      expect(engine.opens, hasLength(1));
+      api.block!.complete();
+      await finish(tester);
+    });
+
+    testWidgets('local media never requests Emby probes', (tester) async {
+      await start(tester, direct: _FilePlayback());
+      await emit(tester, EngineState.playing);
+      await emit(tester, EngineState.buffering);
+      await tester.pump(const Duration(seconds: 10));
+      await emit(tester, EngineState.error, code: 'network');
+      expect(api.measured, isEmpty);
+      await finish(tester);
+    });
+
+    for (final code in ['decode', 'http_403', 'tls']) {
+      testWidgets('$code is not a route problem', (tester) async {
+        await start(tester);
+        await emit(tester, EngineState.error, code: code);
+        expect(api.measured, isEmpty);
+        expect(player.error?.code, code);
+        await finish(tester);
+      });
+    }
+  });
+
+  test(
+    'a faster original stream wins over a faster public endpoint',
+    () => HttpOverrides.runWithHttpOverrides(() async {
+      final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+      addTearDown(() => server.close(force: true));
+      EmbyRoute route(String name) => EmbyRoute(
+        baseUri: Uri.parse('http://127.0.0.1:${server.port}/$name/emby/'),
+      );
+      final primary = route('primary');
+      final fastApi = route('fast-api');
+      final fastMedia = route('fast-media');
+      final wrong = route('wrong');
+      final sampled = <String, String?>{};
+      final credentials = <String>{};
+      final verified = <String>[];
+      server.listen((request) async {
+        final name = request.uri.pathSegments.first;
+        final path = request.uri.path;
+        if (request.headers.value('X-Emby-Token') != null) {
+          credentials.add(name);
+        }
+        final response = request.response;
+        await request.drain<void>();
+        if (path.endsWith('/System/Info/Public')) {
+          if (name == 'fast-media') {
+            await Future<void>.delayed(const Duration(milliseconds: 120));
+          }
+          verified.add(name);
+          response.write(
+            jsonEncode({
+              'Id': name == 'wrong' ? 'another-server' : account.serverId,
+              'Version': '4.10.2.0',
+            }),
+          );
+        } else if (path.endsWith('/stream')) {
+          sampled[name] = request.headers.value(HttpHeaders.rangeHeader);
+          if (name == 'fast-api') {
+            await Future<void>.delayed(const Duration(milliseconds: 250));
+          }
+          response.statusCode = HttpStatus.partialContent;
+          response.headers.set(
+            HttpHeaders.contentRangeHeader,
+            'bytes 0-262143/999999',
+          );
+          response.contentLength = 262144;
+          response.add(Uint8List(262144));
+        } else if (path.endsWith('/PlaybackInfo')) {
+          response.write(
+            jsonEncode({
+              'PlaySessionId': 'session-$name',
+              'MediaSources': [
+                {'Id': original.id, 'SupportsDirectPlay': true},
+              ],
+            }),
+          );
+        } else {
+          response.statusCode = HttpStatus.noContent;
+        }
+        await response.close();
+      });
+      final engine = _Engine();
+      final api = EmbyApi();
+      final player = PlaybackController(
+        api: api,
+        store: _RouteStore([primary, wrong, fastApi, fastMedia, fastApi]),
+        account: account.withRoute(primary),
+        engine: engine,
+        item: movie,
+        queue: const [],
+        originalOnly: true,
+        bitrate: null,
+      );
+      addTearDown(() async {
+        await player.close();
+        player.dispose();
+        api.close();
+      });
+      const at = Duration(seconds: 25);
+      await player.begin(resume: false, start: at);
+      final next = engine.opened.stream.first;
+      engine.events.add(
+        PlayerSnapshot(
+          generation: engine.opens.single.generation,
+          state: EngineState.error,
+          errorCode: 'network',
+        ),
+      );
+      final resumed = await next.timeout(const Duration(seconds: 8));
+      expect(verified, unorderedEquals(['fast-api', 'fast-media', 'wrong']));
+      expect(
+        verified.indexOf('fast-api'),
+        lessThan(verified.indexOf('fast-media')),
+      );
+      expect(credentials, isNot(contains('wrong')));
+      expect(sampled, {
+        'fast-api': 'bytes=0-262143',
+        'fast-media': 'bytes=0-262143',
+      });
+      expect(resumed.route, same(fastMedia));
+      expect(resumed.position, at);
+      expect(resumed.headers['X-Emby-Token'], account.token);
+    }, _RealHttpOverrides()),
+  );
+
   test(
     'restoring the same proxy reopens a failed player at its paused position',
     () => HttpOverrides.runWithHttpOverrides(() async {
@@ -204,6 +538,13 @@ void main() {
       await tester.tap(find.text('线路'));
       await tester.pumpAndSettle();
       expect(find.text('切换线路'), findsOneWidget);
+      final auto = find.widgetWithText(SwitchListTile, '自动切换线路');
+      expect(tester.widget<SwitchListTile>(auto).value, isTrue);
+      await tester.tap(auto);
+      await tester.pumpAndSettle();
+      expect(tester.widget<SwitchListTile>(auto).value, isFalse);
+      await tester.tap(auto);
+      await tester.pumpAndSettle();
       expect(
         transport.paths.where((path) => path.endsWith('/System/Info/Public')),
         hasLength(2),
@@ -267,6 +608,7 @@ void main() {
       expect(find.text('重试'), findsOneWidget);
       await tester.tap(find.text('线路'));
       await tester.pumpAndSettle();
+      expect(tester.widget<SwitchListTile>(auto).value, isFalse);
       expect(
         tester
             .widget<ListTile>(
@@ -600,7 +942,10 @@ class _Transport implements EmbyTransport {
   void close() {}
 }
 
-class _UnusedStore extends Fake implements EmbyStore {}
+class _UnusedStore extends Fake implements EmbyStore {
+  @override
+  Future<List<EmbyRoute>> routes(EmbyAccount account) async => [account.route];
+}
 
 class _RealHttpOverrides extends HttpOverrides {}
 
@@ -670,4 +1015,39 @@ class _Engine extends PlayerEngine {
     await events.close();
     await opened.close();
   }
+}
+
+class _RouteApi extends EmbyApi {
+  _RouteApi() : super(transport: _Transport());
+
+  final delays = <EmbyRoute, Duration>{};
+  final measured = <EmbyRoute>[];
+  EmbyRoute? wrong;
+  Completer<void>? block;
+  CancelToken? token;
+
+  @override
+  Future<Duration> measureRoute(
+    EmbyRoute route, {
+    required String serverId,
+    CancelToken? cancelToken,
+  }) async {
+    if (serverId != account.serverId) throw StateError("unexpected server");
+    measured.add(route);
+    token = cancelToken;
+    await block?.future;
+    if (route == wrong) {
+      throw const EmbyException(EmbyErrorKind.wrongServer, '服务器不匹配');
+    }
+    return delays[route] ?? const Duration(milliseconds: 20);
+  }
+}
+
+class _FilePlayback extends DirectPlayback {
+  @override
+  bool get persistResume => false;
+
+  @override
+  Future<DirectMedia?> mediaFor(EmbyItem item) async =>
+      DirectMedia(url: Uri.file('/sample.mp4'));
 }
