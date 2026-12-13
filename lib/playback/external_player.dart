@@ -1,7 +1,7 @@
 import 'dart:async';
 
 import 'package:flutter/services.dart';
-import 'package:flutter/widgets.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:uuid/uuid.dart';
 
 import '../emby/emby.dart';
@@ -15,7 +15,35 @@ class ExternalPlayer {
   Timer? _expiry;
   AppLifecycleListener? _lifecycle;
 
+  Future<String?> choose(BuildContext context) async {
+    final targets =
+        await _channel.invokeMapMethod<String, String>('externalPlayers') ?? {};
+    if (!context.mounted) return null;
+    if (targets.isEmpty) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('未找到可用的外置播放器，请先安装 Kodi、VLC 等播放器。')),
+      );
+      return null;
+    }
+    return showDialog<String>(
+      context: context,
+      builder: (context) => SimpleDialog(
+        title: const Text('选择外置播放器'),
+        children: [
+          for (final (index, entry) in targets.entries.indexed)
+            ListTile(
+              autofocus: index == 0,
+              title: Text(entry.value),
+              subtitle: Text(entry.key.split('/').first),
+              onTap: () => Navigator.pop(context, entry.key),
+            ),
+        ],
+      ),
+    );
+  }
+
   Future<bool> launch({
+    required String target,
     required EmbyApi api,
     required EmbyAccount account,
     required EmbyRoute route,
@@ -42,6 +70,7 @@ class ExternalPlayer {
       if (_source != source || !stillCurrent()) return false;
       _lifecycle = AppLifecycleListener(onResume: close);
       final opened = await _channel.invokeMethod<bool>('openExternal', {
+        'target': target,
         'url': source.expose(uri).toString(),
         'positionMs': position.inMilliseconds,
       });

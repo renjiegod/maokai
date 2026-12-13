@@ -721,8 +721,11 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
     _launchingExternal = true;
     String? message;
     try {
-      if (!await _player.openExternal(_external)) {
-        message = '没有可打开视频的外置播放器。请先安装 Kodi、VLC 等播放器。';
+      final item = _player.item.id;
+      final target = await _external.choose(context);
+      if (!mounted || target == null || item != _player.item.id) return;
+      if (!await _player.openExternal(_external, target)) {
+        message = '无法启动所选播放器。';
       }
     } catch (_) {
       message = '无法启动外置播放，请检查播放器和媒体线路。';

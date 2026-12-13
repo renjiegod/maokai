@@ -106,13 +106,14 @@ class PlaybackController extends ChangeNotifier {
     return _sourceId ?? item.mediaSources.singleOrNull?.id;
   }
 
-  Future<bool> openExternal(ExternalPlayer external) async {
+  Future<bool> openExternal(ExternalPlayer external, String target) async {
     final source = externalSourceId;
     if (source == null || source.isEmpty) return false;
     final generation = _generation;
     if (error == null) await pause();
     if (!_current(generation)) return false;
     return external.launch(
+      target: target,
       api: api,
       account: account,
       route: _proxy.routeFor(account.route),

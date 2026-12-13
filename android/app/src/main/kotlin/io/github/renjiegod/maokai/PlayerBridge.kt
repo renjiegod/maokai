@@ -117,8 +117,13 @@ internal class PlayerBridge(
 
     override fun onMethodCall(call: MethodCall, result: MethodChannel.Result) {
         try {
+            if (call.method == "externalPlayers") {
+                result.success(activity.externalPlayers())
+                return
+            }
             if (call.method == "openExternal") {
                 result.success(activity.openExternalPlayback(
+                    call.argument<String>("target") ?: throw IllegalArgumentException(),
                     call.argument<String>("url") ?: throw IllegalArgumentException(),
                     call.argument<Number>("positionMs")?.toLong() ?: 0,
                 ))

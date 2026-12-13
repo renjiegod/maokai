@@ -2,6 +2,7 @@ import 'dart:io';
 
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:maokai/emby/emby.dart';
 import 'package:maokai/playback/external_player.dart';
 
@@ -10,6 +11,31 @@ void main() {
       TestWidgetsFlutterBinding.ensureInitialized().defaultBinaryMessenger;
   const channel = MethodChannel('maokai/player');
   tearDown(() => messenger.setMockMethodCallHandler(channel, null));
+
+  testWidgets('remote selects a real player and no handler is reported', (
+    tester,
+  ) async {
+    final player = ExternalPlayer();
+    final targets = <String, String>{};
+    messenger.setMockMethodCallHandler(channel, (call) async {
+      expect(call.method, 'externalPlayers');
+      return targets;
+    });
+    await tester.pumpWidget(
+      const MaterialApp(home: Scaffold(body: Text('video'))),
+    );
+    final context = tester.element(find.text('video'));
+    expect(await player.choose(context), isNull);
+    await tester.pump();
+    expect(find.textContaining('未找到可用的外置播放器'), findsOneWidget);
+    targets['example/.Viewer'] = 'Example';
+    final answer = player.choose(context);
+    await tester.pumpAndSettle();
+    expect(find.text('Example'), findsOneWidget);
+    await tester.sendKeyEvent(LogicalKeyboardKey.enter);
+    await tester.pumpAndSettle();
+    expect(await answer, 'example/.Viewer');
+  });
 
   test('external viewer receives only a revocable loopback stream with range access', () async {
     final previousHttp = HttpOverrides.current;
@@ -48,7 +74,7 @@ void main() {
       }
       expect(call.method, 'openExternal');
       final fields = call.arguments as Map;
-      expect(fields.keys, unorderedEquals(['url', 'positionMs']));
+      expect(fields.keys, unorderedEquals(['target', 'url', 'positionMs']));
       expect(fields['positionMs'], 12000);
       url = Uri.parse(fields['url'] as String);
       expect(url.host, '127.0.0.1');
@@ -68,6 +94,7 @@ void main() {
     final player = ExternalPlayer();
     addTearDown(player.close);
     Future<bool> launch(bool active) => player.launch(
+      target: 'example/.Viewer',
       api: EmbyApi(),
       account: account,
       route: account.route,

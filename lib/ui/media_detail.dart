@@ -344,8 +344,11 @@ class _MediaDetailPageState extends State<MediaDetailPage> {
         showMessage(context, '没有可供外置播放器打开的媒体版本。');
         return;
       }
+      final target = await _external.choose(context);
+      if (target == null || !mounted) return;
       final ticks = item.userData.positionTicks;
       final opened = await _external.launch(
+        target: target,
         api: _api,
         account: account,
         route: globalProxy.routeFor(account.route),
@@ -361,7 +364,7 @@ class _MediaDetailPageState extends State<MediaDetailPage> {
         stillCurrent: () => mounted && _account.key == account.key,
       );
       if (mounted && !opened) {
-        showMessage(context, '未找到可用的外置播放器，请先安装 Kodi、VLC 等播放器。');
+        showMessage(context, '无法启动所选播放器。');
       }
     } catch (_) {
       if (mounted) showMessage(context, '无法启动外置播放，请检查播放器和媒体线路。');

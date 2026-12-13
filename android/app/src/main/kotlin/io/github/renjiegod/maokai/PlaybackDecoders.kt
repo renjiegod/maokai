@@ -127,9 +127,11 @@ internal class PlaybackRenderers(
                 if (excludedDecoder != null) {
                     return supported.filter { it.hardwareAccelerated && it.name != excludedDecoder }
                 }
-                // Decoders occasionally under-report limits. Retain Media3's order
-                // when none claims full profile, level, dimensions and frame rate.
-                return supported.ifEmpty { candidates }.sortedByDescending { it.hardwareAccelerated }
+                // Allow under-reported performance limits, but never feed a known
+                // incompatible profile to the decoder (e.g. Main 10 on Main-only TV).
+                return supported.ifEmpty {
+                    candidates.filter { it.isFormatFunctionallySupported(context, format) }
+                }.sortedByDescending { it.hardwareAccelerated }
             }
         })
     }
