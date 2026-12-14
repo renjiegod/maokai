@@ -51,48 +51,13 @@ class NetworkStorageEntry extends StatelessWidget {
   final bool television;
 
   @override
-  Widget build(BuildContext context) => Align(
-    alignment: Alignment.centerLeft,
-    child: FocusCard(
-      television: television,
-      label: '网络存储',
-      onTap: () => unawaited(
-        openNetworkStorage(context, account: account, television: television),
-      ),
-      child: Container(
-        constraints: const BoxConstraints(minHeight: 54, maxWidth: 360),
-        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
-        color: MaokaiColors.panel,
-        child: const Row(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            Icon(Icons.lan_outlined, color: MaokaiColors.accent, size: 20),
-            SizedBox(width: 9),
-            Flexible(
-              child: Column(
-                mainAxisSize: MainAxisSize.min,
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Text('网络存储'),
-                  SizedBox(height: 2),
-                  Text(
-                    '播放 NAS 和网盘里的视频',
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: TextStyle(color: MaokaiColors.muted, fontSize: 12),
-                  ),
-                ],
-              ),
-            ),
-            SizedBox(width: 7),
-            Icon(
-              Icons.arrow_forward_ios_rounded,
-              color: MaokaiColors.muted,
-              size: 11,
-            ),
-          ],
-        ),
-      ),
+  Widget build(BuildContext context) => LibraryShortcutCard(
+    icon: Icons.lan_outlined,
+    title: '网络存储',
+    subtitle: '播放 NAS 和网盘里的视频',
+    television: television,
+    onTap: () => unawaited(
+      openNetworkStorage(context, account: account, television: television),
     ),
   );
 }

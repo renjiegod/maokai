@@ -15,6 +15,27 @@ double pageGutter(BuildContext context, bool television) => television
     ? 34
     : 18;
 
+/// Shares the TV shell's active navigation rail target with pages inside it,
+/// so pressing Left at a page's left edge returns to the selected section.
+class TvRailScope extends InheritedWidget {
+  const TvRailScope({
+    super.key,
+    required this.activeNavFocus,
+    required this.focusActiveNav,
+    required super.child,
+  });
+
+  final FocusNode activeNavFocus;
+  final VoidCallback focusActiveNav;
+
+  static TvRailScope? maybeOf(BuildContext context) =>
+      context.dependOnInheritedWidgetOfExactType<TvRailScope>();
+
+  @override
+  bool updateShouldNotify(TvRailScope oldWidget) =>
+      activeNavFocus != oldWidget.activeNavFocus;
+}
+
 class FocusCard extends StatefulWidget {
   const FocusCard({
     super.key,
@@ -27,6 +48,7 @@ class FocusCard extends StatefulWidget {
     this.radius = 13,
     this.label,
     this.onMenu,
+    this.scaleOnFocus = true,
   });
 
   final Widget child;
@@ -41,12 +63,16 @@ class FocusCard extends StatefulWidget {
   /// Secondary actions: long-press, right-click, or the remote's menu key.
   final VoidCallback? onMenu;
 
+  /// Slightly lifts the card on TV focus or desktop hover.
+  final bool scaleOnFocus;
+
   @override
   State<FocusCard> createState() => _FocusCardState();
 }
 
 class _FocusCardState extends State<FocusCard> {
   bool _focused = false;
+  bool _hovered = false;
 
   void _onFocus(bool focused) {
     if (_focused != focused) setState(() => _focused = focused);
@@ -54,50 +80,155 @@ class _FocusCardState extends State<FocusCard> {
     if (focused && widget.television) {
       WidgetsBinding.instance.addPostFrameCallback((_) {
         if (mounted && _focused && ModalRoute.of(context)?.isCurrent != false) {
+          _ensureVisibleForTv(context);
+        }
+      });
+    }
+  }
+
+  /// Keeps the focused card comfortably in view in both its horizontal shelf
+  /// and the page's vertical scroll view without yanking the vertical position
+  /// while moving sideways within an already visible shelf.
+  static void _ensureVisibleForTv(BuildContext context) {
+    final renderObject = context.findRenderObject();
+    if (renderObject is! RenderBox || !renderObject.attached || !renderObject.hasSize) {
+      return;
+    }
+    const duration = Duration(milliseconds: 140);
+    final horizontal = Scrollable.maybeOf(context, axis: Axis.horizontal);
+    if (horizontal != null) {
+      final viewport = horizontal.context.findRenderObject();
+      if (viewport is RenderBox && viewport.hasSize) {
+        final boxRect =
+            renderObject.localToGlobal(Offset.zero) & renderObject.size;
+        final viewRect = viewport.localToGlobal(Offset.zero) & viewport.size;
+        if (boxRect.left < viewRect.left + 24) {
           unawaited(
-            Scrollable.ensureVisible(
-              context,
-              duration: const Duration(milliseconds: 140),
-              alignment: 0.28,
+            horizontal.position.ensureVisible(
+              renderObject,
+              alignment: 0.14,
+              duration: duration,
+              curve: Curves.easeOutCubic,
+              alignmentPolicy: ScrollPositionAlignmentPolicy.keepVisibleAtStart,
+            ),
+          );
+        } else if (boxRect.right > viewRect.right - 24) {
+          unawaited(
+            horizontal.position.ensureVisible(
+              renderObject,
+              alignment: 0.82,
+              duration: duration,
+              curve: Curves.easeOutCubic,
               alignmentPolicy: ScrollPositionAlignmentPolicy.keepVisibleAtEnd,
             ),
           );
         }
-      });
+      }
+    }
+    final vertical = Scrollable.maybeOf(context, axis: Axis.vertical);
+    if (vertical != null) {
+      final viewport = vertical.context.findRenderObject();
+      if (viewport is RenderBox && viewport.hasSize) {
+        final boxRect =
+            renderObject.localToGlobal(Offset.zero) & renderObject.size;
+        final viewRect = viewport.localToGlobal(Offset.zero) & viewport.size;
+        if (boxRect.top < viewRect.top + 28) {
+          unawaited(
+            vertical.position.ensureVisible(
+              renderObject,
+              alignment: 0.22,
+              duration: duration,
+              curve: Curves.easeOutCubic,
+              alignmentPolicy: ScrollPositionAlignmentPolicy.keepVisibleAtStart,
+            ),
+          );
+        } else if (boxRect.bottom > viewRect.bottom - 28) {
+          unawaited(
+            vertical.position.ensureVisible(
+              renderObject,
+              alignment: 0.72,
+              duration: duration,
+              curve: Curves.easeOutCubic,
+              alignmentPolicy: ScrollPositionAlignmentPolicy.keepVisibleAtEnd,
+            ),
+          );
+        }
+      }
     }
   }
 
   @override
   Widget build(BuildContext context) {
     final radius = BorderRadius.circular(widget.radius);
+    final innerRadius = BorderRadius.circular(
+      (widget.radius - 2).clamp(0, widget.radius),
+    );
     final menu = widget.onMenu;
+    final scale = !widget.scaleOnFocus
+        ? 1.0
+        : _focused && widget.television
+        ? 1.028
+        : _hovered && !widget.television
+        ? 1.015
+        : 1.0;
+    final borderColor = _focused
+        ? MaokaiColors.accent
+        : _hovered && !widget.television
+        ? MaokaiColors.accent.withValues(alpha: 0.45)
+        : Colors.transparent;
     Widget card = Semantics(
       button: widget.onTap != null,
       label: widget.label,
-      child: AnimatedContainer(
-        duration: const Duration(milliseconds: 110),
-        decoration: BoxDecoration(
-          border: Border.all(
-            color: _focused ? MaokaiColors.accent : Colors.transparent,
-            width: 2,
-          ),
-          borderRadius: radius,
-        ),
-        child: Material(
-          color: Colors.transparent,
-          borderRadius: radius,
-          clipBehavior: Clip.antiAlias,
-          child: InkWell(
-            onTap: widget.onTap,
-            onLongPress: menu,
-            onSecondaryTap: menu,
-            focusNode: widget.focusNode,
-            onFocusChange: _onFocus,
-            autofocus: widget.autofocus,
+      child: AnimatedScale(
+        scale: scale,
+        duration: const Duration(milliseconds: 130),
+        curve: Curves.easeOutCubic,
+        child: AnimatedContainer(
+          duration: const Duration(milliseconds: 120),
+          decoration: BoxDecoration(
+            border: Border.all(color: borderColor, width: 2),
             borderRadius: radius,
-            focusColor: MaokaiColors.accent.withValues(alpha: 0.16),
-            hoverColor: MaokaiColors.accent.withValues(alpha: 0.08),
-            child: widget.child,
+            boxShadow: _focused
+                ? [
+                    BoxShadow(
+                      color: MaokaiColors.accent.withValues(
+                        alpha: widget.television ? 0.28 : 0.14,
+                      ),
+                      blurRadius: widget.television ? 16 : 8,
+                      spreadRadius: widget.television ? 0.5 : 0,
+                    ),
+                  ]
+                : _hovered && !widget.television
+                ? [
+                    BoxShadow(
+                      color: Colors.black.withValues(alpha: 0.28),
+                      blurRadius: 12,
+                      offset: const Offset(0, 4),
+                    ),
+                  ]
+                : null,
+          ),
+          child: Material(
+            color: Colors.transparent,
+            borderRadius: innerRadius,
+            clipBehavior: Clip.antiAlias,
+            child: InkWell(
+              onTap: widget.onTap,
+              onLongPress: menu,
+              onSecondaryTap: menu,
+              onHover: (hovered) {
+                if (_hovered != hovered) setState(() => _hovered = hovered);
+              },
+              focusNode: widget.focusNode,
+              onFocusChange: _onFocus,
+              autofocus: widget.autofocus,
+              borderRadius: innerRadius,
+              focusColor: MaokaiColors.accent.withValues(
+                alpha: widget.television ? 0.18 : 0.14,
+              ),
+              hoverColor: MaokaiColors.accent.withValues(alpha: 0.08),
+              child: widget.child,
+            ),
           ),
         ),
       ),
@@ -113,6 +244,92 @@ class _FocusCardState extends State<FocusCard> {
     }
     return card;
   }
+}
+
+/// A unified shortcut tile used on the 媒体库 page (已下载, 网络存储, 附近视频, 播放列表).
+class LibraryShortcutCard extends StatelessWidget {
+  const LibraryShortcutCard({
+    super.key,
+    required this.icon,
+    required this.title,
+    required this.subtitle,
+    required this.television,
+    required this.onTap,
+    this.autofocus = false,
+  });
+
+  final IconData icon;
+  final String title;
+  final String subtitle;
+  final bool television;
+  final VoidCallback onTap;
+  final bool autofocus;
+
+  @override
+  Widget build(BuildContext context) => FocusCard(
+    label: title,
+    television: television,
+    autofocus: autofocus,
+    radius: 14,
+    onTap: onTap,
+    child: Container(
+      constraints: const BoxConstraints(minHeight: 72),
+      padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
+      decoration: BoxDecoration(
+        color: MaokaiColors.panel,
+        border: Border.all(color: MaokaiColors.border.withValues(alpha: 0.55)),
+        borderRadius: BorderRadius.circular(12),
+      ),
+      child: Row(
+        children: [
+          Container(
+            width: 40,
+            height: 40,
+            decoration: BoxDecoration(
+              color: MaokaiColors.accent.withValues(alpha: 0.13),
+              borderRadius: BorderRadius.circular(11),
+            ),
+            alignment: Alignment.center,
+            child: Icon(icon, color: MaokaiColors.accent, size: 22),
+          ),
+          const SizedBox(width: 12),
+          Expanded(
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  title,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(
+                    fontSize: television ? 16 : 15,
+                    fontWeight: FontWeight.w600,
+                  ),
+                ),
+                const SizedBox(height: 3),
+                Text(
+                  subtitle,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(
+                    color: MaokaiColors.muted,
+                    fontSize: television ? 13 : 12,
+                  ),
+                ),
+              ],
+            ),
+          ),
+          const SizedBox(width: 6),
+          const Icon(
+            Icons.chevron_right_rounded,
+            color: MaokaiColors.muted,
+            size: 18,
+          ),
+        ],
+      ),
+    ),
+  );
 }
 
 /// A [SimpleDialogOption] that can take the focus as its dialog opens, so
@@ -442,17 +659,31 @@ class _EmbyArtworkState extends State<EmbyArtwork> {
       future: _image,
       builder: (context, snapshot) {
         final bytes = snapshot.data;
-        return bytes == null || bytes.isEmpty
-            ? placeholder
-            : Image.memory(
-                bytes,
-                width: double.infinity,
-                height: double.infinity,
-                fit: widget.fit,
-                alignment: widget.alignment,
-                filterQuality: FilterQuality.medium,
-                errorBuilder: (_, _, _) => placeholder,
-              );
+        if (bytes == null || bytes.isEmpty) return placeholder;
+        return Image.memory(
+          bytes,
+          width: double.infinity,
+          height: double.infinity,
+          fit: widget.fit,
+          alignment: widget.alignment,
+          filterQuality: FilterQuality.medium,
+          frameBuilder: (context, child, frame, wasSynchronouslyLoaded) {
+            if (wasSynchronouslyLoaded) return child;
+            return Stack(
+              fit: StackFit.expand,
+              children: [
+                if (frame == null) placeholder,
+                AnimatedOpacity(
+                  opacity: frame == null ? 0 : 1,
+                  duration: const Duration(milliseconds: 160),
+                  curve: Curves.easeOut,
+                  child: child,
+                ),
+              ],
+            );
+          },
+          errorBuilder: (_, _, _) => placeholder,
+        );
       },
     );
   }
@@ -490,6 +721,9 @@ class MediaCard extends StatelessWidget {
         ? (item.userData.positionTicks / runtime).clamp(0.0, 1.0).toDouble()
         : 0.0;
     final unplayed = item.userData.unplayedItemCount ?? 0;
+    final hasProgress = progress > 0 && progress < 1 && !item.userData.played;
+    final rating = item.communityRating;
+    final showRating = rating != null && rating > 0;
     return FocusCard(
       label: item.name,
       television: television,
@@ -503,53 +737,83 @@ class MediaCard extends StatelessWidget {
         children: [
           AspectRatio(
             aspectRatio: 2 / 3,
-            child: Stack(
-              fit: StackFit.expand,
-              children: [
-                EmbyArtwork(api: api, account: account, item: item),
-                if (item.hasChineseSubtitles)
-                  const Positioned(
-                    top: 8,
-                    left: 8,
-                    child: MediaBadge(label: '中字', semanticLabel: '有中文字幕'),
-                  ),
-                if (item.userData.played)
-                  const Positioned(
-                    top: 8,
-                    right: 8,
-                    child: CircleAvatar(
-                      backgroundColor: MaokaiColors.ink,
-                      foregroundColor: MaokaiColors.accent,
-                      radius: 13,
-                      child: Icon(Icons.check, size: 17, semanticLabel: '已观看'),
-                    ),
-                  )
-                else if (item.type == 'Series' && unplayed > 0)
-                  Positioned(
-                    top: 8,
-                    right: 8,
-                    child: MediaBadge(
-                      label: unplayed > 99 ? '99+' : '$unplayed',
-                      semanticLabel: '$unplayed 集未看',
-                      strong: true,
-                    ),
-                  ),
-                if (progress > 0 && progress < 1 && !item.userData.played)
-                  Positioned(
-                    left: 8,
-                    right: 8,
-                    bottom: 8,
-                    child: LinearProgressIndicator(
-                      value: progress,
-                      color: MaokaiColors.accent,
-                      backgroundColor: MaokaiColors.canvas.withValues(
-                        alpha: 0.85,
+            child: ClipRRect(
+              borderRadius: BorderRadius.circular(11),
+              child: Stack(
+                fit: StackFit.expand,
+                children: [
+                  EmbyArtwork(api: api, account: account, item: item),
+                  if (showRating || hasProgress)
+                    const Positioned(
+                      left: 0,
+                      right: 0,
+                      bottom: 0,
+                      height: 44,
+                      child: IgnorePointer(
+                        child: DecoratedBox(
+                          decoration: BoxDecoration(
+                            gradient: LinearGradient(
+                              begin: Alignment.topCenter,
+                              end: Alignment.bottomCenter,
+                              colors: [
+                                Colors.transparent,
+                                Color(0xBD0C1318),
+                              ],
+                            ),
+                          ),
+                        ),
                       ),
-                      minHeight: 3,
-                      borderRadius: BorderRadius.circular(4),
                     ),
-                  ),
-              ],
+                  if (item.hasChineseSubtitles)
+                    const Positioned(
+                      top: 7,
+                      left: 7,
+                      child: MediaBadge(label: '中字', semanticLabel: '有中文字幕'),
+                    ),
+                  if (item.userData.played)
+                    const Positioned(
+                      top: 7,
+                      right: 7,
+                      child: CircleAvatar(
+                        backgroundColor: MaokaiColors.ink,
+                        foregroundColor: MaokaiColors.accent,
+                        radius: 13,
+                        child: Icon(Icons.check, size: 17, semanticLabel: '已观看'),
+                      ),
+                    )
+                  else if (item.type == 'Series' && unplayed > 0)
+                    Positioned(
+                      top: 7,
+                      right: 7,
+                      child: MediaBadge(
+                        label: unplayed > 99 ? '99+' : '$unplayed',
+                        semanticLabel: '$unplayed 集未看',
+                        strong: true,
+                      ),
+                    ),
+                  if (showRating)
+                    Positioned(
+                      left: 7,
+                      bottom: hasProgress ? 14 : 7,
+                      child: _RatingBadge(rating: rating),
+                    ),
+                  if (hasProgress)
+                    Positioned(
+                      left: 7,
+                      right: 7,
+                      bottom: 7,
+                      child: LinearProgressIndicator(
+                        value: progress,
+                        color: MaokaiColors.accent,
+                        backgroundColor: MaokaiColors.canvas.withValues(
+                          alpha: 0.85,
+                        ),
+                        minHeight: 3,
+                        borderRadius: BorderRadius.circular(4),
+                      ),
+                    ),
+                ],
+              ),
             ),
           ),
           Padding(
@@ -621,6 +885,45 @@ class MediaBadge extends StatelessWidget {
           fontWeight: FontWeight.w700,
           color: strong ? MaokaiColors.ink : MaokaiColors.accent,
         ),
+      ),
+    ),
+  );
+}
+
+class _RatingBadge extends StatelessWidget {
+  const _RatingBadge({required this.rating});
+
+  final double rating;
+
+  @override
+  Widget build(BuildContext context) => Semantics(
+    label: '评分 ${rating.toStringAsFixed(1)}',
+    excludeSemantics: true,
+    child: Container(
+      padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 2),
+      decoration: BoxDecoration(
+        color: MaokaiColors.canvas.withValues(alpha: 0.82),
+        borderRadius: BorderRadius.circular(6),
+      ),
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          const Icon(
+            Icons.star_rounded,
+            size: 12,
+            color: Color(0xFFF6C453),
+          ),
+          const SizedBox(width: 2),
+          Text(
+            rating.toStringAsFixed(1),
+            style: const TextStyle(
+              fontSize: 11,
+              height: 1.2,
+              fontWeight: FontWeight.w700,
+              color: MaokaiColors.foreground,
+            ),
+          ),
+        ],
       ),
     ),
   );

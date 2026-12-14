@@ -158,9 +158,13 @@ class _DownloadsEntryState extends ConsumerState<DownloadsEntry> {
           if (completed.isNotEmpty)
             '${completed.length} 项 · ${formatBytes(completed.fold(0, (sum, task) => sum + task.storedBytes))}',
         ];
-        return FocusCard(
-          label: '已下载',
-          radius: 14,
+        return LibraryShortcutCard(
+          icon: Icons.download_for_offline_rounded,
+          title: '已下载',
+          subtitle: summary.isEmpty
+              ? '下载影片后，没有网络也能观看'
+              : summary.join(' · '),
+          television: widget.television,
           onTap: () => Navigator.of(context).push<void>(
             MaterialPageRoute(
               builder: (_) => DownloadsPage(
@@ -168,44 +172,6 @@ class _DownloadsEntryState extends ConsumerState<DownloadsEntry> {
                 account: widget.account,
                 television: widget.television,
               ),
-            ),
-          ),
-          child: Container(
-            color: MaokaiColors.panel,
-            padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 14),
-            child: Row(
-              children: [
-                const Icon(
-                  Icons.download_for_offline_rounded,
-                  color: MaokaiColors.accent,
-                  size: 30,
-                ),
-                const SizedBox(width: 14),
-                Expanded(
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Text(
-                        '已下载',
-                        style: Theme.of(context).textTheme.titleMedium,
-                      ),
-                      const SizedBox(height: 3),
-                      Text(
-                        summary.isEmpty
-                            ? '下载影片后，没有网络也能观看'
-                            : summary.join(' · '),
-                        style: const TextStyle(color: MaokaiColors.muted),
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                      ),
-                    ],
-                  ),
-                ),
-                const Icon(
-                  Icons.chevron_right_rounded,
-                  color: MaokaiColors.muted,
-                ),
-              ],
             ),
           ),
         );

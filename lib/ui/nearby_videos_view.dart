@@ -40,17 +40,16 @@ class NearbyVideosEntry extends StatelessWidget {
   final bool television;
 
   @override
-  Widget build(BuildContext context) => Align(
-    alignment: Alignment.centerLeft,
-    child: OutlinedButton.icon(
-      onPressed: () => Navigator.of(context).push<void>(
-        MaterialPageRoute(
-          builder: (_) =>
-              NearbyVideosPage(controller: controller, television: television),
-        ),
+  Widget build(BuildContext context) => LibraryShortcutCard(
+    icon: Icons.devices_other_rounded,
+    title: '附近视频',
+    subtitle: '局域网内共享与播放视频',
+    television: television,
+    onTap: () => Navigator.of(context).push<void>(
+      MaterialPageRoute(
+        builder: (_) =>
+            NearbyVideosPage(controller: controller, television: television),
       ),
-      icon: const Icon(Icons.video_library_outlined),
-      label: const Text('附近视频'),
     ),
   );
 }

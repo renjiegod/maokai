@@ -229,7 +229,11 @@ class _LibraryShellState extends State<_LibraryShell> {
 
   final _opened = <int>{0};
   final _storage = PageStorageBucket();
-  final _settingsFocus = FocusNode(debugLabel: '设置导航');
+  late final _navNodes = [
+    for (final section in _sections) FocusNode(debugLabel: '${section.label}导航'),
+  ];
+  final _railFocus = FocusScopeNode(debugLabel: '侧边导航栏');
+  final _contentFocus = FocusScopeNode(debugLabel: '主内容区');
   RemoteCatalogHost? _catalog;
   int _section = 0;
   int _revision = 0;
@@ -270,8 +274,55 @@ class _LibraryShellState extends State<_LibraryShell> {
       widget.cloud.catalogHost = null;
     }
     HomeWidgetLinks.instance.removeListener(_openWidgetLink);
-    _settingsFocus.dispose();
+    for (final node in _navNodes) {
+      node.dispose();
+    }
+    _railFocus.dispose();
+    _contentFocus.dispose();
     super.dispose();
+  }
+
+  void _focusActiveNav() {
+    if (!mounted) return;
+    _navNodes[_section].requestFocus();
+  }
+
+  void _focusContent({bool preferPrevious = true}) {
+    if (!mounted) return;
+    if (preferPrevious) {
+      final focused = _contentFocus.focusedChild;
+      if (focused != null && focused.canRequestFocus) {
+        focused.requestFocus();
+        return;
+      }
+    }
+    final current = FocusManager.instance.primaryFocus;
+    if (current != null &&
+        current.focusInDirection(TraversalDirection.right) &&
+        _contentFocus.hasFocus) {
+      return;
+    }
+    _contentFocus.requestFocus();
+    if (!_contentFocus.nextFocus()) {
+      final first = _contentFocus.traversalDescendants.firstOrNull;
+      first?.requestFocus();
+    }
+  }
+
+  void _handleTvBack() {
+    if (!_television) return;
+    if (!_railFocus.hasFocus) {
+      _focusActiveNav();
+      return;
+    }
+    if (_section != 0) {
+      _select(0);
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) _navNodes[0].requestFocus();
+      });
+      return;
+    }
+    unawaited(SystemNavigator.pop());
   }
 
   /// Opens a title tapped on the Android home-screen widget.
@@ -429,14 +480,14 @@ class _LibraryShellState extends State<_LibraryShell> {
       account: _account,
       television: _television,
       active: _section == index,
-      navigationFocus: _television ? _settingsFocus : null,
+      navigationFocus: _television ? _navNodes[4] : null,
     ),
   };
 
   @override
   Widget build(BuildContext context) {
     final wide = _television || MediaQuery.sizeOf(context).width >= 900;
-    final pages = PageStorage(
+    Widget pages = PageStorage(
       bucket: _storage,
       child: IndexedStack(
         index: _section,
@@ -459,7 +510,14 @@ class _LibraryShellState extends State<_LibraryShell> {
         ],
       ),
     );
-    return Scaffold(
+    if (_television) {
+      pages = TvRailScope(
+        activeNavFocus: _navNodes[_section],
+        focusActiveNav: _focusActiveNav,
+        child: FocusScope(node: _contentFocus, child: pages),
+      );
+    }
+    final scaffold = Scaffold(
       body: SafeArea(
         bottom: wide,
         child: Row(
@@ -503,10 +561,18 @@ class _LibraryShellState extends State<_LibraryShell> {
               ],
             ),
     );
+    if (!_television) return scaffold;
+    return PopScope(
+      canPop: false,
+      onPopInvokedWithResult: (didPop, _) {
+        if (!didPop) _handleTvBack();
+      },
+      child: scaffold,
+    );
   }
 
   Widget _navigation() => SizedBox(
-    width: _television ? 169 : 207,
+    width: _television ? 182 : 207,
     child: ColoredBox(
       color: MaokaiColors.panel,
       child: Padding(
@@ -516,131 +582,195 @@ class _LibraryShellState extends State<_LibraryShell> {
           _television ? 14 : 19,
           20,
         ),
-        child: FocusTraversalGroup(
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              const Padding(
-                padding: EdgeInsets.symmetric(horizontal: 6),
-                child: MaokaiMark(),
-              ),
-              const SizedBox(height: 29),
-              Expanded(
-                child: ListView.separated(
-                  padding: EdgeInsets.zero,
-                  itemCount: _sections.length,
-                  separatorBuilder: (_, _) => const SizedBox(height: 5),
-                  itemBuilder: (context, index) {
-                    final section = _sections[index];
-                    final selected = index == _section;
-                    final destination = FocusCard(
-                      television: _television,
-                      autofocus: _television && index == 0,
-                      focusNode: _television && index == _sections.length - 1
-                          ? _settingsFocus
-                          : null,
-                      onTap: () => _select(index),
-                      radius: 11,
-                      child: Container(
-                        constraints: const BoxConstraints(minHeight: 46),
-                        padding: const EdgeInsets.symmetric(horizontal: 11),
-                        color: selected
-                            ? MaokaiColors.raised
-                            : Colors.transparent,
-                        child: Row(
-                          children: [
-                            Icon(
-                              selected ? section.selected : section.icon,
-                              color: selected
-                                  ? MaokaiColors.accent
-                                  : MaokaiColors.muted,
-                              size: 22,
-                            ),
-                            const SizedBox(width: 11),
-                            Text(
-                              section.label,
-                              style: TextStyle(
-                                color: selected
-                                    ? MaokaiColors.foreground
-                                    : MaokaiColors.muted,
-                                fontWeight: selected
-                                    ? FontWeight.w600
-                                    : FontWeight.w400,
-                                fontSize: 15,
-                              ),
-                            ),
-                          ],
-                        ),
-                      ),
-                    );
-                    return _television && index == 0
-                        ? Shortcuts(
-                            shortcuts: const {
-                              SingleActivator(LogicalKeyboardKey.arrowUp):
-                                  DoNothingAndStopPropagationIntent(),
-                            },
-                            child: destination,
-                          )
-                        : destination;
-                  },
+        child: FocusScope(
+          node: _railFocus,
+          child: FocusTraversalGroup(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                const Padding(
+                  padding: EdgeInsets.symmetric(horizontal: 6),
+                  child: MaokaiMark(),
                 ),
-              ),
-              if (!_television) const DlnaCastShortcut(),
-              if (!_television) const RemoteShortcut(),
-              const UpdateEntry(noticeOnly: true),
-              const Divider(),
-              const SizedBox(height: 8),
-              FocusCard(
-                television: _television,
-                onTap: () => _select(4),
-                child: Padding(
-                  padding: const EdgeInsets.symmetric(
-                    horizontal: 8,
-                    vertical: 7,
-                  ),
-                  child: Row(
-                    children: [
-                      CircleAvatar(
-                        radius: 16,
-                        backgroundColor: MaokaiColors.raised,
-                        child: Text(
-                          _account.userName.characters.firstOrNull
-                                  ?.toUpperCase() ??
-                              'E',
-                        ),
-                      ),
-                      const SizedBox(width: 8),
-                      Expanded(
-                        child: Column(
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          children: [
-                            Text(
-                              _account.userName,
-                              overflow: TextOverflow.ellipsis,
-                              maxLines: 1,
-                            ),
-                            ListenableBuilder(
-                              listenable: globalProxy,
-                              builder: (context, _) => Text(
-                                globalProxy.active != null
-                                    ? '全局代理'
-                                    : _account.route.proxy == null
-                                    ? '直连'
-                                    : 'HTTP 代理',
-                                style: const TextStyle(
-                                  fontSize: 11,
-                                  color: MaokaiColors.muted,
+                const SizedBox(height: 29),
+                Expanded(
+                  child: ListView.separated(
+                    padding: EdgeInsets.zero,
+                    itemCount: _sections.length,
+                    separatorBuilder: (_, _) => const SizedBox(height: 6),
+                    itemBuilder: (context, index) {
+                      final section = _sections[index];
+                      final selected = index == _section;
+                      Widget destination = FocusCard(
+                        television: _television,
+                        autofocus: _television && index == 0,
+                        scaleOnFocus: false,
+                        focusNode: _navNodes[index],
+                        onTap: () => _select(index),
+                        radius: 11,
+                        child: Container(
+                          constraints: const BoxConstraints(minHeight: 46),
+                          padding: const EdgeInsets.symmetric(horizontal: 10),
+                          decoration: BoxDecoration(
+                            color: selected
+                                ? MaokaiColors.raised
+                                : Colors.transparent,
+                            borderRadius: BorderRadius.circular(9),
+                          ),
+                          child: Row(
+                            children: [
+                              AnimatedContainer(
+                                duration: const Duration(milliseconds: 160),
+                                width: 3.5,
+                                height: selected ? 20 : 0,
+                                margin: const EdgeInsets.only(right: 8),
+                                decoration: BoxDecoration(
+                                  color: selected
+                                      ? MaokaiColors.accent
+                                      : Colors.transparent,
+                                  borderRadius: BorderRadius.circular(2),
                                 ),
                               ),
-                            ),
-                          ],
+                              Icon(
+                                selected ? section.selected : section.icon,
+                                color: selected
+                                    ? MaokaiColors.accent
+                                    : MaokaiColors.muted,
+                                size: 22,
+                              ),
+                              const SizedBox(width: 10),
+                              Expanded(
+                                child: Text(
+                                  section.label,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: TextStyle(
+                                    color: selected
+                                        ? MaokaiColors.foreground
+                                        : MaokaiColors.muted,
+                                    fontWeight: selected
+                                        ? FontWeight.w600
+                                        : FontWeight.w400,
+                                    fontSize: 15,
+                                  ),
+                                ),
+                              ),
+                            ],
+                          ),
                         ),
-                      ),
-                    ],
+                      );
+                      if (_television) {
+                        destination = Focus(
+                          canRequestFocus: false,
+                          skipTraversal: true,
+                          onKeyEvent: (_, event) {
+                            if (event is KeyUpEvent) {
+                              return KeyEventResult.ignored;
+                            }
+                            if (event.logicalKey ==
+                                LogicalKeyboardKey.arrowRight) {
+                              if (index != _section) {
+                                _select(index);
+                                WidgetsBinding.instance.addPostFrameCallback((
+                                  _,
+                                ) {
+                                  if (mounted) {
+                                    _focusContent(preferPrevious: false);
+                                  }
+                                });
+                              } else {
+                                _focusContent();
+                              }
+                              return KeyEventResult.handled;
+                            }
+                            if (index == 0 &&
+                                event.logicalKey ==
+                                    LogicalKeyboardKey.arrowUp) {
+                              return KeyEventResult.handled;
+                            }
+                            return KeyEventResult.ignored;
+                          },
+                          child: destination,
+                        );
+                      }
+                      return destination;
+                    },
                   ),
                 ),
-              ),
-            ],
+                if (!_television) const DlnaCastShortcut(),
+                if (!_television) const RemoteShortcut(),
+                const UpdateEntry(noticeOnly: true),
+                const Divider(),
+                const SizedBox(height: 8),
+                Focus(
+                  canRequestFocus: false,
+                  skipTraversal: true,
+                  onKeyEvent: (_, event) {
+                    if (!_television || event is KeyUpEvent) {
+                      return KeyEventResult.ignored;
+                    }
+                    if (event.logicalKey == LogicalKeyboardKey.arrowDown) {
+                      return KeyEventResult.handled;
+                    }
+                    if (event.logicalKey == LogicalKeyboardKey.arrowRight) {
+                      _focusContent();
+                      return KeyEventResult.handled;
+                    }
+                    return KeyEventResult.ignored;
+                  },
+                  child: FocusCard(
+                    television: _television,
+                    scaleOnFocus: false,
+                    onTap: () => _select(4),
+                    child: Padding(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 8,
+                        vertical: 7,
+                      ),
+                      child: Row(
+                        children: [
+                          CircleAvatar(
+                            radius: 16,
+                            backgroundColor: MaokaiColors.raised,
+                            child: Text(
+                              _account.userName.characters.firstOrNull
+                                      ?.toUpperCase() ??
+                                  'E',
+                            ),
+                          ),
+                          const SizedBox(width: 8),
+                          Expanded(
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                Text(
+                                  _account.userName,
+                                  overflow: TextOverflow.ellipsis,
+                                  maxLines: 1,
+                                ),
+                                ListenableBuilder(
+                                  listenable: globalProxy,
+                                  builder: (context, _) => Text(
+                                    globalProxy.active != null
+                                        ? '全局代理'
+                                        : _account.route.proxy == null
+                                        ? '直连'
+                                        : 'HTTP 代理',
+                                    style: const TextStyle(
+                                      fontSize: 11,
+                                      color: MaokaiColors.muted,
+                                    ),
+                                  ),
+                                ),
+                              ],
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ),
+                ),
+              ],
+            ),
           ),
         ),
       ),

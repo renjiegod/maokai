@@ -151,6 +151,8 @@ class HomeLibraryStrip extends StatelessWidget {
         else
           LibraryStrip(
             libraries: libraries,
+            api: scope.api,
+            account: scope.account,
             television: scope.television,
             onOpen: onOpen,
             onMenu: onMenu,

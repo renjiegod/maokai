@@ -1,3 +1,6 @@
+import 'dart:async';
+
+import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../emby/emby.dart';
@@ -32,22 +35,8 @@ class ShelfHeader extends StatelessWidget {
   final Widget? trailing;
 
   @override
-  Widget build(BuildContext context) => Row(
-    crossAxisAlignment: CrossAxisAlignment.end,
-    children: [
-      Expanded(
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Text(title, style: Theme.of(context).textTheme.titleLarge),
-            if (subtitle != null)
-              Text(
-                subtitle!,
-                style: const TextStyle(color: MaokaiColors.muted, fontSize: 12),
-              ),
-          ],
-        ),
-      ),
+  Widget build(BuildContext context) {
+    final actions = <Widget>[
       ?trailing,
       if (onMore != null)
         TextButton(
@@ -61,12 +50,49 @@ class ShelfHeader extends StatelessWidget {
             ],
           ),
         ),
-    ],
-  );
+    ];
+    return Row(
+      crossAxisAlignment: CrossAxisAlignment.center,
+      children: [
+        Container(
+          width: 3.5,
+          height: subtitle != null ? 24 : 18,
+          margin: const EdgeInsets.only(right: 10),
+          decoration: BoxDecoration(
+            color: MaokaiColors.accent,
+            borderRadius: BorderRadius.circular(2),
+          ),
+        ),
+        Expanded(
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text(title, style: Theme.of(context).textTheme.titleLarge),
+              if (subtitle != null)
+                Text(
+                  subtitle!,
+                  style: const TextStyle(
+                    color: MaokaiColors.muted,
+                    fontSize: 12,
+                  ),
+                ),
+            ],
+          ),
+        ),
+        if (actions.isNotEmpty)
+          television
+              ? ControlRow(
+                  leftTarget: TvRailScope.maybeOf(context)?.activeNavFocus,
+                  child: Row(mainAxisSize: MainAxisSize.min, children: actions),
+                )
+              : Row(mainAxisSize: MainAxisSize.min, children: actions),
+      ],
+    );
+  }
 }
 
 /// A titled horizontal row of posters, or of 16:9 cards when [landscape].
-class PosterShelf extends StatelessWidget {
+class PosterShelf extends StatefulWidget {
   const PosterShelf({
     super.key,
     required this.title,
@@ -107,73 +133,273 @@ class PosterShelf extends StatelessWidget {
   final bool autofocus;
 
   @override
+  State<PosterShelf> createState() => _PosterShelfState();
+}
+
+class _PosterShelfState extends State<PosterShelf> {
+  final _scroll = ScrollController();
+  bool _hovered = false;
+  bool _canLeft = false;
+  bool _canRight = false;
+
+  @override
+  void initState() {
+    super.initState();
+    _scroll.addListener(_updateArrows);
+    WidgetsBinding.instance.addPostFrameCallback((_) => _updateArrows());
+  }
+
+  @override
+  void didUpdateWidget(covariant PosterShelf oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.items.length != widget.items.length) {
+      WidgetsBinding.instance.addPostFrameCallback((_) => _updateArrows());
+    }
+  }
+
+  @override
+  void dispose() {
+    _scroll.removeListener(_updateArrows);
+    _scroll.dispose();
+    super.dispose();
+  }
+
+  void _updateArrows() {
+    if (!mounted || widget.television || !_scroll.hasClients) return;
+    final position = _scroll.position;
+    final canLeft = position.pixels > 4;
+    final canRight = position.maxScrollExtent - position.pixels > 4;
+    if (canLeft != _canLeft || canRight != _canRight) {
+      setState(() {
+        _canLeft = canLeft;
+        _canRight = canRight;
+      });
+    }
+  }
+
+  void _scrollBy(int direction) {
+    if (!_scroll.hasClients) return;
+    final position = _scroll.position;
+    final delta = (position.viewportDimension * 0.72).clamp(240.0, 900.0);
+    final target = (position.pixels + direction * delta).clamp(
+      position.minScrollExtent,
+      position.maxScrollExtent,
+    );
+    unawaited(
+      _scroll.animateTo(
+        target,
+        duration: const Duration(milliseconds: 280),
+        curve: Curves.easeOutCubic,
+      ),
+    );
+  }
+
+  double _shelfHeight(BuildContext context, double cardWidth) {
+    final scale = MediaQuery.textScalerOf(context);
+    if (widget.landscape) {
+      final titleSize = widget.television ? 16.0 : 14.0;
+      final captionSize = widget.television ? 13.0 : 12.0;
+      final art = (cardWidth - 4) * 9 / 16 + 4;
+      return art +
+          8 +
+          scale.scale(titleSize) * 1.45 +
+          1 +
+          scale.scale(captionSize) * 1.45 +
+          14;
+    }
+    return mediaCardExtent(context, cardWidth, television: widget.television) +
+        8;
+  }
+
+  @override
   Widget build(BuildContext context) {
-    final width = landscape
-        ? (television ? 268.0 : 236.0)
-        : (television ? 148.0 : 136.0);
-    final height = landscape ? width * 9 / 16 + 60 : width * 1.5 + 61;
+    final television = widget.television;
+    final width = widget.landscape
+        ? (television ? 276.0 : 244.0)
+        : (television ? 152.0 : 138.0);
+    final height = _shelfHeight(context, width);
+    final artHeight = widget.landscape ? width * 9 / 16 : width * 1.5;
+    final rail = television ? TvRailScope.maybeOf(context) : null;
+    Widget list = SizedBox(
+      height: height,
+      child: ListView.separated(
+        key: PageStorageKey('shelf-${widget.title}'),
+        controller: _scroll,
+        scrollDirection: Axis.horizontal,
+        clipBehavior: Clip.none,
+        padding: const EdgeInsets.symmetric(vertical: 4),
+        scrollCacheExtent: const ScrollCacheExtent.pixels(450),
+        itemCount: widget.items.length,
+        findItemIndexCallback: (key) {
+          if (key is! ValueKey<String>) return null;
+          final index = widget.items.indexWhere((item) => item.id == key.value);
+          return index < 0 ? null : index;
+        },
+        separatorBuilder: (_, _) => SizedBox(width: television ? 12 : 10),
+        itemBuilder: (context, index) {
+          final item = widget.items[index];
+          Widget card = SizedBox(
+            key: ValueKey(item.id),
+            width: width,
+            child: widget.landscape
+                ? LandscapeCard(
+                    api: widget.api,
+                    account: widget.account,
+                    item: item,
+                    television: television,
+                    autofocus: widget.autofocus && index == 0,
+                    caption: widget.captionOf?.call(item),
+                    onTap: () => widget.onOpen(item),
+                    onMenu: widget.onMenu == null
+                        ? null
+                        : () => widget.onMenu!(item),
+                  )
+                : MediaCard(
+                    api: widget.api,
+                    account: widget.account,
+                    item: item,
+                    television: television,
+                    autofocus: widget.autofocus && index == 0,
+                    onTap: () => widget.onOpen(item),
+                    onMenu: widget.onMenu == null
+                        ? null
+                        : () => widget.onMenu!(item),
+                  ),
+          );
+          if (television &&
+              (index == 0 || index == widget.items.length - 1)) {
+            final isFirst = index == 0;
+            final isLast = index == widget.items.length - 1;
+            card = Focus(
+              canRequestFocus: false,
+              skipTraversal: true,
+              onKeyEvent: (_, event) {
+                if (event is KeyUpEvent) return KeyEventResult.ignored;
+                if (isFirst &&
+                    event.logicalKey == LogicalKeyboardKey.arrowLeft &&
+                    rail != null) {
+                  rail.focusActiveNav();
+                  return KeyEventResult.handled;
+                }
+                if (isLast &&
+                    event.logicalKey == LogicalKeyboardKey.arrowRight) {
+                  return KeyEventResult.handled;
+                }
+                return KeyEventResult.ignored;
+              },
+              child: card,
+            );
+          }
+          return card;
+        },
+      ),
+    );
+    if (!television) {
+      list = MouseRegion(
+        onEnter: (_) {
+          _updateArrows();
+          if (!_hovered) setState(() => _hovered = true);
+        },
+        onExit: (_) {
+          if (_hovered) setState(() => _hovered = false);
+        },
+        child: Stack(
+          clipBehavior: Clip.none,
+          children: [
+            list,
+            if (_canLeft)
+              Positioned(
+                left: 6,
+                top: (artHeight - 38) / 2 + 4,
+                child: AnimatedOpacity(
+                  opacity: _hovered ? 1 : 0,
+                  duration: const Duration(milliseconds: 150),
+                  child: IgnorePointer(
+                    ignoring: !_hovered,
+                    child: _ShelfScrollButton(
+                      icon: Icons.chevron_left_rounded,
+                      tooltip: '向左滚动',
+                      onPressed: () => _scrollBy(-1),
+                    ),
+                  ),
+                ),
+              ),
+            if (_canRight)
+              Positioned(
+                right: 6,
+                top: (artHeight - 38) / 2 + 4,
+                child: AnimatedOpacity(
+                  opacity: _hovered ? 1 : 0,
+                  duration: const Duration(milliseconds: 150),
+                  child: IgnorePointer(
+                    ignoring: !_hovered,
+                    child: _ShelfScrollButton(
+                      icon: Icons.chevron_right_rounded,
+                      tooltip: '向右滚动',
+                      onPressed: () => _scrollBy(1),
+                    ),
+                  ),
+                ),
+              ),
+          ],
+        ),
+      );
+    }
     return FocusTraversalGroup(
+      policy: television ? LineTraversalPolicy() : null,
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
           ShelfHeader(
-            title: title,
-            subtitle: subtitle,
-            onMore: onMore,
+            title: widget.title,
+            subtitle: widget.subtitle,
+            onMore: widget.onMore,
             television: television,
-            trailing: trailing,
+            trailing: widget.trailing,
           ),
-          const SizedBox(height: 9),
-          SizedBox(
-            height: height,
-            child: ListView.separated(
-              key: PageStorageKey('shelf-$title'),
-              scrollDirection: Axis.horizontal,
-              scrollCacheExtent: const ScrollCacheExtent.pixels(450),
-              itemCount: items.length,
-              findItemIndexCallback: (key) {
-                if (key is! ValueKey<String>) return null;
-                final index = items.indexWhere((item) => item.id == key.value);
-                return index < 0 ? null : index;
-              },
-              separatorBuilder: (_, _) => const SizedBox(width: 9),
-              itemBuilder: (context, index) {
-                final item = items[index];
-                return SizedBox(
-                  key: ValueKey(item.id),
-                  width: width,
-                  child: landscape
-                      ? LandscapeCard(
-                          api: api,
-                          account: account,
-                          item: item,
-                          television: television,
-                          autofocus: autofocus && index == 0,
-                          caption: captionOf?.call(item),
-                          onTap: () => onOpen(item),
-                          onMenu: onMenu == null ? null : () => onMenu!(item),
-                        )
-                      : MediaCard(
-                          api: api,
-                          account: account,
-                          item: item,
-                          television: television,
-                          autofocus: autofocus && index == 0,
-                          onTap: () => onOpen(item),
-                          onMenu: onMenu == null ? null : () => onMenu!(item),
-                        ),
-                );
-              },
-            ),
-          ),
+          const SizedBox(height: 8),
+          list,
         ],
       ),
     );
   }
 }
 
+class _ShelfScrollButton extends StatelessWidget {
+  const _ShelfScrollButton({
+    required this.icon,
+    required this.tooltip,
+    required this.onPressed,
+  });
+
+  final IconData icon;
+  final String tooltip;
+  final VoidCallback onPressed;
+
+  @override
+  Widget build(BuildContext context) => Tooltip(
+    message: tooltip,
+    child: Material(
+      color: MaokaiColors.canvas.withValues(alpha: 0.86),
+      shape: CircleBorder(
+        side: BorderSide(color: MaokaiColors.border.withValues(alpha: 0.85)),
+      ),
+      elevation: 4,
+      child: InkWell(
+        customBorder: const CircleBorder(),
+        onTap: onPressed,
+        child: SizedBox(
+          width: 38,
+          height: 38,
+          child: Icon(icon, color: MaokaiColors.foreground, size: 24),
+        ),
+      ),
+    ),
+  );
+}
+
 /// A 16:9 card with progress, for continue watching, next up and episodes.
-class LandscapeCard extends StatelessWidget {
+class LandscapeCard extends StatefulWidget {
   const LandscapeCard({
     super.key,
     required this.api,
@@ -200,89 +426,165 @@ class LandscapeCard extends StatelessWidget {
   final String? caption;
 
   @override
+  State<LandscapeCard> createState() => _LandscapeCardState();
+}
+
+class _LandscapeCardState extends State<LandscapeCard> {
+  bool _focused = false;
+  bool _hovered = false;
+
+  @override
   Widget build(BuildContext context) {
+    final item = widget.item;
+    final television = widget.television;
     final runtime = item.runtimeTicks ?? 0;
     final progress = runtime > 0
         ? (item.userData.positionTicks / runtime).clamp(0.0, 1.0).toDouble()
         : 0.0;
     final episode = item.type == 'Episode';
     final heading =
-        title ?? (episode ? item.seriesName ?? item.name : item.name);
+        widget.title ?? (episode ? item.seriesName ?? item.name : item.name);
     final detail =
-        caption ??
+        widget.caption ??
         (episode ? episodeLabel(item, withName: true) : mediaCaption(item));
-    return FocusCard(
-      label: heading,
-      television: television,
-      autofocus: autofocus,
-      onTap: onTap,
-      onMenu: onMenu,
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: [
-          AspectRatio(
-            aspectRatio: 16 / 9,
-            child: Stack(
-              fit: StackFit.expand,
-              children: [
-                EmbyArtwork(
-                  api: api,
-                  account: account,
-                  item: item,
-                  type: episode && item.primaryImageTag != null
-                      ? 'Primary'
-                      : artworkType(item),
-                  width: 520,
-                ),
-                if (item.hasChineseSubtitles)
-                  const Positioned(
-                    top: 8,
-                    left: 8,
-                    child: MediaBadge(label: '中字', semanticLabel: '有中文字幕'),
-                  ),
-                if (progress > 0 && progress < 1 && !item.userData.played)
-                  Positioned(
-                    left: 0,
-                    right: 0,
-                    bottom: 0,
-                    child: LinearProgressIndicator(
-                      value: progress,
-                      color: MaokaiColors.accent,
-                      backgroundColor: MaokaiColors.canvas.withValues(
-                        alpha: 0.7,
-                      ),
-                      minHeight: 4,
+    final hasProgress = progress > 0 && progress < 1 && !item.userData.played;
+    final showPlayOverlay = item.isPlayable && (_focused || _hovered);
+    return MouseRegion(
+      onEnter: (_) {
+        if (!_hovered) setState(() => _hovered = true);
+      },
+      onExit: (_) {
+        if (_hovered) setState(() => _hovered = false);
+      },
+      child: FocusCard(
+        label: heading,
+        television: television,
+        autofocus: widget.autofocus,
+        onFocus: (focused) {
+          if (_focused != focused) setState(() => _focused = focused);
+        },
+        onTap: widget.onTap,
+        onMenu: widget.onMenu,
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            AspectRatio(
+              aspectRatio: 16 / 9,
+              child: ClipRRect(
+                borderRadius: BorderRadius.circular(11),
+                child: Stack(
+                  fit: StackFit.expand,
+                  children: [
+                    EmbyArtwork(
+                      api: widget.api,
+                      account: widget.account,
+                      item: item,
+                      type: episode && item.primaryImageTag != null
+                          ? 'Primary'
+                          : artworkType(item),
+                      width: 520,
                     ),
-                  ),
-              ],
-            ),
-          ),
-          Padding(
-            padding: const EdgeInsets.fromLTRB(7, 8, 7, 1),
-            child: Text(
-              heading,
-              maxLines: 1,
-              overflow: TextOverflow.ellipsis,
-              style: TextStyle(
-                fontSize: television ? 16 : 14,
-                fontWeight: FontWeight.w600,
+                    if (hasProgress || showPlayOverlay)
+                      const Positioned(
+                        left: 0,
+                        right: 0,
+                        bottom: 0,
+                        height: 44,
+                        child: IgnorePointer(
+                          child: DecoratedBox(
+                            decoration: BoxDecoration(
+                              gradient: LinearGradient(
+                                begin: Alignment.topCenter,
+                                end: Alignment.bottomCenter,
+                                colors: [
+                                  Colors.transparent,
+                                  Color(0xC20C1318),
+                                ],
+                              ),
+                            ),
+                          ),
+                        ),
+                      ),
+                    if (item.isPlayable)
+                      Center(
+                        child: AnimatedOpacity(
+                          opacity: showPlayOverlay ? 1 : 0,
+                          duration: const Duration(milliseconds: 140),
+                          child: Container(
+                            width: 44,
+                            height: 44,
+                            decoration: BoxDecoration(
+                              color: MaokaiColors.canvas.withValues(
+                                alpha: 0.78,
+                              ),
+                              shape: BoxShape.circle,
+                              border: Border.all(
+                                color: MaokaiColors.accent.withValues(
+                                  alpha: 0.85,
+                                ),
+                                width: 1.5,
+                              ),
+                            ),
+                            child: const Icon(
+                              Icons.play_arrow_rounded,
+                              color: MaokaiColors.accent,
+                              size: 26,
+                            ),
+                          ),
+                        ),
+                      ),
+                    if (item.hasChineseSubtitles)
+                      const Positioned(
+                        top: 7,
+                        left: 7,
+                        child: MediaBadge(label: '中字', semanticLabel: '有中文字幕'),
+                      ),
+                    if (hasProgress)
+                      Positioned(
+                        left: 8,
+                        right: 8,
+                        bottom: 8,
+                        child: LinearProgressIndicator(
+                          value: progress,
+                          color: MaokaiColors.accent,
+                          backgroundColor: MaokaiColors.canvas.withValues(
+                            alpha: 0.78,
+                          ),
+                          minHeight: 4,
+                          borderRadius: BorderRadius.circular(4),
+                        ),
+                      ),
+                  ],
+                ),
               ),
             ),
-          ),
-          if (detail.isNotEmpty)
             Padding(
-              padding: const EdgeInsets.fromLTRB(7, 0, 7, 6),
+              padding: const EdgeInsets.fromLTRB(7, 8, 7, 1),
               child: Text(
-                detail,
+                heading,
                 maxLines: 1,
                 overflow: TextOverflow.ellipsis,
                 style: TextStyle(
-                  fontSize: television ? 13 : 12,
-                  color: MaokaiColors.muted,
+                  fontSize: television ? 16 : 14,
+                  fontWeight: FontWeight.w600,
                 ),
               ),
             ),
-        ],
+            if (detail.isNotEmpty)
+              Padding(
+                padding: const EdgeInsets.fromLTRB(7, 0, 7, 6),
+                child: Text(
+                  detail,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(
+                    fontSize: television ? 13 : 12,
+                    color: MaokaiColors.muted,
+                  ),
+                ),
+              ),
+          ],
+        ),
       ),
     );
   }

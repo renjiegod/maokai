@@ -383,21 +383,39 @@ class LibraryDisplayButton extends StatelessWidget {
   final ValueChanged<LibraryDisplay> onChanged;
 
   @override
-  Widget build(BuildContext context) => OutlinedButton.icon(
-    onPressed: () async {
-      final picked = await pickLibraryDisplay(
-        context,
-        display,
-        television: television,
-      );
-      if (picked != null && picked != display) onChanged(picked);
-    },
-    icon: Icon(
-      display.list ? Icons.view_list_rounded : Icons.grid_view_rounded,
-      size: 18,
-    ),
-    label: const Text('显示'),
-  );
+  Widget build(BuildContext context) {
+    final customized = display != const LibraryDisplay();
+    final style = customized
+        ? OutlinedButton.styleFrom(
+            foregroundColor: MaokaiColors.accent,
+            backgroundColor: MaokaiColors.accent.withValues(alpha: 0.12),
+          ).copyWith(
+            side: WidgetStateProperty.resolveWith(
+              (states) => states.contains(WidgetState.focused)
+                  ? const BorderSide(color: MaokaiColors.accent, width: 2)
+                  : BorderSide(
+                      color: MaokaiColors.accent.withValues(alpha: 0.65),
+                    ),
+            ),
+          )
+        : null;
+    return OutlinedButton.icon(
+      style: style,
+      onPressed: () async {
+        final picked = await pickLibraryDisplay(
+          context,
+          display,
+          television: television,
+        );
+        if (picked != null && picked != display) onChanged(picked);
+      },
+      icon: Icon(
+        display.list ? Icons.view_list_rounded : Icons.grid_view_rounded,
+        size: 18,
+      ),
+      label: const Text('显示'),
+    );
+  }
 }
 
 /// Edits [current] as a draft: nothing changes until 确定.

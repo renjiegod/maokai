@@ -2,12 +2,14 @@ import 'dart:async';
 import 'dart:math' as math;
 
 import 'package:dio/dio.dart';
+import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../emby/emby.dart';
 import 'browse_controls.dart';
 import 'client_preferences.dart';
 import 'downloads_view.dart';
+import 'home_libraries.dart';
 import 'library_admin.dart';
 import 'library_display.dart';
 import 'library_preferences.dart';
@@ -22,12 +24,36 @@ import 'widgets.dart';
 
 typedef MediaSelection = Future<void> Function(EmbyItem item);
 
+IconData _libraryIcon(String? collectionType) => switch (collectionType) {
+  'movies' => Icons.movie_outlined,
+  'tvshows' => Icons.tv_rounded,
+  'boxsets' => Icons.collections_bookmark_outlined,
+  'music' => Icons.music_note_rounded,
+  'musicvideos' => Icons.music_video_outlined,
+  'homevideos' => Icons.video_collection_outlined,
+  'photos' => Icons.photo_library_outlined,
+  'books' || 'audiobooks' => Icons.menu_book_outlined,
+  _ => Icons.video_library_outlined,
+};
+
+List<Color> _libraryGradient(String? collectionType) => switch (collectionType) {
+  'movies' => const [Color(0xFF1B303A), Color(0xFF121C23)],
+  'tvshows' => const [Color(0xFF1E2A3F), Color(0xFF131B25)],
+  'boxsets' => const [Color(0xFF2D2834), Color(0xFF151C24)],
+  'music' || 'musicvideos' => const [Color(0xFF2B2337), Color(0xFF141B23)],
+  'homevideos' => const [Color(0xFF18312B), Color(0xFF121C22)],
+  'photos' => const [Color(0xFF213136), Color(0xFF131D24)],
+  _ => const [Color(0xFF1A2831), Color(0xFF131D24)],
+};
+
 class LibraryStrip extends StatelessWidget {
   const LibraryStrip({
     super.key,
     required this.libraries,
     required this.television,
     required this.onOpen,
+    this.api,
+    this.account,
     this.showHeading = true,
     this.autofocus = false,
     this.onMenu,
@@ -35,6 +61,8 @@ class LibraryStrip extends StatelessWidget {
   });
 
   final List<EmbyItem> libraries;
+  final EmbyApi? api;
+  final EmbyAccount? account;
   final bool television;
   final MediaSelection onOpen;
   final bool showHeading;
@@ -47,74 +75,204 @@ class LibraryStrip extends StatelessWidget {
   final Set<String> hidden;
 
   @override
-  Widget build(BuildContext context) => Column(
-    crossAxisAlignment: CrossAxisAlignment.start,
-    children: [
-      if (showHeading) ...[
-        Text('媒体库', style: Theme.of(context).textTheme.titleLarge),
-        const SizedBox(height: 10),
-      ],
-      Wrap(
-        spacing: 9,
-        runSpacing: 9,
+  Widget build(BuildContext context) {
+    final rail = television ? TvRailScope.maybeOf(context) : null;
+    return FocusTraversalGroup(
+      policy: television ? LineTraversalPolicy() : null,
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          for (final (index, library) in libraries.indexed)
-            FocusCard(
-              key: ValueKey(library.id),
-              television: television,
-              autofocus: autofocus && index == 0,
-              onTap: () => onOpen(library),
-              onMenu: onMenu == null ? null : () => onMenu!(library),
-              child: Container(
-                constraints: const BoxConstraints(
-                  minHeight: 54,
-                  minWidth: 126,
-                  maxWidth: 215,
-                ),
-                padding: const EdgeInsets.symmetric(
-                  horizontal: 12,
-                  vertical: 10,
-                ),
-                color: MaokaiColors.panel,
-                child: Row(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    const Icon(
-                      Icons.video_library_outlined,
-                      color: MaokaiColors.accent,
-                      size: 20,
+          if (showHeading) ...[
+            ShelfHeader(title: '媒体库', television: television),
+            const SizedBox(height: 10),
+          ],
+          LayoutBuilder(
+            builder: (context, bounds) {
+              final spacing = television ? 12.0 : 10.0;
+              final maxWidth = bounds.maxWidth;
+              final columns = maxWidth >= 1120
+                  ? 5
+                  : maxWidth >= 820
+                  ? 4
+                  : maxWidth >= 520
+                  ? 3
+                  : 2;
+              final cardWidth = ((maxWidth - (columns - 1) * spacing) / columns)
+                  .clamp(120.0, 320.0);
+              final cardHeight = television ? 116.0 : 98.0;
+              return Wrap(
+                spacing: spacing,
+                runSpacing: spacing,
+                children: [
+                  for (final (index, library) in libraries.indexed)
+                    _buildLibraryTile(
+                      library: library,
+                      width: cardWidth,
+                      height: cardHeight,
+                      autofocus: autofocus && index == 0,
+                      leftEdge: index % columns == 0,
+                      rail: rail,
                     ),
-                    const SizedBox(width: 9),
-                    Flexible(
-                      child: Text(
-                        library.name,
-                        overflow: TextOverflow.ellipsis,
-                        maxLines: 2,
-                      ),
-                    ),
-                    if (hidden.contains(library.id)) ...[
-                      const SizedBox(width: 6),
-                      const Icon(
-                        Icons.visibility_off_outlined,
-                        color: MaokaiColors.muted,
-                        size: 14,
-                        semanticLabel: '首页已隐藏',
-                      ),
-                    ],
-                    const SizedBox(width: 7),
-                    const Icon(
-                      Icons.arrow_forward_ios_rounded,
-                      color: MaokaiColors.muted,
-                      size: 11,
-                    ),
-                  ],
-                ),
-              ),
-            ),
+                ],
+              );
+            },
+          ),
         ],
       ),
-    ],
-  );
+    );
+  }
+
+  Widget _buildLibraryTile({
+    required EmbyItem library,
+    required double width,
+    required double height,
+    required bool autofocus,
+    required bool leftEdge,
+    required TvRailScope? rail,
+  }) {
+    final icon = _libraryIcon(library.collectionType);
+    final colors = _libraryGradient(library.collectionType);
+    final hasPrimary = EmbyApi.hasImage(library, 'Primary');
+    final hasBackdrop = EmbyApi.hasImage(library, 'Backdrop');
+    final showArt = api != null && account != null && (hasPrimary || hasBackdrop);
+    final isHidden = hidden.contains(library.id);
+    Widget card = SizedBox(
+      width: width,
+      height: height,
+      child: FocusCard(
+        key: ValueKey(library.id),
+        label: library.name,
+        television: television,
+        autofocus: autofocus,
+        radius: 14,
+        onTap: () => onOpen(library),
+        onMenu: onMenu == null ? null : () => onMenu!(library),
+        child: Container(
+          decoration: BoxDecoration(
+            gradient: LinearGradient(
+              begin: Alignment.topLeft,
+              end: Alignment.bottomRight,
+              colors: colors,
+            ),
+            border: Border.all(
+              color: MaokaiColors.border.withValues(alpha: 0.55),
+            ),
+            borderRadius: BorderRadius.circular(12),
+          ),
+          child: ClipRRect(
+            borderRadius: BorderRadius.circular(11),
+            child: Stack(
+              fit: StackFit.expand,
+              children: [
+                if (showArt)
+                  EmbyArtwork(
+                    api: api!,
+                    account: account!,
+                    item: library,
+                    type: hasPrimary ? 'Primary' : 'Backdrop',
+                    width: 480,
+                    placeholder: const SizedBox.shrink(),
+                  )
+                else
+                  Positioned(
+                    right: -8,
+                    top: -8,
+                    child: Icon(
+                      icon,
+                      size: television ? 74 : 64,
+                      color: MaokaiColors.accent.withValues(alpha: 0.12),
+                    ),
+                  ),
+                Positioned.fill(
+                  child: DecoratedBox(
+                    decoration: BoxDecoration(
+                      gradient: LinearGradient(
+                        begin: Alignment.topCenter,
+                        end: Alignment.bottomCenter,
+                        colors: showArt
+                            ? const [
+                                Color(0x180C1318),
+                                Color(0x660C1318),
+                                Color(0xEB0C1318),
+                              ]
+                            : const [
+                                Colors.transparent,
+                                Color(0x550C1318),
+                              ],
+                        stops: showArt ? const [0.0, 0.45, 1.0] : const [0.2, 1.0],
+                      ),
+                    ),
+                  ),
+                ),
+                Positioned(
+                  left: 12,
+                  right: 10,
+                  bottom: 11,
+                  child: Row(
+                    children: [
+                      Icon(
+                        icon,
+                        color: isHidden
+                            ? MaokaiColors.muted
+                            : MaokaiColors.accent,
+                        size: television ? 21 : 19,
+                      ),
+                      const SizedBox(width: 8),
+                      Expanded(
+                        child: Text(
+                          library.name,
+                          overflow: TextOverflow.ellipsis,
+                          maxLines: 1,
+                          style: TextStyle(
+                            fontSize: television ? 16 : 15,
+                            fontWeight: FontWeight.w600,
+                            color: isHidden
+                                ? MaokaiColors.muted
+                                : MaokaiColors.foreground,
+                          ),
+                        ),
+                      ),
+                      if (isHidden) ...[
+                        const SizedBox(width: 6),
+                        const Icon(
+                          Icons.visibility_off_outlined,
+                          color: MaokaiColors.muted,
+                          size: 14,
+                          semanticLabel: '首页已隐藏',
+                        ),
+                      ],
+                      const SizedBox(width: 5),
+                      const Icon(
+                        Icons.arrow_forward_ios_rounded,
+                        color: MaokaiColors.muted,
+                        size: 11,
+                      ),
+                    ],
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+    if (television && leftEdge && rail != null) {
+      card = Focus(
+        canRequestFocus: false,
+        skipTraversal: true,
+        onKeyEvent: (_, event) {
+          if (event is KeyUpEvent) return KeyEventResult.ignored;
+          if (event.logicalKey == LogicalKeyboardKey.arrowLeft) {
+            rail.focusActiveNav();
+            return KeyEventResult.handled;
+          }
+          return KeyEventResult.ignored;
+        },
+        child: card,
+      );
+    }
+    return card;
+  }
 }
 
 class LibrariesView extends StatefulWidget {
@@ -184,40 +342,134 @@ class _LibrariesViewState extends State<LibrariesView> {
     super.dispose();
   }
 
+  Widget _shortcutsSection(TvRailScope? rail) {
+    final entries = <Widget>[
+      DownloadsEntry(account: widget.account, television: widget.television),
+      NetworkStorageEntry(
+        account: widget.account,
+        television: widget.television,
+      ),
+      if (widget.scope case final scope?) ...[
+        NearbyVideosEntry(
+          controller: scope.controller,
+          television: widget.television,
+        ),
+        PlaylistsEntry(scope: scope),
+      ],
+    ];
+    return FocusTraversalGroup(
+      policy: widget.television ? LineTraversalPolicy() : null,
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          ShelfHeader(title: '快捷入口', television: widget.television),
+          const SizedBox(height: 10),
+          LayoutBuilder(
+            builder: (context, bounds) {
+              final spacing = widget.television ? 12.0 : 10.0;
+              final maxWidth = bounds.maxWidth;
+              final columns = maxWidth >= 1060 && entries.length >= 4
+                  ? 4
+                  : maxWidth >= 520
+                  ? 2
+                  : 1;
+              final itemWidth = (maxWidth - (columns - 1) * spacing) / columns;
+              return Wrap(
+                spacing: spacing,
+                runSpacing: spacing,
+                children: [
+                  for (final (index, entry) in entries.indexed)
+                    _wrapLeftEdge(
+                      child: SizedBox(width: itemWidth, child: entry),
+                      leftEdge: index % columns == 0,
+                      rail: rail,
+                    ),
+                ],
+              );
+            },
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _wrapLeftEdge({
+    required Widget child,
+    required bool leftEdge,
+    required TvRailScope? rail,
+  }) {
+    if (!widget.television || !leftEdge || rail == null) return child;
+    return Focus(
+      canRequestFocus: false,
+      skipTraversal: true,
+      onKeyEvent: (_, event) {
+        if (event is KeyUpEvent) return KeyEventResult.ignored;
+        if (event.logicalKey == LogicalKeyboardKey.arrowLeft) {
+          rail.focusActiveNav();
+          return KeyEventResult.handled;
+        }
+        return KeyEventResult.ignored;
+      },
+      child: child,
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     final gutter = pageGutter(context, widget.television);
+    final rail = widget.television ? TvRailScope.maybeOf(context) : null;
+    final scope = widget.scope;
+    final headingActions = Row(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        if (scope != null)
+          IconButton(
+            tooltip: '管理首页媒体库',
+            onPressed: () => unawaited(
+              openHomeLibraries(
+                context,
+                controller: scope.controller,
+                account: widget.account,
+                television: widget.television,
+              ),
+            ),
+            icon: const Icon(Icons.tune_rounded),
+          ),
+        IconButton(
+          tooltip: '刷新媒体库',
+          onPressed: _reload,
+          icon: const Icon(Icons.refresh_rounded),
+        ),
+      ],
+    );
     return ListView(
       key: const PageStorageKey('libraries-scroll'),
       padding: EdgeInsets.fromLTRB(gutter, 22, gutter, 34),
       children: [
         PageHeading(
           title: '媒体库',
-          action: IconButton(
-            tooltip: '刷新媒体库',
-            onPressed: _reload,
-            icon: const Icon(Icons.refresh_rounded),
-          ),
+          subtitle: widget.account.serverName,
+          action: widget.television
+              ? FocusTraversalGroup(
+                  policy: LineTraversalPolicy(startOfLine: true),
+                  child: ControlRow(
+                    leftTarget: rail?.activeNavFocus,
+                    child: headingActions,
+                  ),
+                )
+              : headingActions,
         ),
         const SizedBox(height: 22),
         // Downloads and network shares need no Emby library, so they stay
         // reachable when the libraries fail to load.
-        DownloadsEntry(account: widget.account, television: widget.television),
-        const SizedBox(height: 18),
-        NetworkStorageEntry(
-          account: widget.account,
+        _shortcutsSection(rail),
+        const SizedBox(height: 26),
+        ShelfHeader(
+          title: '我的媒体库',
+          subtitle: _hidden.isNotEmpty ? '含首页已隐藏的媒体库' : null,
           television: widget.television,
         ),
-        if (widget.scope case final scope?) ...[
-          const SizedBox(height: 12),
-          NearbyVideosEntry(
-            controller: scope.controller,
-            television: widget.television,
-          ),
-          const SizedBox(height: 12),
-          PlaylistsEntry(scope: scope),
-        ],
-        const SizedBox(height: 22),
+        const SizedBox(height: 10),
         FutureBuilder<List<EmbyItem>>(
           future: _libraries,
           builder: (context, snapshot) {
@@ -238,13 +490,26 @@ class _LibrariesViewState extends State<LibrariesView> {
                 description: '在 Emby 中检查此账号的媒体库权限。',
               );
             }
-            return LibraryStrip(
+            final administrators = scope?.controller.administrators;
+            Widget strip() => LibraryStrip(
               libraries: libraries,
+              api: widget.api,
+              account: widget.account,
               television: widget.television,
               onOpen: widget.onLibrary,
               showHeading: false,
               autofocus: widget.television,
               hidden: _hidden,
+              onMenu: scope != null &&
+                      administrators != null &&
+                      administrators.allows(widget.account)
+                  ? (library) => showLibraryAdminMenu(context, scope, library)
+                  : null,
+            );
+            if (administrators == null) return strip();
+            return ListenableBuilder(
+              listenable: administrators,
+              builder: (context, _) => strip(),
             );
           },
         ),
@@ -862,43 +1127,54 @@ class _LibraryPageState extends State<LibraryPage> {
     query: EmbyQuery(parentId: _library.id, includeTypes: _types),
   );
 
-  Widget _tabBar() => SizedBox(
-    height: 52,
+  Widget _tabBar() => Container(
+    height: 54,
+    decoration: BoxDecoration(
+      border: Border(
+        bottom: BorderSide(color: MaokaiColors.border.withValues(alpha: 0.45)),
+      ),
+    ),
     child: FocusTraversalGroup(
-      child: ListView(
-        scrollDirection: Axis.horizontal,
-        padding: EdgeInsets.symmetric(
-          horizontal: pageGutter(context, _scope.television),
-          vertical: 6,
-        ),
-        children: [
-          for (final tab in _tabs)
-            Padding(
-              padding: const EdgeInsets.only(right: 8),
-              child: ChoiceChip(
-                autofocus: _scope.television && tab == _selected,
-                label: Text(tab.label),
-                selected: tab == _selected,
-                onSelected: (_) => _select(tab),
+      policy: _scope.television ? LineTraversalPolicy() : null,
+      child: ControlRow(
+        child: ListView(
+          scrollDirection: Axis.horizontal,
+          padding: EdgeInsets.symmetric(
+            horizontal: pageGutter(context, _scope.television),
+            vertical: 7,
+          ),
+          children: [
+            for (final tab in _tabs)
+              Padding(
+                padding: const EdgeInsets.only(right: 8),
+                child: ChoiceChip(
+                  autofocus: _scope.television && tab == _selected,
+                  label: Text(tab.label),
+                  selected: tab == _selected,
+                  onSelected: (_) => _select(tab),
+                ),
               ),
-            ),
-        ],
+          ],
+        ),
       ),
     ),
   );
 
   Widget _body() {
     final tab = _selected;
+    final autofocusContent = _scope.television && _tabs.length <= 1;
     return switch (tab) {
       LibraryTab.genres => GenreGrid(
         key: ValueKey('genres-$_revision'),
         scope: _scope,
         parentId: _library.id,
         includeTypes: _types,
+        autofocus: autofocusContent,
       ),
       LibraryTab.people => PeopleGrid(
         key: ValueKey('people-$_revision'),
         scope: _scope,
+        autofocus: autofocusContent,
         load: (offset, cancelToken) => _scope.api.people(
           _scope.account,
           parentId: _library.id,
@@ -917,6 +1193,7 @@ class _LibraryPageState extends State<LibraryPage> {
         revision: _revision,
         sorts: folderSorts,
         filterable: false,
+        autofocus: autofocusContent,
         emptyTitle: '这个媒体库没有文件夹',
         onOpen: (item) => openItem(context, _scope, item),
         onRandomPlay: _hasVideos ? _randomPlay : null,
@@ -931,6 +1208,7 @@ class _LibraryPageState extends State<LibraryPage> {
         query: _query(tab),
         favorites: tab == LibraryTab.favorites ? _scope.activity : null,
         revision: _revision,
+        autofocus: autofocusContent,
         emptyTitle: switch (tab) {
           LibraryTab.resumable => '没有看到一半的内容',
           LibraryTab.favorites => '这个媒体库还没有收藏',
@@ -1000,11 +1278,13 @@ class GenreGrid extends StatefulWidget {
     required this.scope,
     required this.parentId,
     required this.includeTypes,
+    this.autofocus = true,
   });
 
   final BrowseScope scope;
   final String? parentId;
   final List<String> includeTypes;
+  final bool autofocus;
 
   @override
   State<GenreGrid> createState() => _GenreGridState();
@@ -1070,7 +1350,7 @@ class _GenreGridState extends State<GenreGrid> {
             key: ValueKey(genre.id),
             label: genre.name,
             television: widget.scope.television,
-            autofocus: widget.scope.television && index == 0,
+            autofocus: widget.scope.television && widget.autofocus && index == 0,
             onTap: () => openQuery(
               context,
               widget.scope,
@@ -1118,10 +1398,12 @@ class PeopleGrid extends StatefulWidget {
     required this.load,
     this.emptyTitle = '没有找到演员',
     this.paged = true,
+    this.autofocus = true,
   });
 
   static const pageSize = 60;
   final bool paged;
+  final bool autofocus;
 
   final BrowseScope scope;
   final Future<List<EmbyItem>> Function(int offset, CancelToken cancelToken)
@@ -1211,7 +1493,7 @@ class _PeopleGridState extends State<PeopleGrid> {
                   _ => null,
                 },
                 television: scope.television,
-                autofocus: scope.television && index == 0,
+                autofocus: scope.television && widget.autofocus && index == 0,
                 onTap: () => openItem(context, scope, person),
               );
             }, childCount: _people.length),

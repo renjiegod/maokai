@@ -1,6 +1,7 @@
 import 'dart:async';
 
 import 'package:dio/dio.dart';
+import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../emby/emby.dart';
@@ -365,7 +366,11 @@ class _HomeViewState extends State<HomeView> {
                 action: _scope.television
                     ? FocusTraversalGroup(
                         policy: LineTraversalPolicy(startOfLine: true),
-                        child: refresh,
+                        child: ControlRow(
+                          leftTarget:
+                              TvRailScope.maybeOf(context)?.activeNavFocus,
+                          child: refresh,
+                        ),
                       )
                     : refresh,
               ),
@@ -743,71 +748,225 @@ class _HeroCarouselState extends State<_HeroCarousel> {
     );
   }
 
+  void _step(int delta) {
+    final count = widget.items.length;
+    if (count < 2) return;
+    _go((_index + delta + count) % count);
+  }
+
   @override
   Widget build(BuildContext context) {
     final items = widget.items;
     final television = widget.scope.television;
-    return Focus(
-      canRequestFocus: false,
-      skipTraversal: true,
-      onFocusChange: (focused) => _focused = focused,
-      child: MouseRegion(
-        onEnter: (_) => _hovered = true,
-        onExit: (_) => _hovered = false,
-        child: Column(
-          children: [
-            LayoutBuilder(
-              builder: (context, bounds) => SizedBox(
-                height: bounds.maxWidth >= 650 ? 300 : 320,
-                child: PageView.builder(
-                  controller: _pages,
-                  itemCount: items.length,
-                  onPageChanged: (index) => setState(() => _index = index),
-                  itemBuilder: (context, index) {
-                    final item = items[index];
-                    return _MediaHero(
-                      api: widget.scope.api,
-                      account: widget.scope.account,
-                      item: item,
-                      television: television,
-                      autofocus: television && index == 0,
-                      resume: widget.resumeIds.contains(item.id),
-                      onOpen: () => widget.onOpen(item),
-                      onPlay: () => widget.onPlay(item),
-                    );
-                  },
-                ),
-              ),
-            ),
-            if (items.length > 1) ...[
-              const SizedBox(height: 10),
-              Row(
-                mainAxisAlignment: MainAxisAlignment.center,
-                children: [
-                  for (var index = 0; index < items.length; index++)
-                    GestureDetector(
-                      onTap: () => _go(index),
-                      child: AnimatedContainer(
-                        duration: const Duration(milliseconds: 200),
-                        margin: const EdgeInsets.symmetric(horizontal: 3),
-                        width: index == _index ? 18 : 7,
-                        height: 7,
-                        decoration: BoxDecoration(
-                          color: index == _index
-                              ? MaokaiColors.accent
-                              : MaokaiColors.border,
-                          borderRadius: BorderRadius.circular(4),
+    final rail = television ? TvRailScope.maybeOf(context) : null;
+    return FocusTraversalGroup(
+      policy: television ? LineTraversalPolicy() : null,
+      child: Focus(
+        canRequestFocus: false,
+        skipTraversal: true,
+        onFocusChange: (focused) => _focused = focused,
+        onKeyEvent: (_, event) {
+          if (event is KeyUpEvent || items.length < 2) {
+            return KeyEventResult.ignored;
+          }
+          if (event.logicalKey == LogicalKeyboardKey.channelUp ||
+              event.logicalKey == LogicalKeyboardKey.mediaTrackNext) {
+            _step(1);
+            return KeyEventResult.handled;
+          }
+          if (event.logicalKey == LogicalKeyboardKey.channelDown ||
+              event.logicalKey == LogicalKeyboardKey.mediaTrackPrevious) {
+            _step(-1);
+            return KeyEventResult.handled;
+          }
+          return KeyEventResult.ignored;
+        },
+        child: MouseRegion(
+          onEnter: (_) {
+            if (!_hovered) setState(() => _hovered = true);
+          },
+          onExit: (_) {
+            if (_hovered) setState(() => _hovered = false);
+          },
+          child: Column(
+            children: [
+              LayoutBuilder(
+                builder: (context, bounds) {
+                  final wide = bounds.maxWidth >= 650;
+                  final height = wide ? 336.0 : 320.0;
+                  return SizedBox(
+                    height: height,
+                    child: Stack(
+                      children: [
+                        PageView.builder(
+                          controller: _pages,
+                          itemCount: items.length,
+                          onPageChanged: (index) =>
+                              setState(() => _index = index),
+                          itemBuilder: (context, index) {
+                            final item = items[index];
+                            return _MediaHero(
+                              api: widget.scope.api,
+                              account: widget.scope.account,
+                              item: item,
+                              television: television,
+                              autofocus: television && index == 0,
+                              resume: widget.resumeIds.contains(item.id),
+                              onOpen: () => widget.onOpen(item),
+                              onPlay: () => widget.onPlay(item),
+                            );
+                          },
                         ),
-                      ),
+                        if (!television && wide && items.length > 1) ...[
+                          Positioned(
+                            left: 12,
+                            top: 0,
+                            bottom: 0,
+                            child: Center(
+                              child: AnimatedOpacity(
+                                opacity: _hovered ? 1 : 0,
+                                duration: const Duration(milliseconds: 160),
+                                child: IgnorePointer(
+                                  ignoring: !_hovered,
+                                  child: _HeroArrowButton(
+                                    icon: Icons.chevron_left_rounded,
+                                    tooltip: '上一张',
+                                    onPressed: () => _step(-1),
+                                  ),
+                                ),
+                              ),
+                            ),
+                          ),
+                          Positioned(
+                            right: 12,
+                            top: 0,
+                            bottom: 0,
+                            child: Center(
+                              child: AnimatedOpacity(
+                                opacity: _hovered ? 1 : 0,
+                                duration: const Duration(milliseconds: 160),
+                                child: IgnorePointer(
+                                  ignoring: !_hovered,
+                                  child: _HeroArrowButton(
+                                    icon: Icons.chevron_right_rounded,
+                                    tooltip: '下一张',
+                                    onPressed: () => _step(1),
+                                  ),
+                                ),
+                              ),
+                            ),
+                          ),
+                        ],
+                      ],
                     ),
-                ],
+                  );
+                },
               ),
+              if (items.length > 1) ...[
+                const SizedBox(height: 10),
+                if (television)
+                  ControlRow(
+                    leftTarget: rail?.activeNavFocus,
+                    child: Row(
+                      mainAxisAlignment: MainAxisAlignment.center,
+                      children: [
+                        IconButton(
+                          tooltip: '上一张',
+                          onPressed: () => _step(-1),
+                          icon: const Icon(Icons.chevron_left_rounded),
+                          visualDensity: VisualDensity.compact,
+                        ),
+                        const SizedBox(width: 6),
+                        for (var index = 0; index < items.length; index++)
+                          AnimatedContainer(
+                            duration: const Duration(milliseconds: 220),
+                            margin: const EdgeInsets.symmetric(horizontal: 4),
+                            width: index == _index ? 22 : 7,
+                            height: 7,
+                            decoration: BoxDecoration(
+                              color: index == _index
+                                  ? MaokaiColors.accent
+                                  : MaokaiColors.border,
+                              borderRadius: BorderRadius.circular(4),
+                            ),
+                          ),
+                        const SizedBox(width: 6),
+                        IconButton(
+                          tooltip: '下一张',
+                          onPressed: () => _step(1),
+                          icon: const Icon(Icons.chevron_right_rounded),
+                          visualDensity: VisualDensity.compact,
+                        ),
+                      ],
+                    ),
+                  )
+                else
+                  Row(
+                    mainAxisAlignment: MainAxisAlignment.center,
+                    children: [
+                      for (var index = 0; index < items.length; index++)
+                        GestureDetector(
+                          onTap: () => _go(index),
+                          behavior: HitTestBehavior.opaque,
+                          child: Padding(
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 3,
+                              vertical: 4,
+                            ),
+                            child: AnimatedContainer(
+                              duration: const Duration(milliseconds: 220),
+                              width: index == _index ? 22 : 7,
+                              height: 7,
+                              decoration: BoxDecoration(
+                                color: index == _index
+                                    ? MaokaiColors.accent
+                                    : MaokaiColors.border,
+                                borderRadius: BorderRadius.circular(4),
+                              ),
+                            ),
+                          ),
+                        ),
+                    ],
+                  ),
+              ],
             ],
-          ],
+          ),
         ),
       ),
     );
   }
+}
+
+class _HeroArrowButton extends StatelessWidget {
+  const _HeroArrowButton({
+    required this.icon,
+    required this.tooltip,
+    required this.onPressed,
+  });
+
+  final IconData icon;
+  final String tooltip;
+  final VoidCallback onPressed;
+
+  @override
+  Widget build(BuildContext context) => Tooltip(
+    message: tooltip,
+    child: Material(
+      color: MaokaiColors.canvas.withValues(alpha: 0.72),
+      shape: CircleBorder(
+        side: BorderSide(color: MaokaiColors.border.withValues(alpha: 0.8)),
+      ),
+      child: InkWell(
+        customBorder: const CircleBorder(),
+        onTap: onPressed,
+        child: SizedBox(
+          width: 40,
+          height: 40,
+          child: Icon(icon, color: MaokaiColors.foreground, size: 26),
+        ),
+      ),
+    ),
+  );
 }
 
 class _MediaHero extends StatelessWidget {
@@ -841,19 +1000,50 @@ class _MediaHero extends StatelessWidget {
       final hasArt = EmbyApi.hasImage(item, 'Backdrop');
       final logo = EmbyApi.hasImage(item, 'Logo');
       final showPlayback = item.isPlayable;
+      final runtime = item.runtimeTicks ?? 0;
+      final progress = runtime > 0 && !item.userData.played
+          ? (item.userData.positionTicks / runtime).clamp(0.0, 1.0).toDouble()
+          : 0.0;
+      final rating = item.communityRating;
+      final rail = television ? TvRailScope.maybeOf(context) : null;
+      final actionButtons = Wrap(
+        spacing: 10,
+        runSpacing: 8,
+        children: [
+          FilledButton.icon(
+            onPressed: showPlayback ? onPlay : onOpen,
+            icon: Icon(
+              showPlayback ? Icons.play_arrow_rounded : Icons.list_alt_rounded,
+            ),
+            autofocus: autofocus,
+            label: Text(showPlayback ? (resume ? '继续播放' : '播放') : '查看详情'),
+          ),
+          if (showPlayback)
+            OutlinedButton(onPressed: onOpen, child: const Text('影片详情')),
+        ],
+      );
       return DecoratedBox(
         decoration: BoxDecoration(
           color: MaokaiColors.panel,
-          border: Border.all(color: MaokaiColors.border),
-          borderRadius: BorderRadius.circular(19),
+          border: Border.all(
+            color: MaokaiColors.border.withValues(alpha: 0.75),
+          ),
+          borderRadius: BorderRadius.circular(20),
+          boxShadow: [
+            BoxShadow(
+              color: Colors.black.withValues(alpha: 0.28),
+              blurRadius: 20,
+              offset: const Offset(0, 8),
+            ),
+          ],
         ),
         child: ClipRRect(
-          borderRadius: BorderRadius.circular(18),
+          borderRadius: BorderRadius.circular(19),
           child: Stack(
             fit: StackFit.expand,
             children: [
               Positioned.fill(
-                left: wide ? bounds.maxWidth * 0.22 : 0,
+                left: wide ? bounds.maxWidth * 0.2 : 0,
                 child: EmbyArtwork(
                   api: api,
                   account: account,
@@ -874,10 +1064,30 @@ class _MediaHero extends StatelessWidget {
                       end: wide ? Alignment.centerRight : Alignment.topCenter,
                       colors: const [
                         MaokaiColors.panel,
-                        Color(0xF3141E25),
-                        Color(0x3B141E25),
+                        Color(0xF0141E25),
+                        Color(0x70141E25),
+                        Color(0x18141E25),
                       ],
-                      stops: wide ? const [0.1, 0.38, 1] : const [0.1, 0.44, 1],
+                      stops: wide
+                          ? const [0.0, 0.34, 0.62, 1.0]
+                          : const [0.0, 0.38, 0.72, 1.0],
+                    ),
+                  ),
+                ),
+              ),
+              const Positioned(
+                left: 0,
+                right: 0,
+                bottom: 0,
+                height: 110,
+                child: IgnorePointer(
+                  child: DecoratedBox(
+                    decoration: BoxDecoration(
+                      gradient: LinearGradient(
+                        begin: Alignment.bottomCenter,
+                        end: Alignment.topCenter,
+                        colors: [Color(0xB80C1318), Colors.transparent],
+                      ),
                     ),
                   ),
                 ),
@@ -886,27 +1096,83 @@ class _MediaHero extends StatelessWidget {
                 alignment: Alignment.bottomLeft,
                 child: Container(
                   width: wide ? bounds.maxWidth * 0.62 : bounds.maxWidth,
-                  padding: EdgeInsets.fromLTRB(wide ? 29 : 18, 20, 21, 25),
+                  padding: EdgeInsets.fromLTRB(wide ? 32 : 18, 22, 22, 26),
                   child: Column(
                     mainAxisSize: MainAxisSize.min,
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
-                      if (caption.isNotEmpty) ...[
-                        Text(
-                          caption,
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                          style: const TextStyle(
-                            color: MaokaiColors.accent,
-                            fontWeight: FontWeight.w500,
-                          ),
+                      if (resume ||
+                          caption.isNotEmpty ||
+                          (rating != null && rating > 0)) ...[
+                        Wrap(
+                          spacing: 8,
+                          runSpacing: 6,
+                          crossAxisAlignment: WrapCrossAlignment.center,
+                          children: [
+                            if (resume)
+                              Container(
+                                padding: const EdgeInsets.symmetric(
+                                  horizontal: 8,
+                                  vertical: 2,
+                                ),
+                                decoration: BoxDecoration(
+                                  color: MaokaiColors.accent.withValues(
+                                    alpha: 0.16,
+                                  ),
+                                  borderRadius: BorderRadius.circular(6),
+                                  border: Border.all(
+                                    color: MaokaiColors.accent.withValues(
+                                      alpha: 0.5,
+                                    ),
+                                  ),
+                                ),
+                                child: const Text(
+                                  '正在观看',
+                                  style: TextStyle(
+                                    color: MaokaiColors.accent,
+                                    fontSize: 12,
+                                    fontWeight: FontWeight.w600,
+                                  ),
+                                ),
+                              ),
+                            if (caption.isNotEmpty)
+                              Text(
+                                caption,
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: const TextStyle(
+                                  color: MaokaiColors.accent,
+                                  fontWeight: FontWeight.w500,
+                                ),
+                              ),
+                            if (rating != null && rating > 0)
+                              Row(
+                                mainAxisSize: MainAxisSize.min,
+                                children: [
+                                  const Icon(
+                                    Icons.star_rounded,
+                                    size: 15,
+                                    color: Color(0xFFF6C453),
+                                  ),
+                                  const SizedBox(width: 2),
+                                  Text(
+                                    rating.toStringAsFixed(1),
+                                    style: const TextStyle(
+                                      color: MaokaiColors.foreground,
+                                      fontSize: 13,
+                                      fontWeight: FontWeight.w600,
+                                    ),
+                                  ),
+                                ],
+                              ),
+                          ],
                         ),
                         const SizedBox(height: 8),
                       ],
                       if (logo)
                         SizedBox(
-                          height: wide ? 76 : 62,
-                          width: wide ? 320 : 240,
+                          height: wide ? 78 : 62,
+                          width: wide ? 340 : 240,
                           child: Semantics(
                             label: item.seriesName ?? item.name,
                             child: EmbyArtwork(
@@ -924,7 +1190,7 @@ class _MediaHero extends StatelessWidget {
                       else
                         _HeroTitle(item: item, wide: wide),
                       if (item.overview?.isNotEmpty == true) ...[
-                        const SizedBox(height: 9),
+                        const SizedBox(height: 10),
                         Text(
                           item.overview!,
                           maxLines: wide ? 2 : 1,
@@ -935,34 +1201,31 @@ class _MediaHero extends StatelessWidget {
                           ),
                         ),
                       ],
-                      const SizedBox(height: 17),
-                      Wrap(
-                        spacing: 9,
-                        runSpacing: 8,
-                        children: [
-                          FilledButton.icon(
-                            onPressed: showPlayback ? onPlay : onOpen,
-                            icon: Icon(
-                              showPlayback
-                                  ? Icons.play_arrow_rounded
-                                  : Icons.list_alt_rounded,
-                            ),
-                            autofocus: autofocus,
-                            label: Text(
-                              showPlayback ? (resume ? '继续播放' : '播放') : '查看详情',
-                            ),
-                          ),
-                          if (showPlayback)
-                            OutlinedButton(
-                              onPressed: onOpen,
-                              child: const Text('影片详情'),
-                            ),
-                        ],
-                      ),
+                      const SizedBox(height: 18),
+                      television
+                          ? ControlRow(
+                              leftTarget: rail?.activeNavFocus,
+                              child: actionButtons,
+                            )
+                          : actionButtons,
                     ],
                   ),
                 ),
               ),
+              if (resume && progress > 0 && progress < 1)
+                Positioned(
+                  left: 0,
+                  right: 0,
+                  bottom: 0,
+                  child: LinearProgressIndicator(
+                    value: progress,
+                    color: MaokaiColors.accent,
+                    backgroundColor: MaokaiColors.canvas.withValues(
+                      alpha: 0.65,
+                    ),
+                    minHeight: 3.5,
+                  ),
+                ),
             ],
           ),
         ),

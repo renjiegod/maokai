@@ -25,53 +25,14 @@ class PlaylistsEntry extends StatelessWidget {
   final BrowseScope scope;
 
   @override
-  Widget build(BuildContext context) => Align(
-    alignment: Alignment.centerLeft,
-    child: FocusCard(
-      television: scope.television,
-      label: '播放列表',
-      onTap: () => unawaited(
-        Navigator.of(context).push<void>(
-          MaterialPageRoute(builder: (_) => PlaylistsPage(scope: scope)),
-        ),
-      ),
-      child: Container(
-        constraints: const BoxConstraints(minHeight: 54, maxWidth: 360),
-        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
-        color: MaokaiColors.panel,
-        child: const Row(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            Icon(
-              Icons.playlist_play_rounded,
-              color: MaokaiColors.accent,
-              size: 20,
-            ),
-            SizedBox(width: 9),
-            Flexible(
-              child: Column(
-                mainAxisSize: MainAxisSize.min,
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Text('播放列表'),
-                  SizedBox(height: 2),
-                  Text(
-                    '按自己排的顺序连着播放',
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: TextStyle(color: MaokaiColors.muted, fontSize: 12),
-                  ),
-                ],
-              ),
-            ),
-            SizedBox(width: 7),
-            Icon(
-              Icons.arrow_forward_ios_rounded,
-              color: MaokaiColors.muted,
-              size: 11,
-            ),
-          ],
-        ),
+  Widget build(BuildContext context) => LibraryShortcutCard(
+    icon: Icons.playlist_play_rounded,
+    title: '播放列表',
+    subtitle: '按自己排的顺序连着播放',
+    television: scope.television,
+    onTap: () => unawaited(
+      Navigator.of(context).push<void>(
+        MaterialPageRoute(builder: (_) => PlaylistsPage(scope: scope)),
       ),
     ),
   );
