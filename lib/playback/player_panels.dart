@@ -65,7 +65,11 @@ class PlayerPanelFrame extends StatelessWidget {
   Widget build(BuildContext context) => LayoutBuilder(
     builder: (context, bounds) {
       final size = bounds.biggest;
-      final side = sideways(size);
+      // Scaffold shrinks the body for the keyboard. Moving the panel into
+      // a different subtree here would dispose the focused search field.
+      final window = MediaQuery.sizeOf(context);
+      final side = sideways(window);
+      final compact = size.height < window.height - 80;
       // Its own scope lets a row's autofocus take focus from the player's
       // shortcut handler on TV.
       final panel = FocusScope(child: _panelBody(context, side));
@@ -95,8 +99,10 @@ class PlayerPanelFrame extends StatelessWidget {
               left: 0,
               right: 0,
               bottom: 0,
-              height: math.max(letterbox, size.height * 0.45),
-              child: SafeArea(top: false, child: panel),
+              height: compact
+                  ? size.height
+                  : math.max(letterbox, size.height * 0.45),
+              child: SafeArea(top: compact, child: panel),
             ),
         ],
       );

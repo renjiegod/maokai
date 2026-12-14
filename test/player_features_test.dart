@@ -600,6 +600,45 @@ void main() {
     await tester.pumpWidget(const SizedBox.shrink());
   });
 
+  testWidgets(
+    'portrait audio search retains its field and focus above the keyboard',
+    (tester) async {
+      tester.view.devicePixelRatio = 1;
+      tester.view.physicalSize = const Size(410, 730);
+      addTearDown(tester.view.resetDevicePixelRatio);
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetViewInsets);
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: PlayerPanelFrame(
+              title: '在线音轨',
+              onClose: () {},
+              child: ListView(children: const [TextField()]),
+            ),
+          ),
+        ),
+      );
+      final field = find.byType(TextField);
+      await tester.tap(field);
+      await tester.pumpAndSettle();
+      final editable = tester.state<EditableTextState>(
+        find.byType(EditableText),
+      );
+      tester.view.viewInsets = const FakeViewPadding(bottom: 360);
+      await tester.pumpAndSettle();
+      expect(
+        tester.state<EditableTextState>(find.byType(EditableText)),
+        same(editable),
+      );
+      expect(editable.widget.focusNode.hasFocus, isTrue);
+      expect(tester.getSize(field).width, greaterThan(360));
+      tester.testTextInput.enterText('国语');
+      await tester.pump();
+      expect(find.text('国语'), findsOneWidget);
+    },
+  );
+
   testWidgets('a panel row takes focus from the player shortcuts', (
     tester,
   ) async {
