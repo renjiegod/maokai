@@ -9,6 +9,7 @@ import '../downloads/download_models.dart';
 import '../downloads/offline_playback.dart';
 import '../emby/emby.dart';
 import 'app_controller.dart';
+import 'episode_pages.dart';
 import 'media_detail.dart' show openPlayer;
 import 'media_widgets.dart' show episodeLabel;
 import 'theme.dart';
@@ -487,55 +488,70 @@ class _OfflineGroup extends StatelessWidget {
               ),
             if (series) ...[
               const SizedBox(height: 8),
-              for (final (index, task) in tasks.indexed)
-                Row(
+              EpisodePages(
+                key: ValueKey(first.item.seriesId ?? first.item.seriesName),
+                items: [for (final task in tasks) task.item],
+                builder: (context, start, end) => Column(
                   children: [
-                    Expanded(
-                      child: InkWell(
-                        autofocus: autofocus && index == 0,
-                        onTap: () => _play(context, task),
-                        borderRadius: BorderRadius.circular(9),
-                        child: Padding(
-                          padding: const EdgeInsets.symmetric(vertical: 6),
-                          child: Row(
-                            children: [
-                              _LocalArtwork(
-                                path: task.thumbPath ?? task.posterPath,
-                                width: 96,
-                                height: 54,
-                              ),
-                              const SizedBox(width: 12),
-                              Expanded(
-                                child: Column(
-                                  crossAxisAlignment: CrossAxisAlignment.start,
+                    for (final (index, task)
+                        in tasks.getRange(start, end).indexed)
+                      Row(
+                        children: [
+                          Expanded(
+                            child: InkWell(
+                              autofocus: autofocus && index == 0,
+                              onTap: () => _play(context, task),
+                              borderRadius: BorderRadius.circular(9),
+                              child: Padding(
+                                padding: const EdgeInsets.symmetric(
+                                  vertical: 6,
+                                ),
+                                child: Row(
                                   children: [
-                                    Text(
-                                      episodeLabel(task.item, withName: true),
-                                      maxLines: 2,
-                                      overflow: TextOverflow.ellipsis,
+                                    _LocalArtwork(
+                                      path: task.thumbPath ?? task.posterPath,
+                                      width: 96,
+                                      height: 54,
                                     ),
-                                    const SizedBox(height: 3),
-                                    Text(
-                                      [
-                                        formatBytes(task.storedBytes),
-                                        ?_watched(task),
-                                      ].join(' · '),
-                                      style: const TextStyle(
-                                        color: MaokaiColors.muted,
-                                        fontSize: 12.5,
+                                    const SizedBox(width: 12),
+                                    Expanded(
+                                      child: Column(
+                                        crossAxisAlignment:
+                                            CrossAxisAlignment.start,
+                                        children: [
+                                          Text(
+                                            episodeLabel(
+                                              task.item,
+                                              withName: true,
+                                            ),
+                                            maxLines: 2,
+                                            overflow: TextOverflow.ellipsis,
+                                          ),
+                                          const SizedBox(height: 3),
+                                          Text(
+                                            [
+                                              formatBytes(task.storedBytes),
+                                              ?_watched(task),
+                                            ].join(' · '),
+                                            style: const TextStyle(
+                                              color: MaokaiColors.muted,
+                                              fontSize: 12.5,
+                                            ),
+                                          ),
+                                        ],
                                       ),
                                     ),
                                   ],
                                 ),
                               ),
-                            ],
+                            ),
                           ),
-                        ),
+                          ..._actions(context, task),
+                        ],
                       ),
-                    ),
-                    ..._actions(context, task),
                   ],
                 ),
+              ),
             ],
           ],
         ),

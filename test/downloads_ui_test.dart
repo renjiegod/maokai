@@ -213,6 +213,38 @@ void main() {
     await harness.close(tester);
   });
 
+  testWidgets(
+    'downloaded episodes page by real episode numbers even with gaps',
+    (tester) async {
+      _size(tester, const Size(390, 844));
+      final harness = _Harness(_Transport()..offline = true);
+      await harness.save([
+        for (var i = 100; i <= 121; i++)
+          if (i != 104) _task(_episode(i, '第$i话'), order: i),
+      ]);
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: maokaiTheme(television: false),
+          home: DownloadsPage(controller: harness.controller, account: _home),
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(find.text('第 100–120 集'), findsOneWidget);
+      expect(find.text('S1E121 · 第121话'), findsNothing);
+      final more = find.text('下一页 · 第 121 集');
+      await tester.ensureVisible(more);
+      await tester.pumpAndSettle();
+      await tester.tap(more);
+      await tester.pumpAndSettle();
+      expect(find.text('S1E121 · 第121话').hitTestable(), findsOneWidget);
+      await tester.tap(find.byTooltip('上一页'));
+      await tester.pumpAndSettle();
+      expect(find.text('S1E100 · 第100话').hitTestable(), findsOneWidget);
+      expect(harness.transport.requests, isEmpty);
+      await harness.close(tester);
+    },
+  );
+
   testWidgets('a remote moves right from a download onto its buttons', (
     tester,
   ) async {
@@ -430,6 +462,7 @@ void main() {
         _episode(1, '第一集'),
         _episode(2, '第二集'),
         {..._episode(3, '第三集'), 'LocationType': 'Virtual'},
+        for (var i = 4; i <= 22; i++) _episode(i, '第$i集'),
       ];
     final harness = _Harness(transport);
     await harness.save([_task(_episode(1, '第一集'))]);
@@ -455,11 +488,12 @@ void main() {
 
     await tester.tap(find.text('下载本季'));
     await tester.pumpAndSettle();
-    expect(find.text('已将 1 集加入下载'), findsOneWidget);
+    expect(find.text('已将 20 集加入下载'), findsOneWidget);
     expect(find.text('本季下载中'), findsOneWidget);
     expect(harness.repository.rows.keys.map((key) => key.split('/').last), {
       'e1',
       'e2',
+      for (var i = 4; i <= 22; i++) 'e$i',
     });
     await harness.close(tester);
   });

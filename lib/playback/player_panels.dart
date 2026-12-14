@@ -7,6 +7,8 @@ import 'package:material_ui/material_ui.dart';
 
 import '../emby/emby.dart';
 import '../ui/detail_widgets.dart';
+import '../ui/episode_pages.dart';
+import '../ui/media_widgets.dart' show episodeLabel;
 import '../ui/widgets.dart';
 
 import 'dart:io';
@@ -346,7 +348,7 @@ class _ChapterImageState extends State<_ChapterImage> {
 }
 
 /// The episodes of the queue; choosing one plays it.
-class EpisodesPanel extends StatefulWidget {
+class EpisodesPanel extends StatelessWidget {
   const EpisodesPanel({
     super.key,
     required this.controller,
@@ -359,10 +361,47 @@ class EpisodesPanel extends StatefulWidget {
   final VoidCallback onClose;
 
   @override
-  State<EpisodesPanel> createState() => _EpisodesPanelState();
+  Widget build(BuildContext context) => PlayerPanelFrame(
+    title: '选集',
+    onClose: onClose,
+    child: EpisodePages(
+      items: controller.queue,
+      target: controller.index,
+      inPanel: true,
+      builder: (context, start, end) => _QueuePage(
+        key: ValueKey(start),
+        controller: controller,
+        television: television,
+        onClose: onClose,
+        start: start,
+        end: end,
+      ),
+    ),
+  );
 }
 
-class _EpisodesPanelState extends State<EpisodesPanel> {
+/// Each range opens at the top, or centered on the current episode.
+class _QueuePage extends StatefulWidget {
+  const _QueuePage({
+    super.key,
+    required this.controller,
+    required this.television,
+    required this.onClose,
+    required this.start,
+    required this.end,
+  });
+
+  final PlaybackController controller;
+  final bool television;
+  final VoidCallback onClose;
+  final int start;
+  final int end;
+
+  @override
+  State<_QueuePage> createState() => _QueuePageState();
+}
+
+class _QueuePageState extends State<_QueuePage> {
   static const _extent = 82.0;
   ScrollController? _scroll;
 
@@ -372,119 +411,107 @@ class _EpisodesPanelState extends State<EpisodesPanel> {
     super.dispose();
   }
 
-  static String _label(EmbyItem item) {
-    final season = item.seasonNumber;
-    final episode = item.episodeNumber;
-    final number = switch ((season, episode)) {
-      (final int s, final int e) => 'S${s}E$e',
-      (null, final int e) => '第 $e 集',
-      _ => '',
-    };
-    return [if (number.isNotEmpty) number, item.name].join(' · ');
-  }
-
   @override
   Widget build(BuildContext context) {
     final player = widget.controller;
     final queue = player.queue;
     final current = player.index;
-    return PlayerPanelFrame(
-      title: '选集',
-      onClose: widget.onClose,
-      child: LayoutBuilder(
-        builder: (context, bounds) {
-          _scroll ??= ScrollController(
-            initialScrollOffset: centeredOffset(
-              math.max(current, 0),
-              _extent,
-              bounds.maxHeight,
-            ),
-          );
-          return ListView.builder(
-            controller: _scroll,
-            itemExtent: _extent,
-            padding: const EdgeInsets.only(bottom: 10),
-            itemCount: queue.length,
-            itemBuilder: (context, index) {
-              final entry = queue[index];
-              final playing = index == current;
-              final runtime = entry.runtimeTicks ?? 0;
-              return _PanelRow(
-                selected: playing,
-                autofocus: widget.television && playing,
-                onTap: () {
-                  if (!playing) unawaited(player.jumpTo(entry));
-                  widget.onClose();
-                },
-                child: Padding(
-                  padding: const EdgeInsets.all(6),
-                  child: Row(
-                    children: [
-                      SizedBox(
-                        width: 112,
-                        child: AspectRatio(
-                          aspectRatio: 16 / 9,
-                          child: ClipRRect(
-                            borderRadius: BorderRadius.circular(7),
-                            child: EmbyArtwork(
-                              api: player.api,
-                              account: player.account,
-                              item: entry,
-                              width: 320,
-                            ),
+    return LayoutBuilder(
+      builder: (context, bounds) {
+        _scroll ??= ScrollController(
+          initialScrollOffset: centeredOffset(
+            current >= widget.start && current < widget.end
+                ? current - widget.start
+                : 0,
+            _extent,
+            bounds.maxHeight,
+          ),
+        );
+        return ListView.builder(
+          controller: _scroll,
+          itemExtent: _extent,
+          padding: const EdgeInsets.only(bottom: 10),
+          itemCount: widget.end - widget.start,
+          itemBuilder: (context, row) {
+            final index = row + widget.start;
+            final entry = queue[index];
+            final playing = index == current;
+            final runtime = entry.runtimeTicks ?? 0;
+            return _PanelRow(
+              selected: playing,
+              autofocus: widget.television && playing,
+              onTap: () {
+                if (!playing) unawaited(player.jumpTo(entry));
+                widget.onClose();
+              },
+              child: Padding(
+                padding: const EdgeInsets.all(6),
+                child: Row(
+                  children: [
+                    SizedBox(
+                      width: 112,
+                      child: AspectRatio(
+                        aspectRatio: 16 / 9,
+                        child: ClipRRect(
+                          borderRadius: BorderRadius.circular(7),
+                          child: EmbyArtwork(
+                            api: player.api,
+                            account: player.account,
+                            item: entry,
+                            width: 320,
                           ),
                         ),
                       ),
-                      const SizedBox(width: 12),
-                      Expanded(
-                        child: Column(
-                          mainAxisAlignment: MainAxisAlignment.center,
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          children: [
-                            Text(
-                              _label(entry),
-                              maxLines: 2,
-                              overflow: TextOverflow.ellipsis,
-                              style: TextStyle(
-                                fontWeight: playing
-                                    ? FontWeight.w700
-                                    : FontWeight.w500,
-                              ),
+                    ),
+                    const SizedBox(width: 12),
+                    Expanded(
+                      child: Column(
+                        mainAxisAlignment: MainAxisAlignment.center,
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(
+                            episodeLabel(entry, withName: true),
+                            maxLines: 2,
+                            overflow: TextOverflow.ellipsis,
+                            style: TextStyle(
+                              fontWeight: playing
+                                  ? FontWeight.w700
+                                  : FontWeight.w500,
                             ),
-                            const SizedBox(height: 3),
-                            Text(
-                              [
-                                if (playing) '正在播放',
-                                if (runtime >= 600000000) runtimeLabel(runtime),
-                              ].join(' · '),
-                              style: TextStyle(
-                                fontSize: 12,
-                                color: playing
-                                    ? Theme.of(context).colorScheme.primary
-                                    : Colors.white70,
-                              ),
+                          ),
+                          const SizedBox(height: 3),
+                          Text(
+                            [
+                              if (playing) '正在播放',
+                              if (runtime >= 600000000) runtimeLabel(runtime),
+                            ].join(' · '),
+                            style: TextStyle(
+                              fontSize: 12,
+                              color: playing
+                                  ? Theme.of(context).colorScheme.primary
+                                  : Colors.white70,
                             ),
-                          ],
+                          ),
+                        ],
+                      ),
+                    ),
+                    if (entry.userData.played)
+                      Padding(
+                        padding: const EdgeInsets.only(left: 6, right: 4),
+                        child: Icon(
+                          Icons.check_circle_rounded,
+                          size: 18,
+                          color: Theme.of(context).colorScheme.primary,
+                          semanticLabel: '已观看',
                         ),
                       ),
-                      if (entry.userData.played)
-                        Padding(
-                          padding: const EdgeInsets.only(left: 6, right: 4),
-                          child: Icon(
-                            Icons.check_circle_rounded,
-                            size: 18,
-                            color: Theme.of(context).colorScheme.primary,
-                            semanticLabel: '已观看',
-                          ),
-                        ),
-                    ],
-                  ),
+                  ],
                 ),
-              );
-            },
-          );
-        },
-      ),
+              ),
+            );
+          },
+        );
+      },
     );
   }
 }

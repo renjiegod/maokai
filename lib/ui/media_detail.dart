@@ -15,6 +15,7 @@ import 'app_controller.dart';
 import 'cloud_view.dart';
 import 'detail_widgets.dart';
 import 'downloads_view.dart';
+import 'episode_pages.dart';
 import 'external_ratings_view.dart';
 import 'library_admin.dart';
 import 'media_info.dart';
@@ -1351,6 +1352,7 @@ class _MediaDetailPageState extends State<MediaDetailPage> {
                         item.seasonNumber == selectedSeason.seasonNumber),
               )
               .toList();
+    final target = seriesTarget(episodes, nextUp)?.episode;
     final wide = MediaQuery.sizeOf(context).width >= 760 || widget.television;
     return FocusTraversalGroup(
       child: Column(
@@ -1385,43 +1387,56 @@ class _MediaDetailPageState extends State<MediaDetailPage> {
             const SizedBox(height: 12),
           ],
           if (episodes.isEmpty)
-            const PageMessage(icon: Icons.movie_outlined, title: '这一季没有可播放的剧集'),
-          for (final item in episodes)
-            Padding(
-              key: ValueKey(item.id),
-              padding: const EdgeInsets.only(bottom: 8),
-              child: Row(
+            const PageMessage(icon: Icons.movie_outlined, title: '这一季没有可播放的剧集')
+          else
+            EpisodePages(
+              key: ValueKey(selected),
+              items: episodes,
+              target: episodes.indexWhere((item) => item.id == target?.id),
+              onBrowse: () => _seasonId = selected,
+              builder: (context, start, end) => Column(
                 children: [
-                  Expanded(
-                    child: GestureDetector(
-                      onLongPress: () => _episodeActions(item, data, selected),
-                      child: FocusCard(
-                        television: widget.television,
-                        label: episodeLabel(item, withName: true),
-                        // _play guards a second launch without dropping the
-                        // remote's focus from this row.
-                        onTap: () => _play(
-                          item,
-                          queue: data.episodes,
-                          resume: !item.userData.played,
-                          episodeRowSeason: selected,
-                        ),
-                        child: _EpisodeRow(
-                          api: _api,
-                          account: _account,
-                          item: item,
-                          wide: wide,
-                          next: item.id == nextUp?.id,
-                        ),
+                  for (final item in episodes.getRange(start, end))
+                    Padding(
+                      key: ValueKey(item.id),
+                      padding: const EdgeInsets.only(bottom: 8),
+                      child: Row(
+                        children: [
+                          Expanded(
+                            child: GestureDetector(
+                              onLongPress: () =>
+                                  _episodeActions(item, data, selected),
+                              child: FocusCard(
+                                television: widget.television,
+                                label: episodeLabel(item, withName: true),
+                                // _play guards a second launch without dropping the
+                                // remote's focus from this row.
+                                onTap: () => _play(
+                                  item,
+                                  queue: data.episodes,
+                                  resume: !item.userData.played,
+                                  episodeRowSeason: selected,
+                                ),
+                                child: _EpisodeRow(
+                                  api: _api,
+                                  account: _account,
+                                  item: item,
+                                  wide: wide,
+                                  next: item.id == nextUp?.id,
+                                ),
+                              ),
+                            ),
+                          ),
+                          const SizedBox(width: 4),
+                          IconButton(
+                            tooltip: '更多操作',
+                            onPressed: () =>
+                                _episodeActions(item, data, selected),
+                            icon: const Icon(Icons.more_vert_rounded),
+                          ),
+                        ],
                       ),
                     ),
-                  ),
-                  const SizedBox(width: 4),
-                  IconButton(
-                    tooltip: '更多操作',
-                    onPressed: () => _episodeActions(item, data, selected),
-                    icon: const Icon(Icons.more_vert_rounded),
-                  ),
                 ],
               ),
             ),

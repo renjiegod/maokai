@@ -113,6 +113,64 @@ void main() {
     },
   );
 
+  testWidgets(
+    'player opens on the playing range, jumps far and autoplays across pages',
+    (tester) async {
+      final harness = _Harness(
+        _Transport(),
+        item: episode(217),
+        queue: [for (var i = 1; i <= 401; i++) episode(i)],
+      );
+      final player = harness.controller;
+      await player.begin(resume: false);
+      var closed = false;
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: EpisodesPanel(
+              controller: player,
+              television: true,
+              onClose: () => closed = true,
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(find.text('第 201–220 集'), findsOneWidget);
+      expect(find.text('S1E217 · 第217集').hitTestable(), findsOneWidget);
+      expect(find.textContaining('正在播放'), findsOneWidget);
+      await tester.tap(find.text('第 201–220 集'));
+      await tester.pumpAndSettle();
+      final range = find.text('第 381–400 集');
+      await tester.ensureVisible(range);
+      await tester.pumpAndSettle();
+      await tester.tap(range);
+      await tester.pumpAndSettle();
+      expect(find.text('S1E381 · 第381集').hitTestable(), findsOneWidget);
+      expect(player.index, 216);
+      final last = find.text('S1E400 · 第400集');
+      await tester.scrollUntilVisible(
+        last,
+        360,
+        scrollable: find.byType(Scrollable),
+      );
+      await tester.pumpAndSettle();
+      await tester.tap(last);
+      await tester.pumpAndSettle();
+      expect(closed, isTrue);
+      expect(player.item.id, 'episode-400');
+      harness.emit(EngineState.ended, position: const Duration(minutes: 24));
+      await tester.pump();
+      await tester.pump();
+      expect(player.item.id, 'episode-401');
+      expect(
+        harness.engine.opens.last.url.path,
+        '/emby/Videos/episode-401/stream',
+      );
+      await harness.discard(tester);
+    },
+  );
+
   testWidgets('credits show the next episode and count down to it', (
     tester,
   ) async {
@@ -914,7 +972,7 @@ class _Transport implements EmbyTransport {
     final detail = details[uri.pathSegments.last];
     if (detail != null && path.contains('/Users/')) return _json(detail);
     return EmbyTransportResponse(
-      statusCode: 204,
+      statusCode: path.contains('/Images/') ? 404 : 204,
       headers: const {},
       body: Uint8List(0),
     );

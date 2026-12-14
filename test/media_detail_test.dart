@@ -474,6 +474,123 @@ void main() {
     expect(api.played, [('e4', true)]);
   });
 
+  testWidgets(
+    'a long season jumps to a range, keeps actions and resets per season',
+    (tester) async {
+      tester.view.physicalSize = const Size(390, 844);
+      final api = await _open(
+        tester,
+        const EmbyItem(id: 'series', name: '长剧', type: 'Series'),
+        television: false,
+        keepSize: true,
+        setup: (api) {
+          api.seasonItems = const [
+            EmbyItem(
+              id: 'season-1',
+              name: '第一季',
+              type: 'Season',
+              seasonNumber: 1,
+            ),
+            EmbyItem(
+              id: 'season-2',
+              name: '第二季',
+              type: 'Season',
+              seasonNumber: 2,
+            ),
+          ];
+          api.episodeItems = [
+            for (var i = 1; i <= 303; i++) _episode('e$i', 1, i),
+            _episode('second', 2, 1),
+          ];
+          api.nextUpItems = [_episode('e208', 1, 208, position: 600000000)];
+        },
+      );
+      expect(find.text('继续观看 S1E208'), findsOneWidget);
+      expect(find.text('S1E208 · 第 208 话'), findsOneWidget);
+      expect(find.byTooltip('更多操作'), findsNWidgets(20));
+      expect(find.text('S1E1 · 第 1 话'), findsNothing);
+      final range = find.text('第 201–220 集');
+      await tester.ensureVisible(range);
+      await tester.pumpAndSettle();
+      await tester.tap(range);
+      await tester.pumpAndSettle();
+      final last = find.text('第 301–303 集');
+      await tester.ensureVisible(last);
+      await tester.pumpAndSettle();
+      await tester.tap(last);
+      await tester.pumpAndSettle();
+      expect(find.byTooltip('更多操作'), findsNWidgets(3));
+      expect(find.text('S1E303 · 第 303 话').hitTestable(), findsOneWidget);
+      expect(
+        tester
+            .widget<IconButton>(
+              find.ancestor(
+                of: find.byTooltip('下一页'),
+                matching: find.byType(IconButton),
+              ),
+            )
+            .onPressed,
+        isNull,
+      );
+      await tester.tap(find.byTooltip('更多操作').last);
+      await tester.pumpAndSettle();
+      await tester.tap(
+        find.descendant(
+          of: find.byType(SimpleDialog),
+          matching: find.text('标为已看'),
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(api.played, [('e303', true)]);
+      expect(last, findsOneWidget);
+      await tester.ensureVisible(find.text('第二季'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('第二季'));
+      await tester.pumpAndSettle();
+      expect(find.byTooltip('下一页'), findsNothing);
+      expect(find.text('S2E1 · 第 1 话'), findsOneWidget);
+      await tester.tap(find.text('第一季'));
+      await tester.pumpAndSettle();
+      expect(range, findsOneWidget);
+    },
+  );
+
+  testWidgets('TV remote can turn the page and focus its first episode', (
+    tester,
+  ) async {
+    tester.view.physicalSize = const Size(1280, 720);
+    await _open(
+      tester,
+      const EmbyItem(id: 'series', name: '长剧', type: 'Series'),
+      keepSize: true,
+      setup: (api) => api.episodeItems = [
+        for (var i = 1; i <= 41; i++) _episode('e$i', 1, i),
+      ],
+    );
+    Future<void> key(LogicalKeyboardKey code) async {
+      await tester.sendKeyEvent(code);
+      await tester.pumpAndSettle();
+    }
+
+    final range = find.text('第 1–20 集');
+    await tester.ensureVisible(range);
+    Focus.of(tester.element(range)).requestFocus();
+    await tester.pumpAndSettle();
+    await key(LogicalKeyboardKey.enter);
+    expect(find.byType(AlertDialog), findsOneWidget);
+    await key(LogicalKeyboardKey.arrowRight);
+    await key(LogicalKeyboardKey.enter);
+    expect(find.text('第 21–40 集'), findsOneWidget);
+    await key(LogicalKeyboardKey.arrowRight);
+    await key(LogicalKeyboardKey.enter);
+    expect(find.text('第 41 集'), findsOneWidget);
+    await key(LogicalKeyboardKey.arrowDown);
+    expect(
+      Focus.of(tester.element(find.text('S1E41 · 第 41 话'))).hasPrimaryFocus,
+      isTrue,
+    );
+  });
+
   testWidgets('a season opens its series on that season', (tester) async {
     await _open(
       tester,
