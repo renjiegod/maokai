@@ -54,6 +54,7 @@ internal data class RequestRedirects(val enabled: Boolean)
 internal class RouteFailure(
     val code: String,
     message: String,
+    val httpStatus: Int? = null,
 ) : IOException(message)
 
 internal data class NetworkProblem(val code: String, val message: String)
@@ -62,6 +63,8 @@ internal fun Throwable.diagnosticDetails(stage: String): Map<String, Any> = buil
     put("nativeStage", stage)
     put("nativeException", this@diagnosticDetails.javaClass.name)
     val causes = generateSequence(this@diagnosticDetails.cause) { it.cause }.take(11).toList()
+    (this@diagnosticDetails as? RouteFailure ?: causes.filterIsInstance<RouteFailure>().firstOrNull())
+        ?.httpStatus?.let { put("httpStatus", it) }
     causes.lastOrNull()?.let { put("nativeCause", it.javaClass.name) }
     (this@diagnosticDetails as? ErrnoException ?: causes.filterIsInstance<ErrnoException>().firstOrNull())
         ?.let { put("osError", it.errno) }
@@ -161,11 +164,11 @@ internal class RouteRequestInterceptor(private val origin: HttpUrl) : Intercepto
             return chain.proceed(request)
         }
 
-        repeat(6) {
+        repeat(6) { hop ->
             val response = chain.proceed(request)
             if (response.code in setOf(401, 403) && !isTrustedEmbyResource(request.url)) {
                 response.close()
-                throw RouteFailure("external_resource_auth", "媒体资源要求独立授权")
+                throw RouteFailure("external_resource_auth", "媒体资源要求独立授权", response.code)
             }
             val location = response.header("Location")
             if (response.code !in setOf(300, 301, 302, 303, 307, 308) || location == null) {
@@ -177,10 +180,26 @@ internal class RouteRequestInterceptor(private val origin: HttpUrl) : Intercepto
             if (request.url.isHttps && !next.isHttps) {
                 throw RouteFailure("tls", "已阻止从 HTTPS 降级到 HTTP 的跳转")
             }
-            request = sanitize(request.newBuilder().url(next).build())
+            val redirected = sanitize(request.newBuilder().url(next).build())
+            val token = request.header("X-Emby-Token")
+            request = if (hop == 0 && !token.isNullOrEmpty() && isUhdVideoRedirect(request.url, next, token)) {
+                redirected.newBuilder().header("X-Emby-Token", token).build()
+            } else {
+                redirected
+            }
         }
         throw ProtocolException("Too many media redirects")
     }
+
+    // Mirror lib/emby/uhd.dart. Only a direct Emby stream redirect echoing
+    // this session's token may use it, as a header on the single VOD hop.
+    private fun isUhdVideoRedirect(from: HttpUrl, to: HttpUrl, token: String): Boolean =
+        isTrustedEmbyResource(from) && from.isHttps && from.port == 443 &&
+            from.host in uhdOrigins && uhdStream.matches(from.encodedPath) &&
+            to.isHttps && to.port == 443 && to.host in uhdVideoHosts &&
+            to.fragment == null && uhdVideo.matches(to.encodedPath) &&
+            to.querySize == 1 && to.encodedQuery?.startsWith("api_key=") == true &&
+            to.queryParameter("api_key") == token
 
     private fun sanitize(request: Request): Request {
         val url = request.url
@@ -195,11 +214,14 @@ internal class RouteRequestInterceptor(private val origin: HttpUrl) : Intercepto
             return builder.build()
         }
 
-        val safeUrl = url.newBuilder()
-        for (name in url.queryParameterNames) {
-            if (name.lowercase() in authQueryParameters) safeUrl.removeAllQueryParameters(name)
+        // Compare decoded keys but preserve the original bytes of signed fields.
+        url.encodedQuery?.let { query ->
+            val kept = query.split('&').filterIndexed { i, _ ->
+                url.queryParameterName(i).lowercase() !in authQueryParameters
+            }
+            val safeQuery = kept.takeIf { it.isNotEmpty() }?.joinToString("&")
+            builder.url(url.newBuilder().encodedQuery(safeQuery).build())
         }
-        builder.url(safeUrl.build())
         for (header in privateHeaders) builder.removeHeader(header)
         return builder.build()
     }
@@ -210,7 +232,14 @@ internal class RouteRequestInterceptor(private val origin: HttpUrl) : Intercepto
             url.pathSegments.none { '/' in it || '\\' in it }
 
     private companion object {
-        val authQueryParameters = setOf("api_key", "x-emby-token", "access_token", "x-mediabrowser-token")
+        val uhdOrigins = setOf("smart.uhdnow.com", "v1.uhdnow.com", "v1.uhdgo.com")
+        val uhdVideoHosts = setOf("v1-vod1.uhdnow.com", "v1-vod2.uhdnow.com")
+        val uhdStream = Regex("/emby/Videos/[A-Za-z0-9_-]+/stream")
+        val uhdVideo = Regex("/play/video/[A-Za-z0-9_-]+")
+        val authQueryParameters = setOf(
+            "api_key", "x-emby-token", "access_token", "x-mediabrowser-token",
+            "x-emby-authorization", "x-mediabrowser-authorization",
+        )
         val privateHeaders = listOf(
             "Authorization",
             "X-Emby-Authorization",

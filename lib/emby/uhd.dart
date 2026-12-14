@@ -1,0 +1,42 @@
+// UHD uses a separate playback gateway and same-host artwork outside /emby.
+// Keep the video checks in sync with RouteRequestInterceptor on Android.
+bool _uhdOrigin(Uri uri) =>
+    uri.scheme == 'https' &&
+    uri.port == 443 &&
+    uri.userInfo.isEmpty &&
+    const {
+      'smart.uhdnow.com',
+      'v1.uhdnow.com',
+      'v1.uhdgo.com',
+    }.contains(uri.host);
+
+final _stream = RegExp(r'^/emby/Videos/[A-Za-z0-9_-]+/stream$');
+final _video = RegExp(r'^/play/video/[A-Za-z0-9_-]+$');
+
+/// The server echoes the current token in Location. Send it in a header
+/// for this hop only, keeping it out of the media URL.
+bool isUhdVideoRedirect(Uri from, Uri to, String token) =>
+    _uhdOrigin(from) &&
+    _stream.hasMatch(from.path) &&
+    to.scheme == 'https' &&
+    to.port == 443 &&
+    to.userInfo.isEmpty &&
+    !to.hasFragment &&
+    const {'v1-vod1.uhdnow.com', 'v1-vod2.uhdnow.com'}.contains(to.host) &&
+    _video.hasMatch(to.path) &&
+    token.isNotEmpty &&
+    to.query == 'api_key=${Uri.encodeQueryComponent(token)}';
+
+bool isUhdArtworkRedirect(Uri from, Uri to) =>
+    _uhdOrigin(from) &&
+    _uhdOrigin(to) &&
+    to.host == from.host &&
+    !to.hasQuery &&
+    !to.hasFragment &&
+    to.path.startsWith('/img/i/') &&
+    to.pathSegments.every(
+      (segment) =>
+          segment.isNotEmpty &&
+          !segment.contains('/') &&
+          !segment.contains(r'\'),
+    );

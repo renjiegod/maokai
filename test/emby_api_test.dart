@@ -6,8 +6,114 @@ import 'package:dio/dio.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:maokai/diagnostics.dart';
 import 'package:maokai/emby/emby.dart';
+import 'package:maokai/emby/uhd.dart';
+import 'package:maokai/playback/media_redirect.dart';
 
 void main() {
+  test('UHD grants only the current token at an exact video gateway', () {
+    final from = Uri.parse('https://smart.uhdnow.com/emby/Videos/123/stream');
+    final to = Uri.parse(
+      'https://v1-vod1.uhdnow.com/play/video/a-1?api_key=example',
+    );
+    for (final host in ['smart.uhdnow.com', 'v1.uhdnow.com', 'v1.uhdgo.com']) {
+      for (final vod in ['v1-vod1.uhdnow.com', 'v1-vod2.uhdnow.com']) {
+        expect(
+          isUhdVideoRedirect(
+            from.replace(host: host),
+            to.replace(host: vod),
+            'example',
+          ),
+          isTrue,
+        );
+      }
+    }
+    final clean = resolveMediaRedirect(
+      EmbyRoute(baseUri: from.resolve('/emby/')),
+      (uri: from, external: false),
+      to.toString(),
+    );
+    expect(clean.external, isTrue);
+    expect(clean.uri.hasQuery, isFalse);
+    for (final (src, dst) in [
+      (from.replace(host: 'smart.uhdnow.com.other.test'), to),
+      (from.replace(scheme: 'http'), to),
+      (from.replace(port: 444), to),
+      (from.replace(path: '/emby/Users'), to),
+      (from, to.replace(host: 'v1-vod1.uhdnow.com.other.test')),
+      (from, to.replace(scheme: 'http')),
+      (from, to.replace(port: 444)),
+      (from, to.replace(userInfo: 'user')),
+      (from, to.replace(path: '/play/video/a%2Fb')),
+      (from, to.replace(path: '/play/image/a')),
+      (from, to.replace(query: 'api_key=another')),
+      (from, to.replace(query: 'api_key=example&api_key=example')),
+      (from, to.replace(query: 'api_key=example&other=1')),
+      (from, to.replace(query: '')),
+      (to, to),
+    ]) {
+      expect(isUhdVideoRedirect(src, dst, 'example'), isFalse);
+    }
+  });
+
+  test(
+    'UHD image redirects stay on the same host and discard all credentials',
+    () async {
+      final account = _account(
+        EmbyRoute(baseUri: Uri.parse('https://smart.uhdnow.com/emby/')),
+      );
+      const item = EmbyItem(id: '42', name: 'test', type: 'Movie');
+      final transport = _RecordingTransport((request) {
+        if (request.uri.path.startsWith('/emby/')) {
+          return _redirect('/img/i/poster/a.jpg');
+        }
+        return EmbyTransportResponse(
+          statusCode: 200,
+          headers: const {
+            'content-type': ['image/jpeg'],
+          },
+          body: Uint8List.fromList([255, 216]),
+        );
+      });
+      final api = EmbyApi(transport: transport);
+      addTearDown(api.close);
+      expect(await api.image(account, item), [255, 216]);
+      expect(transport.requests.first.headers['X-Emby-Token'], account.token);
+      expect(transport.requests.last.headers, {'Accept': 'image/*'});
+      for (final location in [
+        'https://v1.uhdnow.com/img/i/poster/a.jpg',
+        '/img/i/poster/a?api_key=example',
+        '/img/i/other%2Fpath',
+        '/other',
+        'http://smart.uhdnow.com/img/i/poster/a.jpg',
+      ]) {
+        final blocked = _RecordingTransport((_) => _redirect(location));
+        final service = EmbyApi(transport: blocked);
+        addTearDown(service.close);
+        await expectLater(
+          service.image(account, item),
+          throwsA(isA<EmbyException>()),
+        );
+        expect(blocked.requests, hasLength(1));
+      }
+      final chained = _RecordingTransport(
+        (request) => _redirect(
+          request.uri.path.startsWith('/emby/')
+              ? '/img/i/poster/a'
+              : '/emby/Users',
+        ),
+      );
+      final service = EmbyApi(transport: chained);
+      addTearDown(service.close);
+      await expectLater(
+        service.image(account, item),
+        throwsA(isA<EmbyException>()),
+      );
+      expect(chained.requests, hasLength(2));
+      await expectLater(service.views(account), throwsA(isA<EmbyException>()));
+      expect(chained.requests, hasLength(3));
+    },
+  );
+
   test(
     'restored account verifies the server before sending its token',
     () async {

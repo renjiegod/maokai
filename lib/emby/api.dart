@@ -10,6 +10,7 @@ import 'maintenance.dart';
 import 'models.dart';
 import 'query.dart';
 import 'transport.dart';
+import 'uhd.dart';
 
 const _catalogFields =
     'Overview,SeriesPrimaryImage,ParentId,MediaSources,DateCreated,'
@@ -1398,6 +1399,7 @@ class EmbyApi {
     var redirects = 0;
     EmbyTransportResponse? received;
     String? redirectReason;
+    var anonymousArtwork = false;
     try {
       final requestHeaders = {
         ...headers,
@@ -1410,7 +1412,7 @@ class EmbyApi {
         redirects = hop;
         received = null;
         stage = 'validate_route';
-        if (!effectiveRoute.allows(uri)) {
+        if (!anonymousArtwork && !effectiveRoute.allows(uri)) {
           throw const EmbyException(
             EmbyErrorKind.invalidAddress,
             '请求地址超出了当前 Emby 服务器的受信范围。',
@@ -1421,7 +1423,9 @@ class EmbyApi {
           effectiveRoute,
           uri,
           method: method,
-          headers: requestHeaders,
+          headers: anonymousArtwork
+              ? const {'Accept': 'image/*'}
+              : requestHeaders,
           body: body,
           cancelToken: cancelToken,
         );
@@ -1445,6 +1449,7 @@ class EmbyApi {
               status == 307 ||
               status == 308;
           redirectReason = switch (next) {
+            _ when anonymousArtwork => 'outside_trusted_route',
             _ when !isSafeMethod => 'method',
             null => 'location',
             _ when next == uri => 'self',
@@ -1452,6 +1457,14 @@ class EmbyApi {
             _ => null,
           };
           if (redirectReason == null && next != null) {
+            if (hop == 0 &&
+                method == 'GET' &&
+                endpoint == 'Items/{itemId}/Images/{type}' &&
+                isUhdArtworkRedirect(uri, next)) {
+              anonymousArtwork = true;
+              uri = next;
+              continue;
+            }
             if (!effectiveRoute.allows(next) &&
                 publicBase != null &&
                 (uri.scheme != 'https' || next.scheme == 'https')) {

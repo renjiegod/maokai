@@ -9,8 +9,8 @@ class MediaRedirectException implements Exception {
   final String reason;
 }
 
-/// Only an HTTP redirect can leave the configured Emby route. Once outside,
-/// a chain (including its playlist children) never regains account headers.
+/// Only an HTTP redirect can leave the configured Emby route. External URLs
+/// and playlist children never inherit the original request headers.
 typedef MediaTarget = ({Uri uri, bool external});
 
 MediaTarget resolveMediaRedirect(

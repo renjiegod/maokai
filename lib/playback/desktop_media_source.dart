@@ -6,6 +6,7 @@ import 'package:uuid/uuid.dart';
 
 import '../diagnostics.dart';
 import '../emby/emby.dart';
+import '../emby/uhd.dart';
 import 'media_redirect.dart';
 
 /// A private HTTP endpoint keeps Emby credentials inside the app when libmpv
@@ -100,10 +101,13 @@ class DesktopMediaSource {
     String method,
     String? range,
   ) async {
+    final token = headers['X-Emby-Token'];
+    var uhdVideo = false;
     for (var redirect = 0; redirect <= 5; redirect++) {
       final upstream = await _clientFor(target).openUrl(method, target.uri);
       upstream.followRedirects = false;
       if (!target.external) headers.forEach(upstream.headers.set);
+      if (uhdVideo) upstream.headers.set('X-Emby-Token', token!);
       if (range != null) upstream.headers.set(HttpHeaders.rangeHeader, range);
       upstream.headers.set(HttpHeaders.acceptEncodingHeader, 'identity');
       final response = await upstream.close().timeout(
@@ -115,7 +119,17 @@ class DesktopMediaSource {
         if (locations == null || locations.length != 1) {
           throw const MediaRedirectException('invalid_target');
         }
-        target = resolveMediaRedirect(route, target, locations.single);
+        final next = resolveMediaRedirect(route, target, locations.single);
+        uhdVideo =
+            redirect == 0 &&
+            !target.external &&
+            token != null &&
+            isUhdVideoRedirect(
+              target.uri,
+              target.uri.resolve(locations.single),
+              token,
+            );
+        target = next;
         continue;
       }
       return (response: response, target: target);
