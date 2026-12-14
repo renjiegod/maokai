@@ -1,7 +1,7 @@
 name: maokai
 description: A cross-platform Emby client for Android, Android TV, macOS and Windows.
 publish_to: 'none'
-version: 0.22.0+35
+version: 0.23.0+36
 
 environment:
   sdk: ^3.14.0
