@@ -281,12 +281,24 @@ void main() {
       await finish(tester);
     });
 
-    for (final code in ['decode', 'http_403', 'tls']) {
+    for (final code in [
+      'decode',
+      'http_403',
+      'tls',
+      'external_resource_auth',
+      'media_redirect_blocked',
+      'media_redirect_limit',
+    ]) {
       testWidgets('$code is not a route problem', (tester) async {
         await start(tester);
         await emit(tester, EngineState.error, code: code);
         expect(api.measured, isEmpty);
         expect(player.error?.code, code);
+        expect(engine.opens, hasLength(1));
+        if (code.startsWith('media_redirect_')) {
+          expect(player.error?.message, contains('媒体跳转'));
+          expect(player.error?.context, isNot(contains('recovery')));
+        }
         await finish(tester);
       });
     }

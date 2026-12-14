@@ -1501,6 +1501,8 @@ class PlaybackController extends ChangeNotifier {
         'unsupported_format' || 'decode' => '设备无法解码当前片源。可以换版本或降低画质。',
         'startup_timeout' => '等待视频首帧超时。',
         'playback_stalled' => '播放进度长时间没有变化。可以切换播放器或重试。',
+        'media_redirect_blocked' => '已阻止不安全或无效的媒体跳转。请切换线路或联系服务器管理员。',
+        'media_redirect_limit' => '媒体跳转次数过多。请切换线路或联系服务器管理员。',
         'external_resource_auth' => '媒体资源要求独立授权。',
         _ => '播放失败。请重试或选择其他版本。',
       },

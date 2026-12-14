@@ -6,6 +6,7 @@ import 'package:uuid/uuid.dart';
 
 import '../diagnostics.dart';
 import '../emby/emby.dart';
+import 'media_redirect.dart';
 
 /// A private HTTP endpoint keeps Emby credentials inside the app when libmpv
 /// opens media, including ranges, HLS children and external subtitles.
@@ -34,8 +35,10 @@ class DesktopMediaSource {
   final String _host;
   final String _diagnosticId;
   final HttpClient _client;
+  HttpClient? _externalClient;
+
   final _targets = <String, _MediaResource>{};
-  final _localUris = <Uri, Uri>{};
+  final _localUris = <MediaTarget, Uri>{};
   final _session = const Uuid().v4();
   HttpServer? _server;
   AppDiagnostic? _lastFailure;
@@ -59,16 +62,22 @@ class DesktopMediaSource {
     if (!route.allows(upstream)) {
       throw const FormatException('untrusted_media_source');
     }
+    return _expose((uri: upstream, external: false), hls: hls);
+  }
+
+  Uri _expose(MediaTarget target, {required bool hls}) {
     final server = _server!;
-    return _localUris.putIfAbsent(upstream, () {
+    return _localUris.putIfAbsent(target, () {
       if (_targets.length >= 24000) {
         throw const FormatException('media_session_limit');
       }
       final key = const Uuid().v4();
       final filename = hls
           ? 'stream.m3u8'
-          : upstream.pathSegments.lastOrNull ?? 'stream';
-      _targets[key] = _MediaResource(upstream, hls);
+          : target.external
+          ? 'stream'
+          : target.uri.pathSegments.lastOrNull ?? 'stream';
+      _targets[key] = _MediaResource(target, hls);
       return Uri(
         scheme: 'http',
         host: _host,
@@ -78,33 +87,40 @@ class DesktopMediaSource {
     });
   }
 
-  Future<({HttpClientResponse response, Uri uri})> _request(
-    Uri uri,
+  HttpClient _clientFor(MediaTarget target) {
+    if (!target.external || route.proxy != null) return _client;
+    return _externalClient ??= createDesktopHttpClient(route)
+      ..connectionFactory = connectPublicMedia
+      ..autoUncompress = false
+      ..connectionTimeout = const Duration(seconds: 12);
+  }
+
+  Future<({HttpClientResponse response, MediaTarget target})> _request(
+    MediaTarget target,
     String method,
     String? range,
   ) async {
     for (var redirect = 0; redirect <= 5; redirect++) {
-      if (!route.allows(uri)) {
-        throw const FormatException('untrusted_media_redirect');
-      }
-      final upstream = await _client.openUrl(method, uri);
+      final upstream = await _clientFor(target).openUrl(method, target.uri);
       upstream.followRedirects = false;
-      headers.forEach(upstream.headers.set);
+      if (!target.external) headers.forEach(upstream.headers.set);
       if (range != null) upstream.headers.set(HttpHeaders.rangeHeader, range);
       upstream.headers.set(HttpHeaders.acceptEncodingHeader, 'identity');
       final response = await upstream.close().timeout(
         const Duration(seconds: 18),
       );
-      final location = response.headers.value(HttpHeaders.locationHeader);
-      if (const [301, 302, 303, 307, 308].contains(response.statusCode) &&
-          location != null) {
-        uri = uri.resolve(location);
+      if (const [301, 302, 303, 307, 308].contains(response.statusCode)) {
         unawaited(response.listen(null).cancel());
+        final locations = response.headers[HttpHeaders.locationHeader];
+        if (locations == null || locations.length != 1) {
+          throw const MediaRedirectException('invalid_target');
+        }
+        target = resolveMediaRedirect(route, target, locations.single);
         continue;
       }
-      return (response: response, uri: uri);
+      return (response: response, target: target);
     }
-    throw const FormatException('media_redirect_limit');
+    throw const MediaRedirectException('limit');
   }
 
   Future<void> _serve(HttpRequest request) async {
@@ -121,12 +137,14 @@ class DesktopMediaSource {
 
     var stage = 'upstream_request';
     try {
-      final target = await _request(
-        media.uri,
+      final result = await _request(
+        media.target,
         request.method,
-        request.headers.value(HttpHeaders.rangeHeader),
+        // A playlist must be rewritten in full before it reaches the player.
+        media.hls ? null : request.headers.value(HttpHeaders.rangeHeader),
       );
-      final upstream = target.response;
+      final upstream = result.response;
+      final target = result.target;
       final type = upstream.headers.contentType?.mimeType ?? '';
       final isPlaylist =
           media.hls ||
@@ -139,6 +157,7 @@ class DesktopMediaSource {
           request.method,
           stage: 'upstream_response',
           code: switch (upstream.statusCode) {
+            401 || 403 when target.external => 'external_resource_auth',
             401 => 'http_401',
             403 => 'http_403',
             404 => 'http_404',
@@ -146,7 +165,7 @@ class DesktopMediaSource {
             502 => 'network',
             _ => 'http_error',
           },
-          message: 'Emby 媒体请求失败。',
+          message: target.external ? '外部媒体请求失败。' : 'Emby 媒体请求失败。',
           statusCode: upstream.statusCode,
         );
       }
@@ -163,7 +182,7 @@ class DesktopMediaSource {
           'application',
           'vnd.apple.mpegurl',
         );
-        response.write(_rewrite(text.toString(), target.uri));
+        response.write(_rewrite(text.toString(), target));
       } else {
         for (final header in const [
           HttpHeaders.contentTypeHeader,
@@ -202,6 +221,14 @@ class DesktopMediaSource {
         proxied: route.proxy != null,
       );
       final code = switch (failure?.kind) {
+        _
+            when error is FormatException &&
+                error.message == 'untrusted_media_source' =>
+          'media_redirect_blocked',
+        _ when error is MediaRedirectException =>
+          error.reason == 'limit'
+              ? 'media_redirect_limit'
+              : 'media_redirect_blocked',
         EmbyErrorKind.proxyAuth => 'proxy_auth',
         EmbyErrorKind.proxyUnreachable => 'proxy_unreachable',
         EmbyErrorKind.timeout => 'network_timeout',
@@ -214,7 +241,11 @@ class DesktopMediaSource {
         request.method,
         stage: stage,
         code: code,
-        message: failure?.message ?? '桌面播放器无法读取媒体流。',
+        message: switch (code) {
+          'media_redirect_blocked' => '已阻止不安全或无效的媒体跳转。',
+          'media_redirect_limit' => '媒体跳转次数过多。',
+          _ => failure?.message ?? '桌面播放器无法读取媒体流。',
+        },
         statusCode: failure?.statusCode,
         cause: error,
         stack: stack,
@@ -239,7 +270,7 @@ class DesktopMediaSource {
     StackTrace? stack,
   }) {
     if (_closed) return;
-    final path = media.uri.path.toLowerCase();
+    final path = media.target.uri.path.toLowerCase();
     final resource = switch (path) {
       _ when media.hls || path.endsWith('.m3u8') => 'playlist',
       _ when path.endsWith('.ts') || path.endsWith('.m4s') => 'segment',
@@ -270,11 +301,15 @@ class DesktopMediaSource {
         'method': method,
         'resource': resource,
         'stage': stage,
+        if (cause is MediaRedirectException) ...{
+          'relayReason': cause.reason == 'limit'
+              ? 'media_redirect_limit'
+              : 'untrusted_media_redirect',
+          'redirectReason': cause.reason,
+        },
         if (cause is FormatException &&
             const {
               'untrusted_media_source',
-              'untrusted_media_redirect',
-              'media_redirect_limit',
               'media_playlist_too_large',
               'media_session_limit',
             }.contains(cause.message))
@@ -283,22 +318,27 @@ class DesktopMediaSource {
     );
   }
 
-  String _rewrite(String playlist, Uri baseUri) {
+  String _rewrite(String playlist, MediaTarget base) {
+    Uri child(String location) {
+      final target = base.external
+          ? resolveMediaRedirect(route, base, location)
+          : (uri: base.uri.resolve(location), external: false);
+      final hls = target.uri.path.toLowerCase().endsWith('.m3u8');
+      return target.external
+          ? _expose(target, hls: hls)
+          : expose(target.uri, hls: hls);
+    }
+
     final uriAttribute = RegExp(r'URI="([^"]+)"');
     final rewritten = const LineSplitter()
         .convert(playlist)
         .map((line) {
           if (line.isEmpty) return line;
           if (!line.startsWith('#')) {
-            final upstream = baseUri.resolve(line.trim());
-            return expose(
-              upstream,
-              hls: upstream.path.endsWith('.m3u8'),
-            ).toString();
+            return child(line.trim()).toString();
           }
           return line.replaceAllMapped(uriAttribute, (match) {
-            final upstream = baseUri.resolve(match.group(1)!);
-            return 'URI="${expose(upstream)}"';
+            return 'URI="${child(match.group(1)!)}"';
           });
         })
         .join('\n');
@@ -308,6 +348,7 @@ class DesktopMediaSource {
   Future<void> close() async {
     _closed = true;
     _client.close(force: true);
+    _externalClient?.close(force: true);
     await _server?.close(force: true);
     _server = null;
     _targets.clear();
@@ -316,8 +357,8 @@ class DesktopMediaSource {
 }
 
 class _MediaResource {
-  const _MediaResource(this.uri, this.hls);
+  const _MediaResource(this.target, this.hls);
 
-  final Uri uri;
+  final MediaTarget target;
   final bool hls;
 }
