@@ -238,6 +238,7 @@ class EmbyAccountCipher {
 
   static final _algorithm = AesGcm.with256bits();
   static final _domain = utf8.encode('maokai:emby-accounts:v1');
+  static final _libraryDomain = utf8.encode('maokai:emby-library:v1');
   final SecretKeyData _key;
 
   Future<Map<String, Object?>> seal(Iterable<SyncedServer> accounts) async {
@@ -251,16 +252,29 @@ class EmbyAccountCipher {
           'authenticatedAt': account.authenticatedAt,
         },
     ];
+    return _seal(payload, _domain);
+  }
+
+  Future<Map<String, Object?>> sealLibrary(Map<String, Object?> data) =>
+      _seal(data, _libraryDomain);
+
+  Future<Map<String, Object?>> openLibrary(CloudDoc? doc) async {
+    if (doc == null) return {};
+    final data = await _decrypt(doc, _libraryDomain);
+    if (data is Map<String, Object?>) return data;
+    throw const CloudException('invalid_library', '无法读取媒体库同步数据。');
+  }
+
+  Future<Map<String, Object?>> _seal(Object payload, List<int> domain) async {
     final box = await _algorithm.encrypt(
       utf8.encode(jsonEncode(payload)),
       secretKey: _key,
-      aad: _domain,
+      aad: domain,
     );
     return {'v': 1, 'sealed': base64Encode(box.concatenation())};
   }
 
-  Future<Map<String, SyncedServer>> open(CloudDoc? doc) async {
-    if (doc == null) return {};
+  Future<Object?> _decrypt(CloudDoc doc, List<int> domain) async {
     try {
       final data = doc.data;
       if (data case {'v': 1, 'sealed': final String encoded}) {
@@ -272,37 +286,9 @@ class EmbyAccountCipher {
         final clear = await _algorithm.decrypt(
           box,
           secretKey: _key,
-          aad: _domain,
+          aad: domain,
         );
-        final payload = jsonDecode(utf8.decode(clear));
-        if (payload is List) {
-          final accounts = <String, SyncedServer>{};
-          for (final entry in payload) {
-            if (entry
-                case {
-                  'serverId': final String serverId,
-                  'userId': final String userId,
-                }
-                when serverId.isNotEmpty && userId.isNotEmpty) {
-              final token = entry['token'];
-              final authenticatedAt = entry['authenticatedAt'];
-              final deleted = entry['deleted'] == true;
-              if (deleted || (token is String && token.isNotEmpty)) {
-                final account = SyncedServer.fromJson(
-                  serverId,
-                  entry,
-                  userId: userId,
-                  token: deleted ? null : token as String,
-                  authenticatedAt: authenticatedAt is int ? authenticatedAt : 0,
-                )!;
-                accounts[account.key] = account;
-                continue;
-              }
-            }
-            throw const FormatException();
-          }
-          return accounts;
-        }
+        return jsonDecode(utf8.decode(clear));
       }
     } on FormatException {
       // Leave the remote document intact if this client cannot read it.
@@ -310,6 +296,44 @@ class EmbyAccountCipher {
       // This can happen if the Maokai server's key was replaced.
     } on ArgumentError {
       // The ciphertext is too short to contain its nonce and MAC.
+    }
+    throw const CloudException('invalid_emby_sync', '无法读取加密的 Emby 同步数据。');
+  }
+
+  Future<Map<String, SyncedServer>> open(CloudDoc? doc) async {
+    if (doc == null) return {};
+    final payload = await _decrypt(doc, _domain);
+    try {
+      if (payload is List) {
+        final accounts = <String, SyncedServer>{};
+        for (final entry in payload) {
+          if (entry
+              case {
+                'serverId': final String serverId,
+                'userId': final String userId,
+              }
+              when serverId.isNotEmpty && userId.isNotEmpty) {
+            final token = entry['token'];
+            final authenticatedAt = entry['authenticatedAt'];
+            final deleted = entry['deleted'] == true;
+            if (deleted || (token is String && token.isNotEmpty)) {
+              final account = SyncedServer.fromJson(
+                serverId,
+                entry,
+                userId: userId,
+                token: deleted ? null : token as String,
+                authenticatedAt: authenticatedAt is int ? authenticatedAt : 0,
+              )!;
+              accounts[account.key] = account;
+              continue;
+            }
+          }
+          throw const FormatException();
+        }
+        return accounts;
+      }
+    } on FormatException {
+      // Fail closed instead of overwriting invalid accounts.
     }
     throw const CloudException('invalid_emby_sync', '无法读取加密的 Emby 账号同步数据。');
   }

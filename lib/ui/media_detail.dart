@@ -133,6 +133,7 @@ class _MediaDetailPageState extends State<MediaDetailPage> {
   @override
   void initState() {
     super.initState();
+    _scope.activity.favoritesChanged.addListener(_refreshFavorite);
     if (widget.item.type == 'Season') _seasonId = widget.item.id;
     _load();
     _loadExtras();
@@ -187,8 +188,16 @@ class _MediaDetailPageState extends State<MediaDetailPage> {
     }
   }
 
+  void _refreshFavorite() {
+    setState(() {
+      _favorite = null;
+      _load();
+    });
+  }
+
   @override
   void dispose() {
+    _scope.activity.favoritesChanged.removeListener(_refreshFavorite);
     _request?.cancel();
     _extras?.cancel();
     unawaited(_external.close());
@@ -451,7 +460,11 @@ class _MediaDetailPageState extends State<MediaDetailPage> {
     final value = !(_favorite ?? item.userData.isFavorite);
     setState(() => _updating = true);
     try {
-      await _api.setFavorite(_account, item.id, value);
+      await _scope.activity.edit(
+        () => _api.setFavorite(_account, item.id, value),
+        itemId: item.id,
+        favorite: value,
+      );
       if (mounted) {
         setState(() => _favorite = value);
         widget.onChanged();

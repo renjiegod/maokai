@@ -846,6 +846,8 @@ class _LibraryPageState extends State<LibraryPage> {
         filters: const {'IsResumable'},
       ),
       LibraryTab.favorites => base.copyWith(
+        sortBy: addedSort.fields,
+        descending: true,
         includeTypes: _kind == 'tvshows' ? const ['Series', 'Episode'] : null,
         filters: const {'IsFavorite'},
       ),
@@ -927,6 +929,7 @@ class _LibraryPageState extends State<LibraryPage> {
         account: _scope.account,
         television: _scope.television,
         query: _query(tab),
+        favorites: tab == LibraryTab.favorites ? _scope.activity : null,
         revision: _revision,
         emptyTitle: switch (tab) {
           LibraryTab.resumable => '没有看到一半的内容',
@@ -935,6 +938,7 @@ class _LibraryPageState extends State<LibraryPage> {
           _ => '这里还没有电影或剧集',
         },
         onQueryChanged: (query) {
+          if (tab == LibraryTab.favorites) return;
           _sortBy = query.sortBy;
           _descending = query.descending;
           _remember();
@@ -1113,9 +1117,11 @@ class PeopleGrid extends StatefulWidget {
     required this.scope,
     required this.load,
     this.emptyTitle = '没有找到演员',
+    this.paged = true,
   });
 
   static const pageSize = 60;
+  final bool paged;
 
   final BrowseScope scope;
   final Future<List<EmbyItem>> Function(int offset, CancelToken cancelToken)
@@ -1159,7 +1165,7 @@ class _PeopleGridState extends State<PeopleGrid> {
       final seen = _people.map((person) => person.id).toSet();
       setState(() {
         _people.addAll(page.where((person) => seen.add(person.id)));
-        _hasMore = page.length >= PeopleGrid.pageSize;
+        _hasMore = widget.paged && page.length >= PeopleGrid.pageSize;
       });
     } catch (error, stack) {
       if (mounted && request == _request) {

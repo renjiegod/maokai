@@ -224,7 +224,7 @@ class CloudAccountSection extends ConsumerWidget {
               Icons.cloud_outlined,
               color: MaokaiColors.accent,
             ),
-            title: const Text('同步 Emby 账号、线路和播放设置'),
+            title: const Text('同步 Emby 账号、线路、播放列表、收藏和播放设置'),
             subtitle: const Text('登录后，手机还可以遥控同一账号下的电视和电脑'),
             trailing: FilledButton(
               onPressed: cloud.starting
@@ -484,7 +484,7 @@ class _CloudLoginPageState extends ConsumerState<CloudLoginPage> {
                     ),
                     const SizedBox(height: 18),
                     const Text(
-                      'Maokai 账号会同步已登录的 Emby 账号、连接线路和播放设置，'
+                      'Maokai 账号会同步已登录的 Emby 账号、连接线路、播放列表、收藏和播放设置，'
                       '并让手机遥控电视和电脑。Emby 登录令牌会加密同步。',
                       style: TextStyle(color: MaokaiColors.muted, height: 1.5),
                     ),

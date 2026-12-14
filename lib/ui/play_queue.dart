@@ -88,7 +88,10 @@ Future<void> playRandom(
       randomVideos(query),
       limit: randomPlayLimit,
     );
-    queue = playableQueue(page.items);
+    final playable = playableQueue(page.items);
+    queue = query.filters.contains('IsFavorite')
+        ? uniqueFavorites(playable)
+        : playable;
   } catch (error, stack) {
     final failure = recordFailure(error, stack, operation: '随机播放');
     if (context.mounted) showFailure(context, failure);

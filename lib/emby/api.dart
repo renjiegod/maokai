@@ -631,7 +631,9 @@ class EmbyApi {
         'Limit': limit,
         'SortBy': term == null || term.isEmpty ? 'SortName' : null,
         'SortOrder': term == null || term.isEmpty ? 'Ascending' : null,
-        'Fields': 'PrimaryImageAspectRatio,ChildCount',
+        'Fields': favoritesOnly
+            ? 'PrimaryImageAspectRatio,ChildCount,DateCreated,ProviderIds'
+            : 'PrimaryImageAspectRatio,ChildCount',
         'EnableUserData': true,
         'EnableTotalRecordCount': false,
       },

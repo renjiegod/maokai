@@ -3,6 +3,7 @@ import 'dart:async';
 import 'package:dio/dio.dart';
 import 'package:material_ui/material_ui.dart';
 
+import '../cloud/library_sync.dart';
 import '../emby/emby.dart';
 import 'library_preferences.dart';
 import 'library_views.dart';
@@ -573,8 +574,10 @@ class QueryCatalog extends StatefulWidget {
     this.autofocus = false,
     this.onRandomPlay,
     this.display,
+    this.favorites,
   });
 
+  final LibraryActivity? favorites;
   final EmbyApi api;
   final EmbyAccount account;
   final bool television;
@@ -658,13 +661,22 @@ class _QueryCatalogState extends State<QueryCatalog> {
 
   @override
   Widget build(BuildContext context) {
+    final favorites = widget.favorites;
+    if (favorites == null) return _catalog(0);
+    return ValueListenableBuilder<int>(
+      valueListenable: favorites.favoritesChanged,
+      builder: (_, changes, _) => _catalog(changes),
+    );
+  }
+
+  Widget _catalog(int changes) {
     final sort = sortChoiceFor(widget.sorts, _query.sortBy);
     return CatalogView(
       queryKey: _version,
       api: widget.api,
       account: widget.account,
       television: widget.television,
-      revision: widget.revision,
+      revision: widget.revision + changes,
       autofocus: widget.autofocus,
       display: widget.display,
       emptyTitle: _query.narrowing > 0 ? '没有符合筛选条件的内容' : widget.emptyTitle,
@@ -686,12 +698,20 @@ class _QueryCatalogState extends State<QueryCatalog> {
       onTotal: (total) {
         if (mounted && total != _total) setState(() => _total = total);
       },
-      load: (offset, cancelToken) => widget.api.browse(
-        widget.account,
-        _query,
-        startIndex: offset,
-        cancelToken: cancelToken,
-      ),
+      load: (offset, cancelToken) => widget.favorites != null
+          ? loadFavorites(
+              widget.api,
+              widget.account,
+              _query,
+              widget.favorites!.favoriteTimes,
+              cancelToken,
+            )
+          : widget.api.browse(
+              widget.account,
+              _query,
+              startIndex: offset,
+              cancelToken: cancelToken,
+            ),
       onOpen: widget.onOpen,
       onMenu: widget.onMenu,
     );

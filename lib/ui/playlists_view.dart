@@ -96,11 +96,13 @@ class _PlaylistsPageState extends State<PlaylistsPage> {
   @override
   void initState() {
     super.initState();
+    _scope.activity.playlistsChanged.addListener(_reload);
     _load();
   }
 
   @override
   void dispose() {
+    _scope.activity.playlistsChanged.removeListener(_reload);
     _request?.cancel();
     super.dispose();
   }
@@ -297,11 +299,15 @@ class _PlaylistPageState extends State<PlaylistPage> {
   @override
   void initState() {
     super.initState();
-    unawaited(_load());
+    _scope.activity.playlistsChanged.addListener(_refresh);
+    _refresh();
   }
+
+  void _refresh() => unawaited(_load());
 
   @override
   void dispose() {
+    _scope.activity.playlistsChanged.removeListener(_refresh);
     _request?.cancel();
     for (final node in _nodes.values) {
       node.dispose();
@@ -460,9 +466,11 @@ class _PlaylistPageState extends State<PlaylistPage> {
     );
     if (confirmed != true || !mounted) return;
     try {
-      await _scope.api.removeFromPlaylist(_scope.account, _playlist.id, [
-        entry.entryId,
-      ]);
+      await _scope.activity.edit(
+        () => _scope.api.removeFromPlaylist(_scope.account, _playlist.id, [
+          entry.entryId,
+        ]),
+      );
     } catch (error, stack) {
       final failure = recordFailure(error, stack, operation: '移出播放列表');
       if (mounted) showFailure(context, failure);
@@ -805,7 +813,9 @@ Future<void> addToPlaylist(
     return;
   }
   try {
-    await scope.api.addToPlaylist(scope.account, playlist.id, [item.id]);
+    await scope.activity.edit(
+      () => scope.api.addToPlaylist(scope.account, playlist.id, [item.id]),
+    );
   } catch (error, stack) {
     final failure = recordFailure(error, stack, operation: '加入播放列表');
     if (context.mounted) showFailure(context, failure);
@@ -827,10 +837,12 @@ Future<String?> newPlaylist(
   );
   if (name == null || !context.mounted) return null;
   try {
-    await scope.api.createPlaylist(
-      scope.account,
-      name,
-      itemIds: item == null ? const [] : [item.id],
+    await scope.activity.edit(
+      () => scope.api.createPlaylist(
+        scope.account,
+        name,
+        itemIds: item == null ? const [] : [item.id],
+      ),
     );
   } catch (error, stack) {
     final failure = recordFailure(error, stack, operation: '新建播放列表');
@@ -853,12 +865,21 @@ class _PlaylistPicker extends StatefulWidget {
 }
 
 class _PlaylistPickerState extends State<_PlaylistPicker> {
-  late final Future<List<EmbyItem>> _playlists;
-  final _request = CancelToken();
+  late Future<List<EmbyItem>> _playlists;
+  CancelToken? _request;
 
   @override
   void initState() {
     super.initState();
+    widget.scope.activity.playlistsChanged.addListener(_reload);
+    _load();
+  }
+
+  void _reload() => setState(_load);
+
+  void _load() {
+    _request?.cancel();
+    _request = CancelToken();
     _playlists = widget.scope.api.playlists(
       widget.scope.account,
       cancelToken: _request,
@@ -867,7 +888,8 @@ class _PlaylistPickerState extends State<_PlaylistPicker> {
 
   @override
   void dispose() {
-    _request.cancel();
+    widget.scope.activity.playlistsChanged.removeListener(_reload);
+    _request?.cancel();
     super.dispose();
   }
 

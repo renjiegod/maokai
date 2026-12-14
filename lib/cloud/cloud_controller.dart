@@ -18,6 +18,7 @@ import '../updates/update_controller.dart';
 import 'cloud_api.dart';
 import 'cloud_sync.dart';
 import 'diagnostic_reports.dart';
+import 'library_sync.dart';
 import 'remote.dart';
 import 'remote_catalog.dart';
 import 'remote_settings.dart';
@@ -96,6 +97,7 @@ class CloudController extends ChangeNotifier {
   int _serversVersion = 0;
   int _settingsVersion = 0;
   int _accountsVersion = 0;
+  int _libraryVersion = 0;
   EmbyAccountCipher? _accountCipher;
   Map<String, SyncedServer>? _localAccounts;
   Map<String, SyncedServer>? _localServers;
@@ -307,6 +309,7 @@ class CloudController extends ChangeNotifier {
     _accountCipher?.dispose();
     _accountCipher = null;
     _accountsVersion = 0;
+    _libraryVersion = 0;
     _localAccounts = null;
   }
 
@@ -355,8 +358,9 @@ class CloudController extends ChangeNotifier {
   Future<void> _sync({bool reportError = false}) async {
     if (_disposed || !signedIn || app.loading) return;
     try {
-      await _pull();
+      final libraryDoc = await _pull();
       await _pushLocal();
+      await _syncLibrary(libraryDoc);
       syncError = null;
     } on CloudException catch (error, stack) {
       if (error.unauthorized) {
@@ -408,11 +412,12 @@ class CloudController extends ChangeNotifier {
     bitrate: app.playback.bitrate,
   );
 
-  Future<void> _pull() async {
+  Future<CloudDoc?> _pull() async {
     final token = _token;
-    if (token == null) return;
+    if (token == null) return null;
     final docs = await api.docs(token);
     CloudDoc? accountsDoc;
+    CloudDoc? libraryDoc;
     for (final doc in docs) {
       if (doc.key == serversDocKey) {
         _serversVersion = doc.version;
@@ -422,6 +427,8 @@ class CloudController extends ChangeNotifier {
         await _applySettings(SyncedSettings.fromJson(doc.data));
       } else if (doc.key == embyAccountsDocKey) {
         accountsDoc = doc;
+      } else if (doc.key == libraryDocKey) {
+        libraryDoc = doc;
       }
     }
     final protectedServers = await _syncAccounts(token, user!.id, accountsDoc);
@@ -430,6 +437,25 @@ class CloudController extends ChangeNotifier {
           ? app.accounts
           : await app.store.accountsForSync(user!.id);
       await _applyRoutes(accounts, protectedServers);
+    }
+    return libraryDoc;
+  }
+
+  Future<void> _syncLibrary(CloudDoc? libraryDoc) async {
+    final token = _token;
+    if (token == null) return;
+    final cipher = _accountCipher;
+    if (!_disposed && cipher != null && _localAccounts != null) {
+      _libraryVersion = await syncLibrary(
+        api: api,
+        token: token,
+        cipher: cipher,
+        owner: user!.id,
+        accounts: {
+          for (final key in _localAccounts!.keys) key: app.activityFor(key),
+        },
+        doc: libraryDoc,
+      );
     }
     lastSynced = DateTime.now();
     _changed();
@@ -914,6 +940,8 @@ class CloudController extends ChangeNotifier {
             ? _settingsVersion
             : key == embyAccountsDocKey
             ? _accountsVersion
+            : key == libraryDocKey
+            ? _libraryVersion
             : null;
         if (known != null && version is int && version > known) {
           unawaited(_runSync());

@@ -263,6 +263,7 @@ class EmbyUserData {
   const EmbyUserData({
     this.played = false,
     this.isFavorite = false,
+    this.favoritedAt,
     this.positionTicks = 0,
     this.unplayedItemCount,
     this.playCount = 0,
@@ -272,6 +273,7 @@ class EmbyUserData {
   factory EmbyUserData.fromJson(Map<String, dynamic> json) => EmbyUserData(
     played: json['Played'] == true,
     isFavorite: json['IsFavorite'] == true,
+    favoritedAt: embyDate(json['DateFavorited'] ?? json['FavoriteDate']),
     positionTicks: embyInt(json['PlaybackPositionTicks']) ?? 0,
     unplayedItemCount: embyInt(json['UnplayedItemCount']),
     playCount: embyInt(json['PlayCount']) ?? 0,
@@ -280,6 +282,7 @@ class EmbyUserData {
 
   final bool played;
   final bool isFavorite;
+  final DateTime? favoritedAt;
   final int positionTicks;
 
   /// Episodes left to watch in a series or season.

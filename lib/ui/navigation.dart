@@ -1,5 +1,6 @@
 import 'package:material_ui/material_ui.dart';
 
+import '../cloud/library_sync.dart';
 import '../emby/emby.dart';
 import 'app_controller.dart';
 import 'library_views.dart';
@@ -27,6 +28,7 @@ class BrowseScope {
   final VoidCallback? onChanged;
 
   EmbyApi get api => controller.api;
+  LibraryActivity get activity => controller.activityFor(account.key);
 
   void changed() => onChanged?.call();
 

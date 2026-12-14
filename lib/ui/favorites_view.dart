@@ -148,16 +148,21 @@ class _FavoritesViewState extends State<FavoritesView> {
       );
     }
     if (_kind == FavoriteKind.people) {
-      return PeopleGrid(
-        key: ValueKey('people-$_combinedRevision'),
-        scope: _scope,
-        emptyTitle: '还没有收藏演员',
-        load: (offset, cancelToken) => _scope.api.people(
-          _scope.account,
-          favoritesOnly: true,
-          startIndex: offset,
-          limit: PeopleGrid.pageSize,
-          cancelToken: cancelToken,
+      return ValueListenableBuilder<int>(
+        valueListenable: _scope.activity.favoritesChanged,
+        builder: (_, changes, _) => PeopleGrid(
+          key: ValueKey('people-$_combinedRevision-$changes'),
+          scope: _scope,
+          emptyTitle: '还没有收藏演员',
+          paged: false,
+          load: (_, cancelToken) async => (await loadFavorites(
+            _scope.api,
+            _scope.account,
+            const EmbyQuery(descending: true),
+            _scope.activity.favoriteTimes,
+            cancelToken,
+            people: true,
+          )).items,
         ),
       );
     }
@@ -168,9 +173,12 @@ class _FavoritesViewState extends State<FavoritesView> {
       television: _scope.television,
       revision: _combinedRevision,
       sorts: _favoriteSorts,
+      favorites: _scope.activity,
       emptyTitle: '收藏列表为空',
       query: EmbyQuery(
         includeTypes: _kind.types,
+        sortBy: addedSort.fields,
+        descending: true,
         filters: const {'IsFavorite'},
       ),
       onOpen: _open,

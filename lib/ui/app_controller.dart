@@ -4,6 +4,7 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
+import '../cloud/library_sync.dart';
 import '../diagnostics.dart';
 import '../downloads/download_manager.dart';
 import '../downloads/download_repository.dart';
@@ -74,7 +75,27 @@ class AppController extends ChangeNotifier {
 
   List<EmbyAccount> accounts = const [];
   EmbyAccount? account;
-  int? cloudUserId;
+  int? _cloudUserId;
+  int? get cloudUserId => _cloudUserId;
+  set cloudUserId(int? owner) {
+    if (owner == _cloudUserId) return;
+    _cloudUserId = owner;
+    for (final activity in _activities.values) {
+      activity.reset();
+    }
+  }
+
+  final _activities = <String, LibraryActivity>{};
+  LibraryActivity activityFor(String accountKey) => _activities.putIfAbsent(
+    accountKey,
+    () => LibraryActivity(
+      preferences.store,
+      accountKey,
+      () => cloudUserId,
+      _changed,
+    ),
+  );
+
   PlaybackPreferences playback = const PlaybackPreferences();
 
   /// The Android kernel new players use. It stays on this device; switching
@@ -221,6 +242,9 @@ class AppController extends ChangeNotifier {
     _disposed = true;
     globalProxy.removeListener(_networkChanged);
     globalProxy.connection.removeListener(_proxyConnectionChanged);
+    for (final activity in _activities.values) {
+      activity.dispose();
+    }
     _downloads?.dispose();
     administrators.dispose();
     api.close();
