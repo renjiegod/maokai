@@ -99,12 +99,14 @@ class DlnaCastSession extends ChangeNotifier implements RemotePlayable {
     this.bitrate,
     this._mode = DlnaCastMode.automatic,
     this.findTranscoder = bundledTranscoder,
+    this.sealCast,
   }) : item = item,
        queue = queue.any((entry) => entry.id == item.id)
            ? List.unmodifiable(queue)
            : List.unmodifiable([item, ...queue]),
        _client = DlnaRendererClient(device);
 
+  final Future<String?> Function(Map<String, Object?> data)? sealCast;
   final EmbyApi api;
   final EmbyStore store;
   final UpnpDevice device;
@@ -127,6 +129,7 @@ class DlnaCastSession extends ChangeNotifier implements RemotePlayable {
   Duration _offset = Duration.zero;
   int? volume;
   bool viaRelay = false;
+  bool receiverOffered = false;
 
   DesktopMediaSource? _relay;
   DlnaLocalTranscode? _encoder;
@@ -215,6 +218,7 @@ class DlnaCastSession extends ChangeNotifier implements RemotePlayable {
     _rendererDuration = Duration.zero;
     _pendingSeek = null;
     viaRelay = false;
+    receiverOffered = false;
     _seekHold = start;
     _seekHoldUntil = DateTime.now().add(const Duration(seconds: 30));
     _update();
@@ -277,7 +281,14 @@ class DlnaCastSession extends ChangeNotifier implements RemotePlayable {
       stage = 'stream_url';
       final media = _withExtension(negotiated);
       final route = globalProxy.routeFor(account.route);
+      final offerOriginal =
+          mode == DlnaCastMode.automatic &&
+          sealCast != null &&
+          negotiated.mode == DeliveryMode.original &&
+          device.manufacturer == 'Maokai' &&
+          device.modelName == 'Maokai';
       final relay =
+          offerOriginal ||
           local ||
           mode == DlnaCastMode.relay ||
           route.proxy != null ||
@@ -341,6 +352,23 @@ class DlnaCastSession extends ChangeNotifier implements RemotePlayable {
       }
       if (_closed || generation != _generation) return;
 
+      // For two Maokai devices on the LAN the ordinary URL remains usable
+      // even without a shared login. Only the signed-in receiver can open the
+      // reference and construct a new URL using its own Emby credentials.
+      String? reference;
+      if (offerOriginal) {
+        reference = await sealCast?.call({
+          'udn': device.udn,
+          'relay': url.toString(),
+          'issued': DateTime.now().millisecondsSinceEpoch,
+          'account': account.key,
+          'item': entry.id,
+          'source': negotiated.source.id,
+          'session': negotiated.playSessionId,
+        });
+        if (_closed || generation != _generation) return;
+        receiverOffered = reference != null;
+      }
       stage = 'set_uri';
       final metadata = didlVideo(
         id: entry.id,
@@ -352,6 +380,7 @@ class DlnaCastSession extends ChangeNotifier implements RemotePlayable {
         duration: duration > Duration.zero ? duration - _offset : null,
         series: entry.seriesName,
         transcoded: transcoded,
+        castReference: reference,
         contentFeatures: local ? localTranscodeFeatures : null,
       );
       try {

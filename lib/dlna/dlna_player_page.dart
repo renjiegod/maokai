@@ -8,6 +8,7 @@ import '../playback/player_page.dart';
 import '../subtitles/subtitle_style.dart';
 import '../ui/app_controller.dart';
 import 'dlna_receiver_session.dart';
+import 'receiver_source.dart';
 import 'renderer_service.dart';
 
 export 'dlna_receiver_session.dart' show DlnaReceiverSession;
@@ -19,6 +20,7 @@ class DlnaPlayerPage extends StatefulWidget {
     super.key,
     required this.media,
     this.controller,
+    this.openCast,
     this.television = false,
     this.engine,
     this.engines,
@@ -29,6 +31,7 @@ class DlnaPlayerPage extends StatefulWidget {
 
   final DlnaMedia media;
   final AppController? controller;
+  final OpenCastReference? openCast;
   final bool television;
   final PlayerEngine? engine;
   final PlayerEngines? engines;
@@ -58,6 +61,8 @@ class _DlnaPlayerPageState extends State<DlnaPlayerPage> {
       widget.media,
       service: widget.service,
       ownedController: owned,
+      controller: widget.controller,
+      openCast: widget.openCast,
     );
     _extras = widget.extras ?? _withSubtitleStyle(widget.subtitleStyle);
   }

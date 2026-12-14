@@ -9,7 +9,10 @@ import '../cloud/cloud_sync.dart';
 import '../cloud/remote.dart';
 import '../cloud/remote_catalog.dart' show remoteCatalogVersion;
 import '../cloud/remote_settings.dart' show remoteSettingsVersion;
+import '../dlna/cast_session.dart';
 import '../emby/emby.dart';
+import '../playback/playback_controller.dart';
+import '../playback/player_engine.dart';
 import 'app_controller.dart';
 import 'dlna_view.dart';
 import 'remote_catalog_view.dart';
@@ -913,89 +916,122 @@ class CastButton extends ConsumerWidget {
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     if (!item.isPlayable) return const SizedBox.shrink();
-    final cloud = ref.watch(cloudControllerProvider);
     return OutlinedButton.icon(
-      onPressed: () => _choose(context, ref, cloud),
-      icon: const Icon(Icons.cast_rounded),
-      label: const Text('投放'),
-    );
-  }
-
-  Future<void> _choose(
-    BuildContext context,
-    WidgetRef ref,
-    CloudController cloud,
-  ) async {
-    final target = await showModalBottomSheet<Object>(
-      context: context,
-      showDragHandle: true,
-      isScrollControlled: true,
-      builder: (context) => SafeArea(
-        child: SingleChildScrollView(
-          child: ListenableBuilder(
-            listenable: cloud,
-            builder: (context, _) => Column(
-              mainAxisSize: MainAxisSize.min,
-              crossAxisAlignment: CrossAxisAlignment.stretch,
-              children: [
-                const ListTile(title: Text('在哪台设备上播放？')),
-                if (cloud.signedIn && cloud.otherDevices.isNotEmpty) ...[
-                  const ListTile(dense: true, title: Text('Maokai 设备')),
-                  for (final device in cloud.otherDevices)
-                    ListTile(
-                      leading: Icon(deviceIcon(device.kind)),
-                      title: Text(device.name),
-                      subtitle: Text(_deviceSummary(device)),
-                      onTap: () => Navigator.of(context).pop(device),
-                    ),
-                  const Divider(),
-                ],
-                DlnaDeviceList(
-                  onPick: (target) => Navigator.of(context).pop(target),
-                ),
-              ],
-            ),
-          ),
-        ),
-      ),
-    );
-    if (!context.mounted) return;
-    if (target is DlnaCastTarget) {
-      await castToDlna(
+      onPressed: () => choosePlaybackDevice(
         context,
         controller: ref.read(appControllerProvider),
         account: account,
         item: item,
-        device: target.device,
-        mode: target.mode,
-      );
-      return;
-    }
-    if (target is! CloudDevice) return;
-    final device = target;
-    showMessage(context, '正在让 ${device.name} 播放…');
-    await _guard(context, '投放到其他设备', () async {
-      await cloud.sendCommand(device.id, 'playItem', {
-        'serverId': account.serverId,
-        'itemId': item.id,
+      ),
+      icon: const Icon(Icons.cast_rounded),
+      label: const Text('投放'),
+    );
+  }
+}
+
+/// Both entry points use the same picker. Read the live position after selection
+/// and keep the local player available until the other device acknowledges.
+Future<void> choosePlaybackDevice(
+  BuildContext context, {
+  required AppController controller,
+  required EmbyAccount account,
+  required EmbyItem item,
+  PlaybackController? player,
+}) async {
+  final cloud = ProviderScope.containerOf(
+    context,
+    listen: false,
+  ).read(cloudControllerProvider);
+  final target = await pickCastDevice(context, cloud);
+  if (target == null || !context.mounted) return;
+  final navigator = Navigator.of(context);
+  final route = ModalRoute.of(context);
+  final current = player?.item ?? item;
+  final source = player?.account ?? account;
+  final start = player?.position;
+  final queue = player?.queue ?? const <EmbyItem>[];
+  final peer = target.peer;
+  var mode = target.mode;
+  if (peer != null) {
+    final resume = player?.snapshot.state == EngineState.playing;
+    final messenger = ScaffoldMessenger.of(context);
+    var waiting = true;
+    messenger.clearSnackBars();
+    final notice = messenger.showSnackBar(
+      SnackBar(content: Text('正在让 ${peer.name} 播放…')),
+    );
+    unawaited(notice.closed.then((_) => waiting = false));
+    var sent = false;
+    try {
+      await player?.pause();
+      if (!context.mounted || route?.isCurrent == false) return;
+      await cloud.sendCommand(peer.id, 'playItem', {
+        'serverId': source.serverId,
+        'itemId': current.id,
+        'positionMs': ?start?.inMilliseconds,
       });
-      if (!context.mounted) return;
-      ScaffoldMessenger.of(context).hideCurrentSnackBar();
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(
-          content: Text('${device.name} 已开始播放'),
-          action: SnackBarAction(
-            label: '遥控',
-            onPressed: () => Navigator.of(context).push<void>(
-              MaterialPageRoute(
-                builder: (_) => RemoteControlPage(deviceId: device.id),
-              ),
+      if (!context.mounted || route?.isCurrent == false) return;
+      sent = true;
+      final controls = MaterialPageRoute<void>(
+        builder: (_) => RemoteControlPage(deviceId: peer.id),
+      );
+      if (player != null) {
+        unawaited(navigator.pushReplacement<void, void>(controls));
+      } else {
+        unawaited(navigator.push(controls));
+      }
+      return;
+    } on RemoteFailure catch (failure) {
+      if (!context.mounted || route?.isCurrent == false) return;
+      if (target.renderer == null) {
+        showMessage(context, failure.message);
+        return;
+      }
+      // A delayed acknowledgement may still arrive. Never start a second
+      // stream without an explicit choice.
+      final relay = await showDialog<bool>(
+        context: context,
+        builder: (context) => AlertDialog(
+          title: const Text('改用本机转发？'),
+          content: Text('${failure.message}\n\n转发时请保持本机 Maokai 在前台运行。'),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(context),
+              child: const Text('取消'),
             ),
-          ),
+            FilledButton(
+              onPressed: () => Navigator.pop(context, true),
+              child: const Text('本机转发'),
+            ),
+          ],
         ),
       );
-    });
+      if (relay != true) return;
+      mode = DlnaCastMode.relay;
+      sent = true;
+    } catch (error, stack) {
+      final failure = recordFailure(error, stack, operation: '投放到其他设备');
+      if (context.mounted) showFailure(context, failure);
+      return;
+    } finally {
+      if (waiting && messenger.mounted) messenger.hideCurrentSnackBar();
+      if (!sent && resume && context.mounted) await player?.play();
+    }
   }
+  if (!context.mounted || route?.isCurrent == false) return;
+  if (!navigator.mounted) return;
+  if (player != null) navigator.pop();
+  await castToDlna(
+    navigator.context,
+    cloud: cloud,
+    controller: controller,
+    account: source,
+    item: current,
+    queue: queue,
+    start: start,
+    device: target.renderer!,
+    mode: mode,
+  );
 }
 
 /// Quick entry to the remote control when other devices are online.

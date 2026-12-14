@@ -480,11 +480,13 @@ void main() {
         'state': const RemoteState(
           status: RemoteStatus.paused,
           title: '电影',
+          rendererUdn: 'uuid:test-renderer',
         ).toJson(),
       }),
     );
     final remote = RemoteState.fromJson((await state)['state'])!;
     expect(remote.status, RemoteStatus.paused);
+    expect(remote.rendererUdn, 'uuid:test-renderer');
 
     final me = await api.me(phone.token);
     expect(me.devices.map((d) => d.id), containsAll([phoneInfo.id, tvInfo.id]));

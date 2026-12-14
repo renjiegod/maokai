@@ -18,6 +18,7 @@ class RemoteState {
     this.catalogReady = false,
     this.settingsVersion,
     this.proxyConnection,
+    this.rendererUdn,
     this.at,
   });
 
@@ -34,6 +35,9 @@ class RemoteState {
   final bool catalogReady;
   final int? settingsVersion;
   final String? proxyConnection;
+
+  /// The public UPnP identifier of the renderer on this device, when enabled.
+  final String? rendererUdn;
 
   /// When the state was received, for extrapolating the position while playing.
   final DateTime? at;
@@ -63,6 +67,7 @@ class RemoteState {
     if (catalogVersion != null) 'catalogReady': catalogReady,
     'settingsVersion': ?settingsVersion,
     'proxyConnection': ?proxyConnection,
+    'rendererUdn': ?rendererUdn,
   };
 
   static RemoteState? fromJson(Object? value, {DateTime? at}) {
@@ -98,6 +103,7 @@ class RemoteState {
           ? value['settingsVersion'] as int
           : null,
       proxyConnection: text('proxyConnection'),
+      rendererUdn: text('rendererUdn'),
       at: at,
     );
   }

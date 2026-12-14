@@ -64,6 +64,8 @@ class DlnaDiscovery extends ChangeNotifier {
   Future<void> scan({Duration window = const Duration(seconds: 4)}) async {
     if (_scanning) return;
     final scan = ++_scan;
+    // A renderer can disappear or change its control port between openings.
+    _found.clear();
     _scanning = true;
     error = null;
     notifyListeners();
@@ -89,7 +91,7 @@ class DlnaDiscovery extends ChangeNotifier {
             if (message == null || !message.isResponse || location == null) {
               return;
             }
-            unawaited(_describe(client, location));
+            unawaited(_describe(client, location, scan));
           });
         } on SocketException catch (failure) {
           debugPrint('DLNA search bind ${address.address}: $failure');
@@ -132,7 +134,7 @@ class DlnaDiscovery extends ChangeNotifier {
     }
   }
 
-  Future<void> _describe(HttpClient client, String location) async {
+  Future<void> _describe(HttpClient client, String location, int scan) async {
     final uri = Uri.tryParse(location);
     if (uri == null ||
         !uri.hasAuthority ||
@@ -143,6 +145,7 @@ class DlnaDiscovery extends ChangeNotifier {
     _pending.add(location);
     try {
       final text = await _httpText(client, 'GET', uri);
+      if (scan != _scan) return;
       final device = parseDeviceDescription(text, uri);
       if (!device.isRenderer || device.udn == ignoreUdn?.call()) return;
       _found[device.udn] = device;

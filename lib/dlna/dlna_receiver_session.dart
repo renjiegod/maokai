@@ -8,6 +8,7 @@ import '../playback/playback_controller.dart';
 import '../playback/playback_plan.dart';
 import '../playback/player_engine.dart';
 import '../ui/app_controller.dart';
+import 'receiver_source.dart';
 import 'renderer_service.dart';
 
 /// Bridges a DLNA renderer playback session with [PlaybackController] and
@@ -18,13 +19,18 @@ class DlnaReceiverSession extends ChangeNotifier implements DlnaPlaybackTarget {
     DlnaMedia initial, {
     DlnaRendererService? service,
     this.ownedController,
-  }) : _service = service ?? DlnaRendererService.instance,
+    AppController? controller,
+    this.openCast,
+  }) : controller = controller ?? ownedController,
+       _service = service ?? DlnaRendererService.instance,
        _media = initial {
     _currentItem = _register(initial);
   }
 
   final DlnaRendererService _service;
   final AppController? ownedController;
+  final AppController? controller;
+  final OpenCastReference? openCast;
   final _entries = <String, DlnaMedia>{};
   int _sequence = 0;
 
@@ -161,11 +167,7 @@ class DlnaReceiverSession extends ChangeNotifier implements DlnaPlaybackTarget {
         _service.report(DlnaTransport.paused, player.position, duration);
       case EngineState.buffering || EngineState.idle:
         _endTimer?.cancel();
-        _service.report(
-          DlnaTransport.transitioning,
-          player.position,
-          duration,
-        );
+        _service.report(DlnaTransport.transitioning, player.position, duration);
       case EngineState.ended:
         _service.report(DlnaTransport.stopped, player.position, duration);
         if (before != EngineState.ended && !player.sleepPaused) {
@@ -243,11 +245,11 @@ class _DlnaDirectPlayback extends DirectPlayback {
   @override
   Future<DirectMedia?> mediaFor(EmbyItem item) async {
     final media = _session._entries[item.id] ?? _session.media;
-    return DirectMedia(
-      url: media.uri,
-      label: 'DLNA 投屏',
-      hls: media.hls,
-      relay: false,
+    return resolveDlnaSource(
+      media,
+      udn: _session._service.udn,
+      controller: _session.controller,
+      openCast: _session.openCast,
     );
   }
 }

@@ -13,6 +13,7 @@ class DirectMedia {
     this.label = '本地文件',
     this.hls = false,
     this.relay,
+    this.route,
   });
 
   /// A `file:` URI for local files, or the http(s) address to stream.
@@ -37,6 +38,10 @@ class DirectMedia {
 
   /// Whether [url] is an HLS playlist (e.g. `.m3u8`).
   final bool hls;
+
+  /// Receiver-selected route for a cast. Other direct media keep their
+  /// original file or storage transport.
+  final EmbyRoute? route;
 
   /// Overrides whether desktop playback goes through the local relay.
   /// Defaults to true for network URLs and false for local files.

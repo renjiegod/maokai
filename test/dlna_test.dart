@@ -4,7 +4,14 @@ import 'dart:typed_data';
 
 import 'package:dio/dio.dart';
 import 'package:drift/native.dart';
+import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:maokai/cloud/cloud_sync.dart';
+import 'package:maokai/dlna/receiver_source.dart';
+import 'package:maokai/network/global_proxy.dart';
+import 'package:maokai/playback/desktop_media_source.dart';
+import 'package:maokai/playback/direct_media.dart';
+import 'package:maokai/ui/app_controller.dart';
 import 'package:maokai/dlna/cast_session.dart';
 import 'package:maokai/dlna/renderer_client.dart';
 import 'package:maokai/dlna/renderer_service.dart';
@@ -358,6 +365,187 @@ class _EmbyTransport implements EmbyTransport {
 }
 
 void castSessionTests() {
+  test(
+    'Maokai LAN cast reads bytes via the TV route without sharing credentials',
+    () async {
+      final service = DlnaRendererService.instance;
+      await service.start(name: 'TV', udn: 'uuid:tv-proxy', advertise: false);
+      addTearDown(service.stop);
+      service.launcher = (_) async {};
+      final http = HttpClient();
+      addTearDown(() => http.close(force: true));
+      final location = Uri.parse(
+        'http://127.0.0.1:${service.port}/dlna/description.xml',
+      );
+      final description = await (await (await http.getUrl(
+        location,
+      )).close()).transform(utf8.decoder).join();
+      final device = parseDeviceDescription(description, location);
+      final proxy = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+      addTearDown(() => proxy.close(force: true));
+      final reads = <Uri>[];
+      proxy.listen((request) async {
+        reads.add(request.uri);
+        expect(request.headers.value('X-Emby-Token'), 'tv-credential');
+        expect(request.headers.value('Range'), 'bytes=0-3');
+        request.response.statusCode = HttpStatus.partialContent;
+        request.response.headers.set('Content-Range', 'bytes 0-3/4');
+        request.response.add([1, 2, 3, 4]);
+        await request.response.close();
+      });
+
+      EmbyAccount account(String id, EmbyRoute route) => EmbyAccount(
+        serverId: 'shared-server',
+        userId: 'user',
+        serverName: 'Emby',
+        userName: 'viewer',
+        token: '$id-credential',
+        deviceId: id,
+        route: route,
+      );
+      final tv =
+          AppController(EmbyApi(), EmbyStore(executor: NativeDatabase.memory()))
+            ..account = account(
+              'tv',
+              EmbyRoute(
+                baseUri: Uri.parse('http://tv.invalid/emby/'),
+                proxy: EmbyProxy(host: '127.0.0.1', port: proxy.port),
+              ),
+            );
+      addTearDown(tv.dispose);
+      final cipher = EmbyAccountCipher(List.filled(32, 7));
+      final other = EmbyAccountCipher(List.filled(32, 8));
+      addTearDown(cipher.dispose);
+      addTearDown(other.dispose);
+      final sender = DlnaCastSession(
+        api: EmbyApi(transport: _EmbyTransport()),
+        store: tv.store,
+        account: account(
+          'phone',
+          EmbyRoute(baseUri: Uri.parse('https://phone.invalid/emby/')),
+        ),
+        device: device,
+        sealCast: cipher.sealCast,
+        item: const EmbyItem(id: 'movie', name: '电影', type: 'Movie'),
+      );
+      addTearDown(sender.dispose);
+      await sender.begin();
+      expect(sender.error, isNull);
+      final media = service.media!;
+      expect(media.uri.host, '127.0.0.1');
+      expect(media.metadata, isNot(contains('credential')));
+      expect(media.metadata, isNot(contains('phone.invalid')));
+      final ref = media.item!.castReference!;
+      final resolved = await resolveDlnaSource(
+        media,
+        udn: service.udn,
+        controller: tv,
+        openCast: cipher.openCast,
+      );
+      expect(resolved.url.host, 'tv.invalid');
+      expect(resolved.url.queryParameters['DeviceId'], 'tv');
+      expect(resolved.url.queryParameters['MediaSourceId'], 'source');
+      final playback = DesktopMediaSource(
+        route: resolved.route!,
+        headers: resolved.headers,
+      );
+      await playback.start();
+      addTearDown(playback.close);
+      final request = await http.getUrl(playback.expose(resolved.url));
+      request.headers.set('Range', 'bytes=0-3');
+      final response = await request.close();
+      expect(response.statusCode, 206);
+      expect(await response.expand((chunk) => chunk).toList(), [1, 2, 3, 4]);
+      expect(reads.single.host, 'tv.invalid');
+      expect(reads.single.path, '/emby/Videos/movie/stream');
+
+      final payload = (await cipher.openCast(ref))!;
+      for (final wrong in [
+        await other.openCast(ref),
+        await cipher.openCast('bad'),
+        {...payload, 'account': 'unknown'},
+        {...payload, 'relay': 'unrelated'},
+        {...payload, 'udn': 'uuid:other'},
+        {...payload, 'issued': 0},
+      ]) {
+        final fallback = await resolveDlnaSource(
+          media,
+          udn: service.udn,
+          controller: tv,
+          openCast: (_) async => wrong,
+        );
+        expect(fallback.url, media.uri);
+        expect(fallback.headers, isEmpty);
+        expect(fallback.route?.proxy, isNull);
+      }
+      await sender.setMode(DlnaCastMode.relay);
+      expect(service.media!.item!.castReference, isNull);
+      await sender.stop();
+    },
+  );
+
+  test(
+    'public DLNA links use the receiver proxy and LAN relays bypass it',
+    () async {
+      FlutterSecureStorage.setMockInitialValues({});
+      final settings = GlobalProxySettings();
+      addTearDown(settings.dispose);
+      const selected = EmbyProxy(host: 'server-proxy.invalid', port: 8000);
+      const global = EmbyProxy(host: 'global.invalid', port: 9000);
+      final tv =
+          AppController(EmbyApi(), EmbyStore(executor: NativeDatabase.memory()))
+            ..account = EmbyAccount(
+              serverId: 's',
+              userId: 'u',
+              serverName: 'Emby',
+              userName: 'viewer',
+              token: 'tv-secret',
+              deviceId: 'tv',
+              route: EmbyRoute(
+                baseUri: Uri.parse('https://example.org/emby/'),
+                proxy: selected,
+              ),
+            );
+      addTearDown(tv.dispose);
+      Future<DirectMedia> open(String host, [String path = 'emby']) =>
+          resolveDlnaSource(
+            DlnaMedia(
+              uri: Uri.parse('https://$host/$path/index.m3u8'),
+              metadata: '',
+            ),
+            udn: 'uuid:tv',
+            controller: tv,
+            proxy: settings,
+          );
+      expect((await open('example.org')).route?.proxy, same(selected));
+      expect((await open('example.org', 'elsewhere')).route?.proxy, isNull);
+      expect((await open('unknown.invalid')).route?.proxy, isNull);
+      await settings.save(global, enabled: true);
+      for (final host in ['example.org', 'unrelated.invalid', '8.8.8.8']) {
+        final media = await open(host);
+        expect(media.route?.proxy, same(global));
+        expect(media.url.host, host);
+        expect(media.headers, isEmpty);
+        expect(media.hls && media.useRelay, isTrue);
+      }
+      for (final host in [
+        '192.168.5.3',
+        '10.0.0.2',
+        '172.18.1.1',
+        '127.0.0.1',
+        '[::1]',
+        '[fd00::1]',
+        'phone.local',
+        'nas',
+        'localhost',
+      ]) {
+        final media = await open(host);
+        expect(media.route?.proxy, isNull, reason: host);
+        expect(media.useRelay, isFalse, reason: host);
+      }
+    },
+  );
+
   test(
     'local cast offers a fresh MPEG-TS URL on seek and releases it on stop',
     () async {

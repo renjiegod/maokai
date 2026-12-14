@@ -1,7 +1,10 @@
 import 'dart:async';
 
+import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
 
+import '../cloud/cloud_api.dart';
+import '../cloud/cloud_controller.dart';
 import '../cloud/remote.dart';
 import '../dlna/cast_session.dart';
 import '../dlna/receiver_settings.dart';
@@ -28,8 +31,6 @@ String _modeTitle(DlnaCastMode mode) => switch (mode) {
   DlnaCastMode.serverCompatible => 'Emby 兼容模式',
 };
 
-typedef DlnaCastTarget = ({UpnpDevice device, DlnaCastMode mode});
-
 class _CastModeTile extends StatelessWidget {
   const _CastModeTile({required this.mode, required this.onChanged});
 
@@ -40,7 +41,7 @@ class _CastModeTile extends StatelessWidget {
   Widget build(BuildContext context) => ListTile(
     title: const Text('投屏方式'),
     subtitle: Text(switch (mode) {
-      DlnaCastMode.automatic => '根据线路选择直连或转发',
+      DlnaCastMode.automatic => '优先由接收设备播放，必要时本机转发',
       DlnaCastMode.relay => '由本机拉流，通过局域网转发给电视',
       DlnaCastMode.localTranscode => '本机实时转为 H.264/AAC，最高 720p',
       DlnaCastMode.serverCompatible => '由 Emby 提供电视兼容的视频流',
@@ -56,42 +57,113 @@ class _CastModeTile extends StatelessWidget {
   );
 }
 
-/// Live list of DLNA renderers; scans when shown.
-class DlnaDeviceList extends StatefulWidget {
-  const DlnaDeviceList({super.key, required this.onPick});
+/// Use the public renderer ID only to match rows, never to authorize a command.
+class CastTarget {
+  const CastTarget.peer(CloudDevice device, this.renderer)
+    : peer = device,
+      mode = DlnaCastMode.automatic;
 
-  final ValueChanged<DlnaCastTarget> onPick;
+  const CastTarget.local(UpnpDevice device, this.mode)
+    : renderer = device,
+      peer = null;
 
-  @override
-  State<DlnaDeviceList> createState() => _DlnaDeviceListState();
+  final CloudDevice? peer;
+  final UpnpDevice? renderer;
+  final DlnaCastMode mode;
 }
 
-class _DlnaDeviceListState extends State<DlnaDeviceList> {
-  DlnaDiscovery get _discovery => DlnaDiscovery.instance;
-  var _mode = DlnaCastMode.automatic;
+List<CastTarget> castTargets(
+  Iterable<CloudDevice> peers,
+  Iterable<UpnpDevice> renderers, {
+  String? localUdn,
+}) {
+  final remaining = {
+    for (final device in renderers)
+      if (device.udn != localUdn) device.udn: device,
+  };
+  return [
+    for (final device in peers)
+      if (!device.current)
+        CastTarget.peer(device, remaining.remove(device.state?.rendererUdn)),
+    for (final renderer in remaining.values)
+      CastTarget.local(renderer, DlnaCastMode.automatic),
+  ];
+}
+
+final castDiscoveryProvider = Provider<DlnaDiscovery>(
+  (_) => DlnaDiscovery.instance,
+);
+
+Future<CastTarget?> pickCastDevice(
+  BuildContext context,
+  CloudController cloud,
+) => showModalBottomSheet<CastTarget>(
+  context: context,
+  showDragHandle: true,
+  isScrollControlled: true,
+  builder: (context) => SafeArea(
+    child: SingleChildScrollView(
+      child: CastDeviceList(
+        discovery: ProviderScope.containerOf(
+          context,
+          listen: false,
+        ).read(castDiscoveryProvider),
+        cloud: cloud,
+        onPick: (target) => Navigator.of(context).pop(target),
+      ),
+    ),
+  ),
+);
+
+class CastDeviceList extends StatefulWidget {
+  const CastDeviceList({
+    super.key,
+    required this.cloud,
+    required this.onPick,
+    required this.discovery,
+  });
+
+  final CloudController cloud;
+  final ValueChanged<CastTarget> onPick;
+  final DlnaDiscovery discovery;
+
+  @override
+  State<CastDeviceList> createState() => _CastDeviceListState();
+}
+
+class _CastDeviceListState extends State<CastDeviceList> {
+  DlnaDiscovery get _discovery => widget.discovery;
+
+  static String? _localUdn() {
+    final service = DlnaRendererService.instance;
+    return service.running ? service.udn : null;
+  }
 
   @override
   void initState() {
     super.initState();
-    _discovery.ignoreUdn = () {
-      final service = DlnaRendererService.instance;
-      return service.running ? service.udn : null;
-    };
+    _discovery.ignoreUdn = _localUdn;
     unawaited(_discovery.scan());
   }
 
   @override
   Widget build(BuildContext context) => ListenableBuilder(
-    listenable: _discovery,
+    listenable: Listenable.merge([widget.cloud, _discovery]),
     builder: (context, _) {
-      final devices = _discovery.renderers;
+      final targets = castTargets(
+        widget.cloud.signedIn ? widget.cloud.otherDevices : const [],
+        _discovery.renderers,
+        localUdn: _localUdn(),
+      );
       return Column(
         mainAxisSize: MainAxisSize.min,
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
           ListTile(
-            title: const Text('DLNA 设备'),
-            subtitle: const Text('同一局域网内的电视、盒子和播放器'),
+            title: Text(
+              '选择播放设备',
+              style: Theme.of(context).textTheme.titleLarge,
+            ),
             trailing: _discovery.scanning
                 ? const SizedBox.square(
                     dimension: 20,
@@ -103,34 +175,15 @@ class _DlnaDeviceListState extends State<DlnaDeviceList> {
                     icon: const Icon(Icons.refresh_rounded),
                   ),
           ),
-          if (devices.isNotEmpty)
-            _CastModeTile(
-              mode: _mode,
-              onChanged: (mode) {
-                if (mode != null) setState(() => _mode = mode);
-              },
-            ),
-          for (final device in devices)
-            ListTile(
-              leading: const Icon(Icons.tv_rounded),
-              title: Text(device.friendlyName),
-              subtitle: Text(
-                [
-                  ?device.manufacturer,
-                  ?device.modelName,
-                  device.location.host,
-                ].join(' · '),
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
-              ),
-              onTap: () => widget.onPick((device: device, mode: _mode)),
-            ),
-          if (devices.isEmpty && !_discovery.scanning)
+          for (final target in targets) _tile(target),
+          if (targets.isEmpty)
             Padding(
-              padding: const EdgeInsets.fromLTRB(16, 0, 16, 12),
+              padding: const EdgeInsets.fromLTRB(16, 0, 16, 24),
               child: Text(
-                _discovery.error ??
-                    '没有找到 DLNA 设备。请确认电视已开机、开启了投屏（DLNA/DMR），并与本机连接同一个 Wi-Fi。',
+                _discovery.scanning
+                    ? '正在搜索附近的设备…'
+                    : _discovery.error ??
+                          '没有找到播放设备。请在电视上登录同一账号，或连接同一 Wi-Fi 并开启投屏。',
                 style: const TextStyle(color: MaokaiColors.muted),
               ),
             ),
@@ -138,26 +191,58 @@ class _DlnaDeviceListState extends State<DlnaDeviceList> {
       );
     },
   );
-}
 
-Future<DlnaCastTarget?> pickDlnaRenderer(BuildContext context) =>
-    showModalBottomSheet<DlnaCastTarget>(
-      context: context,
-      showDragHandle: true,
-      isScrollControlled: true,
-      builder: (context) => SafeArea(
-        child: SingleChildScrollView(
-          child: DlnaDeviceList(
-            onPick: (target) => Navigator.of(context).pop(target),
-          ),
-        ),
+  Widget _tile(CastTarget target) {
+    final peer = target.peer;
+    final renderer = target.renderer;
+    final icon = switch (peer?.kind) {
+      'desktop' => Icons.computer_rounded,
+      'phone' => Icons.smartphone_rounded,
+      'tablet' => Icons.tablet_android_rounded,
+      _ => Icons.tv_rounded,
+    };
+    return ListTile(
+      leading: Icon(icon),
+      title: Text(
+        peer?.name ?? renderer!.friendlyName,
+        maxLines: 1,
+        overflow: TextOverflow.ellipsis,
       ),
+      subtitle: Text(
+        peer != null
+            ? '使用${peer.kind == 'tv' ? '电视' : '设备'}自己的线路和代理'
+            : '局域网投屏 · ${renderer!.location.host}',
+      ),
+      onTap: () => widget.onPick(target),
+      trailing: renderer == null
+          ? null
+          : PopupMenuButton<DlnaCastMode>(
+              tooltip: '其他投屏方式',
+              icon: const Icon(Icons.more_horiz_rounded),
+              onSelected: (mode) =>
+                  widget.onPick(CastTarget.local(renderer, mode)),
+              itemBuilder: (_) => [
+                for (final mode in DlnaCastMode.values)
+                  if (mode != DlnaCastMode.automatic || peer != null)
+                    PopupMenuItem(
+                      value: mode,
+                      child: Text(
+                        mode == DlnaCastMode.automatic
+                            ? '通过局域网投屏'
+                            : _modeTitle(mode),
+                      ),
+                    ),
+              ],
+            ),
     );
+  }
+}
 
 /// Starts casting [item] to [device] and opens the cast controls.
 Future<void> castToDlna(
   BuildContext context, {
   required AppController controller,
+  required CloudController cloud,
   required EmbyAccount account,
   required EmbyItem item,
   required UpnpDevice device,
@@ -177,6 +262,7 @@ Future<void> castToDlna(
   }
   final settings = controller.playback;
   final session = DlnaCastSession(
+    sealCast: cloud.castSealer,
     api: controller.api,
     store: controller.store,
     account: account,
@@ -228,7 +314,7 @@ class _DlnaCastPageState extends State<DlnaCastPage> {
               ? const PageMessage(
                   icon: Icons.cast_rounded,
                   title: '没有在投屏',
-                  description: '在影片详情页点击「投放」，选择 DLNA 设备。',
+                  description: '在影片详情页点击「投放」，选择播放设备。',
                 )
               : _panel(context, session),
         ),
@@ -283,7 +369,10 @@ class _DlnaCastPageState extends State<DlnaCastPage> {
               '本机转码'
             else if (session.plan != null)
               session.transcoding ? 'Emby 转码' : '原画',
-            if (session.viaRelay && session.mode != DlnaCastMode.localTranscode)
+            if (session.receiverOffered)
+              '优先由接收设备取流'
+            else if (session.viaRelay &&
+                session.mode != DlnaCastMode.localTranscode)
               '经本机转发',
           ].join(' · '),
           textAlign: TextAlign.center,

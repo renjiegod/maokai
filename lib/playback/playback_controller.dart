@@ -965,7 +965,7 @@ class PlaybackController extends ChangeNotifier {
             url: negotiated.url,
             route: media == null
                 ? _proxy.routeFor(attemptAccount.route)
-                : EmbyRoute(baseUri: media.url),
+                : media.route ?? EmbyRoute(baseUri: media.url),
             headers:
                 media?.headers ??
                 api.mediaHeaders(attemptAccount, negotiated.url),
@@ -1306,6 +1306,8 @@ class PlaybackController extends ChangeNotifier {
 
   Map<String, Object?> get _playbackContext => {
     if (direct == null) ..._proxy.routeFor(account.route).diagnosticContext,
+    if (directMedia?.route case final route?)
+      'route': route.proxy == null ? 'direct' : 'http_proxy',
     'engine': engine.runtimeType.toString(),
     'generation': _generation,
     'delivery': ?plan?.mode.name,

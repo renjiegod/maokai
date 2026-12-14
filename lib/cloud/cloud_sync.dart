@@ -238,6 +238,7 @@ class EmbyAccountCipher {
 
   static final _algorithm = AesGcm.with256bits();
   static final _domain = utf8.encode('maokai:emby-accounts:v1');
+  static final _castDomain = utf8.encode('maokai:dlna-original:v1');
   static final _libraryDomain = utf8.encode('maokai:emby-library:v1');
   final SecretKeyData _key;
 
@@ -255,12 +256,27 @@ class EmbyAccountCipher {
     return _seal(payload, _domain);
   }
 
+  // A separate domain prevents a DLNA reference from being accepted as a
+  // sync document (or vice versa).
+  Future<String> sealCast(Map<String, Object?> data) async =>
+      (await _seal(data, _castDomain))['sealed'] as String;
+
+  Future<Map<String, Object?>?> openCast(String sealed) async {
+    if (sealed.isEmpty || sealed.length > 4096) return null;
+    try {
+      final payload = await _decrypt({'v': 1, 'sealed': sealed}, _castDomain);
+      return payload is Map<String, Object?> ? payload : null;
+    } on CloudException {
+      return null;
+    }
+  }
+
   Future<Map<String, Object?>> sealLibrary(Map<String, Object?> data) =>
       _seal(data, _libraryDomain);
 
   Future<Map<String, Object?>> openLibrary(CloudDoc? doc) async {
     if (doc == null) return {};
-    final data = await _decrypt(doc, _libraryDomain);
+    final data = await _decrypt(doc.data, _libraryDomain);
     if (data is Map<String, Object?>) return data;
     throw const CloudException('invalid_library', '无法读取媒体库同步数据。');
   }
@@ -274,9 +290,8 @@ class EmbyAccountCipher {
     return {'v': 1, 'sealed': base64Encode(box.concatenation())};
   }
 
-  Future<Object?> _decrypt(CloudDoc doc, List<int> domain) async {
+  Future<Object?> _decrypt(Object? data, List<int> domain) async {
     try {
-      final data = doc.data;
       if (data case {'v': 1, 'sealed': final String encoded}) {
         final box = SecretBox.fromConcatenation(
           base64Decode(encoded),
@@ -302,7 +317,7 @@ class EmbyAccountCipher {
 
   Future<Map<String, SyncedServer>> open(CloudDoc? doc) async {
     if (doc == null) return {};
-    final payload = await _decrypt(doc, _domain);
+    final payload = await _decrypt(doc.data, _domain);
     try {
       if (payload is List) {
         final accounts = <String, SyncedServer>{};

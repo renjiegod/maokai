@@ -18,7 +18,7 @@ import '../subtitles/online_subtitle_session.dart';
 import '../subtitles/subtitle_style_panel.dart';
 import '../ui/app_controller.dart';
 import '../ui/connection_routes.dart';
-import '../ui/dlna_view.dart';
+import '../ui/cloud_view.dart' show choosePlaybackDevice;
 import '../ui/media_info.dart';
 import '../ui/widgets.dart';
 import 'anime4k_view.dart';
@@ -1525,8 +1525,8 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
                                 if (_hasEmbySession) ...[
                                   if (!_tv)
                                     IconButton(
-                                      tooltip: '投屏到 DLNA 设备',
-                                      onPressed: _castToDlna,
+                                      tooltip: '投放',
+                                      onPressed: _cast,
                                       icon: const Icon(Icons.cast_rounded),
                                     ),
                                   TextButton.icon(
@@ -1774,31 +1774,22 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
     ),
   );
 
-  /// Hands the current title over to a DLNA renderer at the same position.
-  Future<void> _castToDlna() async {
+  Future<void> _cast() async {
+    if (_dialogOpen) return;
     _dialogOpen = true;
     _reveal();
-    final target = await pickDlnaRenderer(context).whenComplete(() {
+    try {
+      await choosePlaybackDevice(
+        context,
+        controller: widget.controller,
+        account: _player.account,
+        item: _player.item,
+        player: _player,
+      );
+    } finally {
       _dialogOpen = false;
       if (mounted) _updateHideTimer();
-    });
-    if (target == null || !mounted) return;
-    final navigator = Navigator.of(context);
-    final item = _player.item;
-    final queue = _player.queue;
-    final account = _player.account;
-    final position = _player.position;
-    navigator.pop();
-    await castToDlna(
-      navigator.context,
-      controller: widget.controller,
-      account: account,
-      item: item,
-      queue: queue,
-      device: target.device,
-      mode: target.mode,
-      start: position,
-    );
+    }
   }
 
   Future<void> _closeFromRemote() async {

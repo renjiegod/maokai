@@ -343,6 +343,7 @@ class DidlItem {
     this.duration,
     this.albumArt,
     this.upnpClass,
+    this.castReference,
   });
 
   final String? title;
@@ -353,6 +354,7 @@ class DidlItem {
   final Duration? duration;
   final Uri? albumArt;
   final String? upnpClass;
+  final String? castReference;
 
   bool get isVideo =>
       (upnpClass?.contains('videoItem') ?? false) ||
@@ -389,6 +391,7 @@ class DidlItem {
       final art = child('albumArtURI');
       return DidlItem(
         title: child('title'),
+        castReference: child('maokaiOriginal'),
         creator: child('creator') ?? child('artist'),
         upnpClass: child('class'),
         protocolInfo: protocol,
@@ -418,6 +421,7 @@ String didlVideo({
   int? size,
   bool transcoded = false,
   String? contentFeatures,
+  String? castReference,
 }) {
   final flags =
       contentFeatures ??
@@ -440,6 +444,7 @@ String didlVideo({
       '${series == null ? '' : '<upnp:seriesTitle>${xmlEscape(series)}</upnp:seriesTitle>'}'
       '<upnp:class>object.item.videoItem</upnp:class>'
       '${poster == null ? '' : '<upnp:albumArtURI>${xmlEscape(poster.toString())}</upnp:albumArtURI>'}'
+      '${castReference == null ? '' : '<mk:maokaiOriginal xmlns:mk="urn:maokai:cast:1">${xmlEscape(castReference)}</mk:maokaiOriginal>'}'
       '<res $attributes>${xmlEscape(uri.toString())}</res>'
       '</item></DIDL-Lite>';
 }

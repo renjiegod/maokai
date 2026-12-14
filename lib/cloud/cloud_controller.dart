@@ -10,6 +10,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 import 'package:uuid/uuid.dart';
 
 import '../diagnostics.dart';
+import '../dlna/renderer_service.dart';
 import '../emby/emby.dart';
 import '../network/global_proxy.dart';
 import '../security/credential_store.dart';
@@ -55,6 +56,7 @@ class CloudController extends ChangeNotifier {
        ),
        playback = playback ?? RemotePlayback.instance,
        diagnosticsAvailable = diagnosticsAvailable ?? Platform.isAndroid {
+    DlnaRendererService.instance.addListener(_rendererChanged);
     globalProxy.addListener(_onProxyChanged);
     globalProxy.connection.addListener(_onProxyConnectionChanged);
   }
@@ -121,6 +123,15 @@ class CloudController extends ChangeNotifier {
   bool _disposed = false;
 
   bool get signedIn => _token != null && user != null;
+
+  Future<String?> Function(Map<String, Object?>)? get castSealer =>
+      _accountCipher == null ? null : _sealCast;
+
+  Future<String?> _sealCast(Map<String, Object?> data) async =>
+      _accountCipher?.sealCast(data);
+
+  Future<Map<String, Object?>?> openCast(String sealed) async =>
+      _accountCipher?.openCast(sealed);
 
   RemoteCatalogHost? get catalogHost => _catalogHost;
 
@@ -1087,17 +1098,29 @@ class CloudController extends ChangeNotifier {
     }
   }
 
+  String? _advertisedUdn;
+
+  void _rendererChanged() {
+    final renderer = DlnaRendererService.instance;
+    if (_advertisedUdn != (renderer.running ? renderer.udn : null)) {
+      _sendState();
+    }
+  }
+
   void _sendState() {
     _stateTimer?.cancel();
     _stateTimer = null;
     if (_socket == null) return;
     final state = playback.state;
+    final renderer = DlnaRendererService.instance;
+    _advertisedUdn = renderer.running ? renderer.udn : null;
     _sentState = state;
     _sentAt = DateTime.now();
     _send({
       'type': 'state',
       'state': {
         ...state.toJson(),
+        'rendererUdn': ?_advertisedUdn,
         'settingsVersion': remoteSettingsVersion,
         'proxyConnection': globalProxy.connection.value.name,
         if (kind == 'tv') ...{
@@ -1111,6 +1134,7 @@ class CloudController extends ChangeNotifier {
   @override
   void dispose() {
     _disposed = true;
+    DlnaRendererService.instance.removeListener(_rendererChanged);
     globalProxy.removeListener(_onProxyChanged);
     globalProxy.connection.removeListener(_onProxyConnectionChanged);
     app.removeListener(_scheduleLocalCheck);

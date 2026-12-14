@@ -107,7 +107,7 @@ void main() {
         expect(find.text('DLNA 投屏'), findsOneWidget);
         expect(find.text('原画'), findsOneWidget);
         expect(find.text('线路'), findsNothing);
-        expect(find.byTooltip('投屏到 DLNA 设备'), findsNothing);
+        expect(find.byTooltip('投放'), findsNothing);
 
         // Full PlayerPage toolbar features are present.
         expect(find.byTooltip('音轨'), findsOneWidget);
@@ -184,7 +184,21 @@ void main() {
         });
 
         final engine = _FakeEngine();
-        final firstUri = Uri.parse('http://192.168.1.20:8080/first.mp4');
+        final controller = AppController(EmbyApi(), _RecordingStore())
+          ..account = EmbyAccount(
+            serverId: 'server',
+            userId: 'user',
+            userName: 'viewer',
+            serverName: 'Emby',
+            token: 'tv-secret',
+            deviceId: 'tv',
+            route: EmbyRoute(
+              baseUri: Uri.parse('https://movies.invalid/'),
+              proxy: const EmbyProxy(host: 'tv-proxy.invalid', port: 8888),
+            ),
+          );
+        addTearDown(controller.dispose);
+        final firstUri = Uri.parse('https://movies.invalid/first.mp4');
         final secondUri = Uri.parse('http://192.168.1.20:8080/song.mp3');
 
         await tester.pumpWidget(
@@ -195,6 +209,7 @@ void main() {
                   onPressed: () => Navigator.of(context).push<void>(
                     MaterialPageRoute(
                       builder: (_) => DlnaPlayerPage(
+                        controller: controller,
                         media: DlnaMedia(
                           uri: firstUri,
                           metadata: '',
@@ -224,6 +239,10 @@ void main() {
         expect(find.text('第一部片'), findsOneWidget);
         expect(engine.opens, hasLength(1));
 
+        expect(engine.opens.single.route.proxy?.host, 'tv-proxy.invalid');
+        expect(engine.opens.single.headers, isEmpty);
+        expect(engine.opens.single.relay, isTrue);
+
         // Report playing and verify SOAP GetTransportInfo & GetPositionInfo.
         engine.emit(
           EngineState.playing,
@@ -231,7 +250,10 @@ void main() {
           duration: const Duration(minutes: 10),
         );
         await tester.pump();
-        expect(await tester.runAsync(client.transportState), RendererTransport.playing);
+        expect(
+          await tester.runAsync(client.transportState),
+          RendererTransport.playing,
+        );
         final info = await tester.runAsync(client.positionInfo);
         expect(info!.position, const Duration(seconds: 35));
         expect(info.duration, const Duration(minutes: 10));
@@ -277,6 +299,8 @@ void main() {
         await tester.pump();
         expect(engine.opens, hasLength(2));
         expect(engine.opens.last.url, secondUri);
+        expect(engine.opens.last.route.proxy, isNull);
+        expect(engine.opens.last.relay, isFalse);
         expect(find.text('测试音频'), findsOneWidget);
         expect(find.byIcon(Icons.music_note_rounded), findsOneWidget);
 

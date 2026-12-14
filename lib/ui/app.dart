@@ -113,6 +113,7 @@ class _MaokaiAppState extends ConsumerState<MaokaiApp> {
       navigator.push<void>(
         MaterialPageRoute(
           builder: (_) => DlnaPlayerPage(
+            openCast: ref.read(cloudControllerProvider).openCast,
             controller: ref.read(appControllerProvider),
             media: media,
             television: widget.television,
