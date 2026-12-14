@@ -844,6 +844,33 @@ void main() {
   });
 
   group('kernel handoff', () {
+    testWidgets('online audio hands TV playback to mpv at the current time', (
+      tester,
+    ) async {
+      final harness = await _Harness.pump(tester, television: true);
+      await tester.tap(find.byTooltip('音轨'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('在线音轨…'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.textContaining('从当前进度切换到 mpv'));
+      await _handOver(tester);
+      final page = tester.widget<PlayerPage>(find.byType(PlayerPage));
+      expect(page.openAudio, isTrue);
+      expect(page.kernel, PlayerKernel.mpv);
+      expect(page.startPosition, const Duration(minutes: 7));
+      expect(harness.app.playerKernel, PlayerKernel.exoplayer);
+      final mpv = harness.engines[PlayerKernel.mpv]!;
+      mpv.events.add(
+        PlayerSnapshot(
+          generation: mpv.opens.single.generation,
+          state: EngineState.playing,
+          firstFrame: true,
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(find.text('在线音轨'), findsOneWidget);
+    });
+
     testWidgets(
       'TV offers tunneling, external playback and audio-only FFmpeg at the same position',
       (tester) async {

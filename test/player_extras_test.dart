@@ -5,6 +5,9 @@ import 'dart:io';
 import 'package:dio/dio.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:maokai/audio/audio_sources.dart';
+import 'package:maokai/audio/mpv_audio.dart';
+import 'package:maokai/audio/online_audio_panel.dart';
 import 'package:maokai/danmaku/danmaku_overlay.dart';
 import 'package:maokai/danmaku/danmaku_panel.dart';
 import 'package:maokai/danmaku/danmaku_settings.dart';
@@ -50,7 +53,10 @@ const onlineSrt =
     '2\n00:00:04,000 --> 00:00:06,000\n在线第二句\n';
 
 class _Engine extends PlayerEngine {
-  _Engine({this.adds = false});
+  _Engine({this.adds = false, this.onlineAudio});
+
+  @override
+  final MpvAudio? onlineAudio;
 
   final bool adds;
   final events = StreamController<PlayerSnapshot>.broadcast();
@@ -483,6 +489,63 @@ void main() {
 
     await tester.pumpWidget(const SizedBox.shrink());
   });
+
+  testWidgets(
+    'online audio menu opens with no embedded tracks, adjusts timing and restores',
+    (tester) async {
+      var id = '1';
+      var delay = '';
+      final local = Uri.parse('http://127.0.0.1/track.mka');
+      final audio = MpvAudio(
+        read: (key) async => switch (key) {
+          'aid' => id,
+          'track-list/count' => '1',
+          'track-list/0/external' => 'yes',
+          'track-list/0/external-filename' => local.toString(),
+          'track-list/0/type' => 'audio',
+          'track-list/0/id' => '2',
+          _ => '',
+        },
+        write: (key, value) async {
+          delay = value;
+        },
+        command: (_) async {},
+        select: (value) async {
+          id = value;
+        },
+      );
+      addTearDown(audio.close);
+      await _openPlayer(tester, extras(), engine: _Engine(onlineAudio: audio));
+      await tester.pumpAndSettle();
+      await tester.tap(find.byTooltip('音轨'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('在线音轨…'));
+      await tester.pumpAndSettle();
+      expect(find.byType(OnlineAudioPanel), findsOneWidget);
+      expect(find.text('Emby 其他版本'), findsOneWidget);
+      await audio.use(
+        AudioChoice(
+          label: '国语配音',
+          source: 'NAS',
+          open: () async => AudioInput(local, () async {}),
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(find.text('国语配音'), findsOneWidget);
+      await tester.tap(find.byTooltip('提前 100 毫秒'));
+      await tester.pumpAndSettle();
+      expect(delay, '-0.1');
+      await tester.tap(find.text('恢复原声'));
+      await tester.pumpAndSettle();
+      expect(delay, '0.0');
+      expect(id, '1');
+      await tester.tap(find.text('互联网'));
+      await tester.pumpAndSettle();
+      expect(find.widgetWithText(TextField, '测试动画 S01E02'), findsOneWidget);
+      expect(find.text('SubHD'), findsOneWidget);
+      await tester.pumpWidget(const SizedBox.shrink());
+    },
+  );
 
   testWidgets('online subtitles download, attach and show in the timeline', (
     tester,

@@ -25,6 +25,7 @@ enum PlayerPanel {
   timeline,
   danmaku,
   onlineSubtitles,
+  onlineAudio,
   subtitleStyle,
 }
 

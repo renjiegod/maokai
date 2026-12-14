@@ -387,6 +387,8 @@ class PlaybackController extends ChangeNotifier {
     return streams[ordinal].index;
   }
 
+  bool get hasServerOffset => _resumeOffset != Duration.zero;
+
   Duration get position =>
       _failurePosition ??
       (_hasMotion ? snapshot.position + _resumeOffset : _requestedPosition);

@@ -7,6 +7,7 @@ import 'package:flutter/widgets.dart';
 import 'package:media_kit/media_kit.dart';
 import 'package:media_kit_video/media_kit_video.dart';
 
+import '../audio/mpv_audio.dart';
 import '../diagnostics.dart';
 import '../subtitles/subtitle_style.dart';
 import 'anime4k.dart';
@@ -261,6 +262,48 @@ class MediaKitPlayer extends PlayerEngine {
   late final Anime4kRenderer _anime4k;
 
   DesktopMediaSource? _source;
+  MpvAudio? _audio;
+  @override
+  MpvAudio? get onlineAudio => _audio;
+
+  MpvAudio _audioSession(NativePlayer platform) {
+    final generation = _generation;
+    void check() {
+      if (!_active || generation != _generation) {
+        throw StateError('inactive player');
+      }
+    }
+
+    return MpvAudio(
+      read: (name) {
+        check();
+        return platform.getProperty(name);
+      },
+      write: (name, value) {
+        check();
+        return _guard(
+          'set_audio_delay',
+          () => platform.setProperty(name, value),
+        );
+      },
+      command: (args) {
+        check();
+        return _guard(
+          'external_audio',
+          () => platform.command(args),
+          limit: const Duration(seconds: 45),
+        );
+      },
+      select: (id) {
+        check();
+        final track =
+            _player.state.tracks.audio.where((t) => t.id == id).firstOrNull ??
+            AudioTrack(id, null, null);
+        return _guard('set_audio_track', () => _player.setAudioTrack(track));
+      },
+    )..addListener(_emit);
+  }
+
   List<PlayerSubtitle> _subtitles = const [];
   String? _external;
   int _generation = -1;
@@ -410,7 +453,9 @@ class MediaKitPlayer extends PlayerEngine {
         droppedFrames: _droppedFrames,
         audioTracks: [
           for (final track in state.tracks.audio.where(
-            (t) => _displayTrack(t.id),
+            (t) =>
+                _displayTrack(t.id) &&
+                !(_audio?.hidden('audio', t.id) ?? false),
           ))
             PlayerTrack(
               id: track.id,
@@ -422,7 +467,10 @@ class MediaKitPlayer extends PlayerEngine {
         ],
         subtitleTracks: [
           for (final track in state.tracks.subtitle.where(
-            (t) => _displayTrack(t.id) && !t.uri,
+            (t) =>
+                _displayTrack(t.id) &&
+                !t.uri &&
+                !(_audio?.hidden('sub', t.id) ?? false),
           ))
             PlayerTrack(
               id: track.id,
@@ -446,6 +494,7 @@ class MediaKitPlayer extends PlayerEngine {
   }
 
   void _onError(String error) {
+    if (_audio?.handlesError(error) ?? false) return;
     if (_setup.recoverableErrors?.hasMatch(error) ?? false) return;
     final relay = _source?.recentFailure;
     final value = error.toLowerCase();
@@ -529,6 +578,10 @@ class MediaKitPlayer extends PlayerEngine {
           // Let the local relay finish its upstream connection and response
           // waits.
           await platform.setProperty('network-timeout', '35');
+          await platform.setProperty('audio-delay', '0');
+          // An external aid from the last file must not select a different
+          // language or silence the next episode.
+          await platform.setProperty('aid', 'auto');
           if (!_configured) {
             for (final property in (await _setup.properties()).entries) {
               await platform.setProperty(property.key, property.value);
@@ -561,6 +614,9 @@ class MediaKitPlayer extends PlayerEngine {
     _diagnosticId = request.diagnosticId;
     _loggedWarnings.clear();
     _active = true;
+    if (_player.platform case final NativePlayer platform) {
+      _audio = _audioSession(platform);
+    }
     await _guard(
       'open',
       () => _player.open(
@@ -644,6 +700,11 @@ class MediaKitPlayer extends PlayerEngine {
 
   @override
   Future<void> selectAudio(String id) async {
+    final audio = _audio;
+    if (audio != null && audio.active != null) {
+      await audio.restore(id: id);
+      return;
+    }
     final track = _player.state.tracks.audio
         .where((t) => t.id == id)
         .firstOrNull;
@@ -705,6 +766,11 @@ class MediaKitPlayer extends PlayerEngine {
   Future<void> stop() async {
     final wasActive = _active;
     _active = false;
+    final audio = _audio;
+    _audio = null;
+    // Keep releasing the main player even if a share fails to close.
+    final closingAudio = audio?.close().catchError((Object _) {});
+
     _statistics?.dispose();
     _statistics = null;
     _firstFrame = false;
@@ -727,6 +793,7 @@ class MediaKitPlayer extends PlayerEngine {
       }
     } finally {
       await source?.close();
+      await closingAudio;
     }
   }
 

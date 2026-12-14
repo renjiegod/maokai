@@ -2,6 +2,7 @@ import 'dart:async';
 
 import 'package:flutter/widgets.dart';
 
+import '../audio/mpv_audio.dart';
 import '../emby/emby.dart';
 import '../subtitles/subtitle_style.dart';
 import 'anime4k.dart';
@@ -217,6 +218,7 @@ abstract class PlayerEngine {
   Future<void> anime4k(Anime4kPreset? preset) async {}
 
   Future<bool> pictureInPicture() async => false;
+  MpvAudio? get onlineAudio => null;
   Future<void> selectAudio(String id);
   Future<void> selectSubtitle(String? id);
   Future<void> stop();

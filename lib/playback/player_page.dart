@@ -6,6 +6,7 @@ import 'package:material_ui/material_ui.dart';
 import 'package:flutter/services.dart';
 import 'package:window_manager/window_manager.dart';
 
+import '../audio/online_audio_panel.dart';
 import '../cloud/remote.dart';
 import '../danmaku/danmaku_overlay.dart';
 import '../danmaku/danmaku_panel.dart';
@@ -48,6 +49,7 @@ class PlayerPage extends StatefulWidget {
     this.autoplay = true,
     this.autoRoute = true,
     this.nextDismissed = false,
+    this.openAudio = false,
     this.resume = true,
     this.originalOnly = false,
     this.bitrate,
@@ -74,6 +76,7 @@ class PlayerPage extends StatefulWidget {
 
   /// Carries a cancelled countdown through a switch of playback kernel.
   final bool nextDismissed;
+  final bool openAudio;
   final bool resume;
   final bool originalOnly;
   final int? bitrate;
@@ -112,6 +115,7 @@ class PlayerPage extends StatefulWidget {
   PlayerPage handOff(
     PlaybackController player,
     PlayerKernel kernel, {
+    bool openAudio = false,
     bool softwareDecode = false,
     ExoMode exoMode = ExoMode.automatic,
   }) => PlayerPage(
@@ -122,6 +126,7 @@ class PlayerPage extends StatefulWidget {
     autoplay: player.autoNext,
     autoRoute: player.autoRoute,
     nextDismissed: player.nextDismissed,
+    openAudio: openAudio,
     resume: resume,
     originalOnly: originalOnly,
     bitrate: bitrate,
@@ -196,6 +201,7 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
 
   double? _scrub;
   PlayerPanel? _panel;
+  late bool _startAudio = widget.openAudio;
 
   static const _speeds = [0.25, 0.5, 0.75, 1.0, 1.25, 1.5, 1.75, 2.0, 2.5, 3.0];
 
@@ -352,6 +358,13 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
   void _recordActivity() => _updateHideTimer(restart: true);
 
   void _onPlayerChanged() {
+    if (_startAudio &&
+        !_player.loading &&
+        _player.snapshot.firstFrame &&
+        _player.error == null) {
+      _startAudio = false;
+      _openPanel(PlayerPanel.onlineAudio);
+    }
     final failure = _player.error;
     final softwareRetryOffered =
         failure != null &&
@@ -618,12 +631,36 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
         (id: '', label: '关闭字幕', selected: !tracks.any((t) => t.selected)),
       for (final track in tracks)
         (id: track.id, label: track.label, selected: track.selected),
-      if (subtitle) (id: online, label: '在线字幕…', selected: false),
+      if (subtitle)
+        (id: online, label: '在线字幕…', selected: false)
+      else
+        (
+          id: online,
+          label: '在线音轨…',
+          selected: _player.engine.onlineAudio?.active != null,
+        ),
       if (subtitle) (id: style, label: '字幕样式…', selected: false),
     ]);
     if (!mounted || answer == null) return;
     if (answer == online) {
-      _openPanel(PlayerPanel.onlineSubtitles);
+      if (subtitle) {
+        _openPanel(PlayerPanel.onlineSubtitles);
+      } else if (_player.engine.onlineAudio != null &&
+          !_player.hasServerOffset) {
+        _openPanel(PlayerPanel.onlineAudio);
+      } else if (_kernel == PlayerKernel.exoplayer) {
+        final switchToMpv = await _menu('在线音轨需要 mpv 内核', [
+          (id: 'mpv', label: '从当前进度切换到 mpv（仅本次播放）', selected: true),
+          (id: 'cancel', label: '取消', selected: false),
+        ]);
+        if (mounted && switchToMpv == 'mpv') {
+          _switchKernel(PlayerKernel.mpv, openAudio: true);
+        }
+      } else {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(content: Text('当前播放时间轴不可用，请用 mpv 原画播放后再试。')),
+        );
+      }
       return;
     }
     if (answer == style) {
@@ -761,6 +798,7 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
   /// position. The saved default kernel stays unchanged.
   void _switchKernel(
     PlayerKernel kernel, {
+    bool openAudio = false,
     bool softwareDecode = false,
     ExoMode exoMode = ExoMode.automatic,
   }) {
@@ -769,6 +807,7 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
     final next = widget.handOff(
       _player,
       kernel,
+      openAudio: openAudio,
       exoMode: exoMode,
       softwareDecode: softwareDecode,
     );
@@ -1168,7 +1207,7 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
                   children: [
                     IconButton(
                       tooltip: '音轨',
-                      onPressed: _player.snapshot.audioTracks.isEmpty
+                      onPressed: _player.plan == null || _player.loading
                           ? null
                           : () => _tracks(subtitle: false),
                       icon: const Icon(Icons.audiotrack_rounded),
@@ -1690,6 +1729,27 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
                           television: _tv,
                           onClose: _closePanel,
                         ),
+                        PlayerPanel.onlineAudio =>
+                          switch (_player.engine.onlineAudio) {
+                            final audio?
+                                when !_player.loading &&
+                                    !_player.hasServerOffset =>
+                              OnlineAudioPanel(
+                                key: ObjectKey(audio),
+                                player: _player,
+                                audio: audio,
+                                web: (widget.extras ?? PlayerExtras.shared).web,
+                                television: _tv,
+                                onClose: _closePanel,
+                              ),
+                            _ => PlayerPanelFrame(
+                              title: '在线音轨',
+                              onClose: _closePanel,
+                              child: const Center(
+                                child: Text('请等待播放就绪，或使用 mpv 原画播放。'),
+                              ),
+                            ),
+                          },
                         PlayerPanel.onlineSubtitles => OnlineSubtitlePanel(
                           session: _online,
                           television: _tv,
