@@ -10,6 +10,8 @@ bool _uhdOrigin(Uri uri) =>
       'v1.uhdgo.com',
     }.contains(uri.host);
 
+// Smart routing can select a regional node instead of either global VOD host.
+final _regionalNode = RegExp(r'^[a-z0-9-]+\.uhdnow\.online$');
 final _stream = RegExp(r'^/emby/Videos/[A-Za-z0-9_-]+/stream$');
 final _video = RegExp(r'^/play/video/[A-Za-z0-9_-]+$');
 
@@ -22,7 +24,8 @@ bool isUhdVideoRedirect(Uri from, Uri to, String token) =>
     to.port == 443 &&
     to.userInfo.isEmpty &&
     !to.hasFragment &&
-    const {'v1-vod1.uhdnow.com', 'v1-vod2.uhdnow.com'}.contains(to.host) &&
+    (const {'v1-vod1.uhdnow.com', 'v1-vod2.uhdnow.com'}.contains(to.host) ||
+        _regionalNode.hasMatch(to.host)) &&
     _video.hasMatch(to.path) &&
     token.isNotEmpty &&
     to.query == 'api_key=${Uri.encodeQueryComponent(token)}';

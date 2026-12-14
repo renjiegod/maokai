@@ -48,7 +48,8 @@ class UhdRedirectTest {
     @Test
     fun onlyTheFirstUhdVideoHopReceivesTheEchoedTokenAsAHeader() {
         for (origin in listOf(base, "https://v1.uhdnow.com/emby/", "https://v1.uhdgo.com/emby/")) {
-            for (vod in listOf(video, video.replace("vod1", "vod2"))) {
+            val regional = video.replace("v1-vod1.uhdnow.com", "cu-optimize.uhdnow.online")
+            for (vod in listOf(video, video.replace("vod1", "vod2"), regional)) {
                 val requests = trace("$vod?api_key=example", "https://cdn.example/file?api_key=example&sig=a%2Bb", origin = origin)
                 assertEquals(3, requests.size)
                 val redirected = requests[1]
@@ -70,6 +71,9 @@ class UhdRedirectTest {
             trace(destination, origin = "http://smart.uhdnow.com/emby/"),
             trace(destination, path = "Items/42/Images/Primary"),
             trace(destination.replace(".com/", ".com.example/")),
+            trace(destination.replace("v1-vod1.uhdnow.com", "fakeuhdnow.online")),
+            trace(destination.replace("v1-vod1.uhdnow.com", "cu-optimize.uhdnow.online.other.test")),
+            trace(destination.replace("v1-vod1.uhdnow.com", "other.cu-optimize.uhdnow.online")),
             trace(destination.replace(".com/", ".com:8443/")),
             trace(destination.replace("play/video", "other")),
             trace(destination.replace("abc_123", "bad%2Fpath")),

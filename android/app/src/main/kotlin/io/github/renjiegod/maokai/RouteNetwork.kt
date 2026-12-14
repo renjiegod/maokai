@@ -196,7 +196,8 @@ internal class RouteRequestInterceptor(private val origin: HttpUrl) : Intercepto
     private fun isUhdVideoRedirect(from: HttpUrl, to: HttpUrl, token: String): Boolean =
         isTrustedEmbyResource(from) && from.isHttps && from.port == 443 &&
             from.host in uhdOrigins && uhdStream.matches(from.encodedPath) &&
-            to.isHttps && to.port == 443 && to.host in uhdVideoHosts &&
+            to.isHttps && to.port == 443 &&
+            (to.host in uhdVideoHosts || uhdRegionalNode.matches(to.host)) &&
             to.fragment == null && uhdVideo.matches(to.encodedPath) &&
             to.querySize == 1 && to.encodedQuery?.startsWith("api_key=") == true &&
             to.queryParameter("api_key") == token
@@ -234,6 +235,7 @@ internal class RouteRequestInterceptor(private val origin: HttpUrl) : Intercepto
     private companion object {
         val uhdOrigins = setOf("smart.uhdnow.com", "v1.uhdnow.com", "v1.uhdgo.com")
         val uhdVideoHosts = setOf("v1-vod1.uhdnow.com", "v1-vod2.uhdnow.com")
+        val uhdRegionalNode = Regex("""[a-z0-9-]+\.uhdnow\.online""")
         val uhdStream = Regex("/emby/Videos/[A-Za-z0-9_-]+/stream")
         val uhdVideo = Regex("/play/video/[A-Za-z0-9_-]+")
         val authQueryParameters = setOf(

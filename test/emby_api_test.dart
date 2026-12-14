@@ -16,7 +16,11 @@ void main() {
       'https://v1-vod1.uhdnow.com/play/video/a-1?api_key=example',
     );
     for (final host in ['smart.uhdnow.com', 'v1.uhdnow.com', 'v1.uhdgo.com']) {
-      for (final vod in ['v1-vod1.uhdnow.com', 'v1-vod2.uhdnow.com']) {
+      for (final vod in [
+        'v1-vod1.uhdnow.com',
+        'v1-vod2.uhdnow.com',
+        'cu-optimize.uhdnow.online',
+      ]) {
         expect(
           isUhdVideoRedirect(
             from.replace(host: host),
@@ -40,6 +44,9 @@ void main() {
       (from.replace(port: 444), to),
       (from.replace(path: '/emby/Users'), to),
       (from, to.replace(host: 'v1-vod1.uhdnow.com.other.test')),
+      (from, to.replace(host: 'fakeuhdnow.online')),
+      (from, to.replace(host: 'cu-optimize.uhdnow.online.other.test')),
+      (from, to.replace(host: 'other.cu-optimize.uhdnow.online')),
       (from, to.replace(scheme: 'http')),
       (from, to.replace(port: 444)),
       (from, to.replace(userInfo: 'user')),
