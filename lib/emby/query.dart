@@ -3,6 +3,7 @@
 class EmbyQuery {
   const EmbyQuery({
     this.parentId,
+    this.ids = const [],
     this.includeTypes = const ['Movie', 'Series'],
     this.recursive = true,
     this.sortBy = const ['SortName'],
@@ -25,6 +26,7 @@ class EmbyQuery {
   });
 
   final String? parentId;
+  final List<String> ids;
 
   /// Empty includes every type, which folder browsing needs.
   final List<String> includeTypes;
@@ -73,7 +75,7 @@ class EmbyQuery {
 
   /// How many filters narrow the list, for the filter button badge.
   int get narrowing =>
-      filters.length +
+      filters.where((filter) => filter != 'IsFavorite').length +
       (genreIds.isEmpty ? 0 : 1) +
       (years.isEmpty ? 0 : 1) +
       (resolution == null ? 0 : 1) +
@@ -84,6 +86,7 @@ class EmbyQuery {
 
   EmbyQuery copyWith({
     String? parentId,
+    List<String>? ids,
     List<String>? includeTypes,
     bool? recursive,
     List<String>? sortBy,
@@ -108,6 +111,7 @@ class EmbyQuery {
     List<String>? mediaTypes,
   }) => EmbyQuery(
     parentId: parentId ?? this.parentId,
+    ids: ids ?? this.ids,
     includeTypes: includeTypes ?? this.includeTypes,
     recursive: recursive ?? this.recursive,
     sortBy: sortBy ?? this.sortBy,
@@ -137,6 +141,7 @@ class EmbyQuery {
     final term = searchTerm?.trim();
     return {
       'ParentId': parentId,
+      if (ids.isNotEmpty) 'Ids': ids.join(','),
       'SearchTerm': term == null || term.isEmpty ? null : term,
       'IncludeItemTypes': includeTypes.isEmpty ? null : includeTypes.join(','),
       'Recursive': recursive,

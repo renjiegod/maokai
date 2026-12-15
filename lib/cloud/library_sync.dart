@@ -20,7 +20,8 @@ class LibraryState {
 
   /// Positive UTC milliseconds mark additions, negative ones mark removals.
   /// Keep removals so a device returning after a long absence cannot restore
-  /// an obsolete addition time. Emby still decides which titles are visible.
+  /// an obsolete favorite. Signed-in clients use this journal for membership;
+  /// the item IDs only have meaning within their source account.
   final Map<String, int> favorites;
 
   factory LibraryState.decode(Object? data) {
@@ -90,15 +91,56 @@ class LibraryActivity {
   Future<void> _write(int? owner, LibraryState state) =>
       _store.write(_key(owner), jsonEncode(state.toJson()));
 
+  int? get owner => _owner();
+
   Future<Map<String, int>> favoriteTimes() async {
     final owner = _owner();
     try {
       return await _serial(() async => (await _read(owner)).favorites);
     } catch (error, stack) {
+      if (owner != null) rethrow;
       recordFailure(error, stack, operation: '读取收藏时间');
       return const {};
     }
   }
+
+  /// A Maokai favorite belongs to this owner even on a shared Emby login.
+  /// A failed local write must not appear to have succeeded.
+  Future<int> saveFavorites(
+    int owner,
+    Iterable<EmbyItem> items, {
+    bool remove = false,
+    bool importing = false,
+  }) => _serial(() async {
+    final state = await _read(owner);
+    final favorites = {...state.favorites};
+    final now = DateTime.now().millisecondsSinceEpoch;
+    var count = 0;
+    for (final item in items) {
+      if (item.id.isEmpty) continue;
+      final previous = favorites[item.id] ?? 0;
+      if (importing && previous != 0) continue;
+      final date = importing
+          ? (item.userData.favoritedAt ?? item.dateCreated)
+                ?.millisecondsSinceEpoch
+          : null;
+      final time = date != null && date > 0 ? date : now;
+      final at = time > previous.abs() ? time : previous.abs() + 1;
+      favorites[item.id] = remove ? -at : at;
+      count++;
+    }
+    if (count > 0) {
+      await _write(
+        owner,
+        LibraryState(playlists: state.playlists, favorites: favorites),
+      );
+      if (!_disposed && owner == _owner()) {
+        favoritesChanged.value++;
+        _schedule();
+      }
+    }
+    return count;
+  });
 
   /// Capture the owner before starting the Emby request, including when a
   /// user switches Maokai accounts while the request is in flight.
@@ -143,20 +185,22 @@ class LibraryActivity {
   }
 
   /// Only a Maokai account that owns this Emby login may claim local edits.
-  Future<LibraryState> snapshot(int owner) => _serial(() async {
-    final state = await _read(owner);
-    final local = await _read(null);
-    if (local.playlists == null && local.favorites.isEmpty) return state;
-    final claimed = state.merge(local);
-    await _write(owner, claimed);
-    await _store.delete(_key(null));
-    if (!_disposed &&
-        owner == _owner() &&
-        !mapEquals(state.favorites, claimed.favorites)) {
-      favoritesChanged.value++;
-    }
-    return claimed;
-  });
+  Future<LibraryState> snapshot(int owner, {bool claimLocal = true}) =>
+      _serial(() async {
+        final state = await _read(owner);
+        if (!claimLocal) return LibraryState(favorites: state.favorites);
+        final local = await _read(null);
+        if (local.playlists == null && local.favorites.isEmpty) return state;
+        final claimed = state.merge(local);
+        await _write(owner, claimed);
+        await _store.delete(_key(null));
+        if (!_disposed &&
+            owner == _owner() &&
+            !mapEquals(state.favorites, claimed.favorites)) {
+          favoritesChanged.value++;
+        }
+        return claimed;
+      });
 
   Future<void> apply(int owner, LibraryState remote) => _serial(() async {
     final current = await _read(owner);
@@ -194,10 +238,14 @@ Future<int> syncLibrary({
   required int owner,
   required Map<String, LibraryActivity> accounts,
   required CloudDoc? doc,
+  Set<String>? ownedAccounts,
 }) async {
   final local = {
     for (final entry in accounts.entries)
-      entry.key: await entry.value.snapshot(owner),
+      entry.key: await entry.value.snapshot(
+        owner,
+        claimLocal: ownedAccounts?.contains(entry.key) ?? true,
+      ),
   };
   for (var attempt = 0; attempt < 4; attempt++) {
     final data = await cipher.openLibrary(doc);

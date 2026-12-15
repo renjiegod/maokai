@@ -701,6 +701,7 @@ class MediaCard extends StatelessWidget {
     this.autofocus = false,
     this.onFocus,
     this.onMenu,
+    this.sourceLabel,
   });
 
   final EmbyApi api;
@@ -712,6 +713,7 @@ class MediaCard extends StatelessWidget {
   final bool autofocus;
   final void Function(bool)? onFocus;
   final VoidCallback? onMenu;
+  final String? sourceLabel;
 
   @override
   Widget build(BuildContext context) {
@@ -762,6 +764,16 @@ class MediaCard extends StatelessWidget {
                             ),
                           ),
                         ),
+                      ),
+                    ),
+                  if (sourceLabel case final label?)
+                    Positioned(
+                      left: 7,
+                      right: 7,
+                      top: 36,
+                      child: Align(
+                        alignment: Alignment.centerLeft,
+                        child: MediaBadge(label: label),
                       ),
                     ),
                   if (item.hasChineseSubtitles)
@@ -879,6 +891,8 @@ class MediaBadge extends StatelessWidget {
       ),
       child: Text(
         label,
+        maxLines: 1,
+        overflow: TextOverflow.ellipsis,
         style: TextStyle(
           fontSize: 11,
           height: 1.3,

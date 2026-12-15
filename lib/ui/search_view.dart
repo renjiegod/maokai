@@ -4,11 +4,15 @@ import 'package:dio/dio.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../emby/emby.dart';
+import 'account_results.dart';
 import 'library_views.dart';
 import 'media_widgets.dart';
 import 'navigation.dart';
 import 'theme.dart';
 import 'widgets.dart';
+
+export 'account_results.dart'
+    show AggregateEntry, aggregateKey, mergeAcrossServers, serverLabel;
 
 enum SearchKind {
   all('全部', []),
@@ -24,8 +28,7 @@ enum SearchKind {
   final List<String> types;
 }
 
-/// Search with history, results grouped by type, people, and an optional
-/// search across every signed-in server.
+/// Search all signed-in accounts by default, with per-account history.
 class SearchView extends StatefulWidget {
   const SearchView({super.key, required this.scope, required this.revision});
 
@@ -41,7 +44,8 @@ class _SearchViewState extends State<SearchView> {
   Timer? _timer;
   String _query = '';
   SearchKind _kind = SearchKind.all;
-  bool _everywhere = false;
+  bool _allAccounts = true;
+  bool get _everywhere => _canSearchEverywhere && _allAccounts;
   Set<String>? _servers;
   List<String> _history = const [];
   bool _focusResults = false;
@@ -164,46 +168,63 @@ class _SearchViewState extends State<SearchView> {
   @override
   Widget build(BuildContext context) {
     final gutter = pageGutter(context, _scope.television);
-    return Column(
-      children: [
-        Padding(
-          padding: EdgeInsets.fromLTRB(gutter, 22, gutter, 8),
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              const PageHeading(title: '搜索'),
-              const SizedBox(height: 17),
-              ConstrainedBox(
-                constraints: const BoxConstraints(maxWidth: 560),
-                child: TextField(
-                  controller: _field,
-                  textInputAction: TextInputAction.search,
-                  onChanged: _change,
-                  onSubmitted: (value) => _submit(value, focusResults: true),
-                  decoration: InputDecoration(
-                    labelText: '电影、剧集或演员',
-                    prefixIcon: const Icon(Icons.search_rounded),
-                    suffixIcon: _field.text.isEmpty
-                        ? null
-                        : IconButton(
-                            tooltip: '清空搜索',
-                            onPressed: () {
-                              _field.clear();
-                              _submit('', remember: false);
-                              setState(() {});
-                            },
-                            icon: const Icon(Icons.close_rounded),
-                          ),
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        final short = constraints.maxHeight < 440;
+        return Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            Padding(
+              padding: EdgeInsets.fromLTRB(gutter, short ? 8 : 22, gutter, 8),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  if (!short) ...[
+                    const PageHeading(title: '搜索'),
+                    const SizedBox(height: 17),
+                  ],
+                  ConstrainedBox(
+                    constraints: const BoxConstraints(maxWidth: 560),
+                    child: TextField(
+                      controller: _field,
+                      textInputAction: TextInputAction.search,
+                      onChanged: _change,
+                      onSubmitted: (value) =>
+                          _submit(value, focusResults: true),
+                      decoration: InputDecoration(
+                        labelText: '电影、剧集或演员',
+                        prefixIcon: const Icon(Icons.search_rounded),
+                        suffixIcon: _field.text.isEmpty
+                            ? null
+                            : IconButton(
+                                tooltip: '清空搜索',
+                                onPressed: () {
+                                  _field.clear();
+                                  _submit('', remember: false);
+                                  setState(() {});
+                                },
+                                icon: const Icon(Icons.close_rounded),
+                              ),
+                      ),
+                    ),
                   ),
-                ),
+                  if (constraints.maxHeight >= 180) ...[
+                    SizedBox(height: short ? 6 : 12),
+                    if (short)
+                      SingleChildScrollView(
+                        scrollDirection: Axis.horizontal,
+                        child: _filters(),
+                      )
+                    else
+                      _filters(),
+                  ],
+                ],
               ),
-              const SizedBox(height: 12),
-              _filters(),
-            ],
-          ),
-        ),
-        Expanded(child: _query.isEmpty ? _landing(gutter) : _results()),
-      ],
+            ),
+            Expanded(child: _query.isEmpty ? _landing(gutter) : _results()),
+          ],
+        );
+      },
     );
   }
 
@@ -214,20 +235,20 @@ class _SearchViewState extends State<SearchView> {
       crossAxisAlignment: WrapCrossAlignment.center,
       children: [
         for (final kind in SearchKind.values)
-          if (!_everywhere || kind != SearchKind.people)
-            ChoiceChip(
-              label: Text(kind.label),
-              selected: _kind == kind,
-              onSelected: (_) => setState(() => _kind = kind),
-            ),
+          ChoiceChip(
+            label: Text(kind.label),
+            selected: _kind == kind,
+            onSelected: (_) => setState(() => _kind = kind),
+          ),
         if (_canSearchEverywhere)
           FilterChip(
+            showCheckmark: false,
             avatar: const Icon(Icons.hub_outlined, size: 18),
-            label: const Text('所有服务器'),
+            label: const Text('全部 Emby 账号'),
             selected: _everywhere,
             onSelected: (value) => setState(() {
-              _everywhere = value;
-              if (value && _kind == SearchKind.people) _kind = SearchKind.all;
+              _allAccounts = value;
+              _servers = null;
             }),
           ),
       ],
@@ -316,12 +337,21 @@ class _SearchViewState extends State<SearchView> {
 
   Widget _results() {
     if (_everywhere) {
+      final selected = _selectedServers;
+      final accounts = _accounts
+          .where((a) => selected.contains(a.key))
+          .toList();
       return _AggregateSearch(
-        key: ValueKey('everywhere-$_query-${_kind.name}-${widget.revision}'),
+        key: ValueKey((
+          _query,
+          _kind,
+          widget.revision,
+          _scope.controller.connectionVersion,
+          accounts.map((a) => a.key).join(','),
+        )),
         scope: _scope,
-        accounts: _accounts
-            .where((account) => _selectedServers.contains(account.key))
-            .toList(),
+        autofocus: _focusResults,
+        accounts: accounts,
         query: _query,
         kind: _kind,
         onOpen: (item, scope) => _open(item, scope: scope),
@@ -476,7 +506,7 @@ class _GroupedResultsState extends State<_GroupedResults> {
               return const PageMessage(
                 icon: Icons.search_off_rounded,
                 title: '没有找到匹配的内容',
-                description: '换个关键词，或者打开「所有服务器」试试。',
+                description: '换个关键词，或者打开「全部 Emby 账号」试试。',
               );
             }
             final firstShelf = _shelves.indexed
@@ -556,7 +586,7 @@ class _ServerPicker extends StatelessWidget {
         children: [
           Expanded(
             child: Text(
-              '参与搜索的服务器',
+              '参与搜索的账号',
               style: Theme.of(context).textTheme.titleMedium,
             ),
           ),
@@ -593,73 +623,6 @@ class _ServerPicker extends StatelessWidget {
   );
 }
 
-/// The server name, plus the user when one server has several accounts.
-String serverLabel(EmbyAccount account, List<EmbyAccount> accounts) {
-  final shared = accounts
-      .where((other) => other.serverId == account.serverId)
-      .length;
-  return shared > 1
-      ? '${account.serverName} · ${account.userName}'
-      : account.serverName;
-}
-
-/// A title found on one or more servers.
-class AggregateEntry {
-  AggregateEntry(this.key, this.copies);
-
-  final String key;
-  final List<({EmbyAccount account, EmbyItem item})> copies;
-
-  EmbyItem get item => copies.first.item;
-}
-
-/// Groups copies of the same title from several servers: by TMDb, IMDb or
-/// TVDb ID, else by name and year; episodes by series, season and number.
-/// Titles without a year are never merged by name.
-List<AggregateEntry> mergeAcrossServers(
-  List<({EmbyAccount account, List<EmbyItem> items})> results,
-) {
-  final entries = <String, AggregateEntry>{};
-  for (final result in results) {
-    for (final item in result.items) {
-      final key = aggregateKey(item) ?? '${result.account.key}/${item.id}';
-      final entry = entries[key];
-      if (entry == null) {
-        entries[key] = AggregateEntry(key, [
-          (account: result.account, item: item),
-        ]);
-      } else if (!entry.copies.any(
-        (copy) => copy.account.key == result.account.key,
-      )) {
-        entry.copies.add((account: result.account, item: item));
-      }
-    }
-  }
-  return entries.values.toList();
-}
-
-String? aggregateKey(EmbyItem item) {
-  String normalize(String value) => value.toLowerCase().replaceAll(
-    RegExp(r'[\s\p{P}\p{S}]+', unicode: true),
-    '',
-  );
-  if (item.type == 'Episode') {
-    final series = item.seriesName;
-    final season = item.seasonNumber;
-    final episode = item.episodeNumber;
-    if (series == null || season == null || episode == null) return null;
-    return 'episode:${normalize(series)}:$season:$episode';
-  }
-  for (final provider in const ['tmdb', 'imdb', 'tvdb']) {
-    final id = item.providerIds[provider];
-    if (id != null && id.isNotEmpty) return '${item.type}:$provider:$id';
-  }
-  final year = item.productionYear;
-  if (year == null) return null;
-  final name = normalize(item.name);
-  return name.isEmpty ? null : '${item.type}:name:$name:$year';
-}
-
 enum _ServerState { running, done, failed }
 
 enum _AggregateSort {
@@ -684,6 +647,7 @@ class _AggregateSearch extends StatefulWidget {
     required this.kind,
     required this.onOpen,
     required this.picker,
+    required this.autofocus,
   });
 
   final BrowseScope scope;
@@ -692,6 +656,7 @@ class _AggregateSearch extends StatefulWidget {
   final SearchKind kind;
   final Future<void> Function(EmbyItem item, BrowseScope scope) onOpen;
   final Widget picker;
+  final bool autofocus;
 
   @override
   State<_AggregateSearch> createState() => _AggregateSearchState();
@@ -741,22 +706,35 @@ class _AggregateSearchState extends State<_AggregateSearch> {
     ]);
   }
 
+  Future<EmbyPage> _fetch(EmbyAccount account) async {
+    final api = widget.scope.api;
+    if (widget.kind == SearchKind.people) {
+      return EmbyPage(
+        await api.people(
+          account,
+          searchTerm: widget.query,
+          limit: _limit,
+          cancelToken: _request,
+        ),
+      );
+    }
+    return api.browse(
+      account,
+      EmbyQuery(
+        searchTerm: widget.query,
+        includeTypes: widget.kind == SearchKind.all
+            ? const ['Movie', 'Series', 'BoxSet', 'Episode']
+            : widget.kind.types,
+        sortBy: const [],
+      ),
+      limit: _limit,
+      cancelToken: _request,
+    );
+  }
+
   Future<void> _search(EmbyAccount account) async {
     try {
-      final page = await widget.scope.api
-          .browse(
-            account,
-            EmbyQuery(
-              searchTerm: widget.query,
-              includeTypes: widget.kind == SearchKind.all
-                  ? const ['Movie', 'Series', 'BoxSet']
-                  : widget.kind.types,
-              sortBy: const [],
-            ),
-            limit: _limit,
-            cancelToken: _request,
-          )
-          .timeout(_timeout);
+      final page = await _fetch(account).timeout(_timeout);
       if (!mounted) return;
       setState(() {
         _results[account.key] = page.items;
@@ -815,53 +793,6 @@ class _AggregateSearchState extends State<_AggregateSearch> {
     return merged;
   }
 
-  Future<void> _openEntry(AggregateEntry entry) async {
-    var copy = entry.copies.first;
-    if (entry.copies.length > 1) {
-      final picked = await showDialog<({EmbyAccount account, EmbyItem item})>(
-        context: context,
-        builder: (context) => SimpleDialog(
-          title: Text('${entry.item.name} · ${entry.copies.length} 个服务器'),
-          children: [
-            for (final (index, option) in entry.copies.indexed)
-              DialogOption(
-                autofocus: widget.scope.television && index == 0,
-                onPressed: () => Navigator.pop(context, option),
-                child: ListTile(
-                  contentPadding: EdgeInsets.zero,
-                  leading: const Icon(Icons.dns_outlined),
-                  title: Text(serverLabel(option.account, widget.accounts)),
-                  subtitle: Text(_copyDetail(option.item)),
-                ),
-              ),
-          ],
-        ),
-      );
-      if (picked == null || !mounted) return;
-      copy = picked;
-    }
-    if (copy.account.key != widget.scope.account.key && mounted) {
-      showMessage(
-        context,
-        '在 ${serverLabel(copy.account, widget.accounts)} 打开',
-      );
-    }
-    await widget.onOpen(copy.item, widget.scope.withAccount(copy.account));
-  }
-
-  static String _copyDetail(EmbyItem item) {
-    final source = item.mediaSources.firstOrNull;
-    final video = source?.video;
-    final size = source?.size;
-    return [
-      if (item.productionYear case final int year) '$year',
-      if (video?.height case final int height) '${height}p',
-      if (size != null && size > 0)
-        '${(size / (1 << 30)).toStringAsFixed(size >= 10 << 30 ? 0 : 1)} GB',
-      if (item.mediaSources.length > 1) '${item.mediaSources.length} 个版本',
-    ].join(' · ');
-  }
-
   @override
   Widget build(BuildContext context) {
     final scope = widget.scope;
@@ -873,56 +804,81 @@ class _AggregateSearchState extends State<_AggregateSearch> {
     final failed = widget.accounts
         .where((account) => _states[account.key] == _ServerState.failed)
         .toList();
+    final compact = !scope.television && MediaQuery.sizeOf(context).width < 600;
+    final controls = Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        widget.picker,
+        const SizedBox(height: 12),
+        Wrap(
+          spacing: 8,
+          runSpacing: 8,
+          children: [
+            for (final account in widget.accounts)
+              _ServerStatus(
+                label: serverLabel(account, scope.controller.accounts),
+                state: _states[account.key] ?? _ServerState.running,
+                count: _counts[account.key],
+                error: _errors[account.key]?.toString(),
+              ),
+            if (!compact && failed.isNotEmpty && !running)
+              TextButton.icon(
+                onPressed: () => _run(failed),
+                icon: const Icon(Icons.refresh_rounded, size: 18),
+                label: const Text('重试失败的账号'),
+              ),
+          ],
+        ),
+        const SizedBox(height: 12),
+        Wrap(
+          spacing: 8,
+          runSpacing: 8,
+          children: [
+            for (final sort in _AggregateSort.values)
+              ChoiceChip(
+                label: Text(sort.label),
+                selected: _sort == sort,
+                onSelected: (_) => setState(() => _sort = sort),
+              ),
+          ],
+        ),
+      ],
+    );
     return CustomScrollView(
       slivers: [
         SliverPadding(
           padding: EdgeInsets.fromLTRB(gutter, 6, gutter, 12),
           sliver: SliverToBoxAdapter(
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                widget.picker,
-                const SizedBox(height: 12),
-                Wrap(
-                  spacing: 8,
-                  runSpacing: 8,
-                  children: [
-                    for (final account in widget.accounts)
-                      _ServerStatus(
-                        label: serverLabel(account, widget.accounts),
-                        state: _states[account.key] ?? _ServerState.running,
-                        count: _counts[account.key],
-                        error: _errors[account.key]?.toString(),
+            child: compact
+                ? Column(
+                    children: [
+                      ExpansionTile(
+                        key: PageStorageKey(('search-options', widget.query)),
+                        tilePadding: EdgeInsets.zero,
+                        dense: true,
+                        title: Text(
+                          '已选 ${widget.accounts.length} 个账号 · ${_sort.label}',
+                        ),
+                        leading: const Icon(Icons.tune_rounded, size: 20),
+                        initiallyExpanded: widget.accounts.isEmpty,
+                        children: [controls],
                       ),
-                    if (failed.isNotEmpty && !running)
-                      TextButton.icon(
-                        onPressed: () => _run(failed),
-                        icon: const Icon(Icons.refresh_rounded, size: 18),
-                        label: const Text('重试失败的服务器'),
-                      ),
-                  ],
-                ),
-                const SizedBox(height: 12),
-                Wrap(
-                  spacing: 8,
-                  runSpacing: 8,
-                  children: [
-                    for (final sort in _AggregateSort.values)
-                      ChoiceChip(
-                        label: Text(sort.label),
-                        selected: _sort == sort,
-                        onSelected: (_) => setState(() => _sort = sort),
-                      ),
-                  ],
-                ),
-              ],
-            ),
+                      if (running) const LinearProgressIndicator(),
+                      if (failed.isNotEmpty && !running)
+                        TextButton.icon(
+                          onPressed: () => _run(failed),
+                          icon: const Icon(Icons.refresh_rounded, size: 18),
+                          label: Text('${failed.length} 个账号搜索失败，重试'),
+                        ),
+                    ],
+                  )
+                : controls,
           ),
         ),
         if (widget.accounts.isEmpty)
           const SliverFillRemaining(
             hasScrollBody: false,
-            child: PageMessage(icon: Icons.dns_outlined, title: '请至少选择一个服务器'),
+            child: PageMessage(icon: Icons.dns_outlined, title: '请至少选择一个账号'),
           )
         else if (entries.isEmpty)
           SliverFillRemaining(
@@ -931,50 +887,16 @@ class _AggregateSearchState extends State<_AggregateSearch> {
                 ? const Center(child: CircularProgressIndicator())
                 : const PageMessage(
                     icon: Icons.search_off_rounded,
-                    title: '所有服务器都没有找到匹配的内容',
+                    title: '所选账号里没有找到匹配的内容',
                   ),
           )
         else
-          SliverPadding(
-            padding: EdgeInsets.fromLTRB(gutter, 0, gutter, 30),
-            sliver: SliverGrid(
-              gridDelegate: SliverGridDelegateWithMaxCrossAxisExtent(
-                maxCrossAxisExtent: scope.television ? 170 : 160,
-                mainAxisExtent: (scope.television ? 170 : 160) * 1.5 + 62,
-                crossAxisSpacing: 12,
-                mainAxisSpacing: 12,
-              ),
-              delegate: SliverChildBuilderDelegate((context, index) {
-                final entry = entries[index];
-                final copy = entry.copies.first;
-                return Stack(
-                  key: ValueKey(entry.key),
-                  children: [
-                    Positioned.fill(
-                      child: MediaCard(
-                        api: scope.api,
-                        account: copy.account,
-                        item: copy.item,
-                        television: scope.television,
-                        onTap: () => _openEntry(entry),
-                      ),
-                    ),
-                    Positioned(
-                      left: 8,
-                      bottom: 70,
-                      child: IgnorePointer(
-                        child: MediaBadge(
-                          label: entry.copies.length > 1
-                              ? '${entry.copies.length} 个服务器'
-                              : serverLabel(copy.account, widget.accounts),
-                          strong: entry.copies.length > 1,
-                        ),
-                      ),
-                    ),
-                  ],
-                );
-              }, childCount: entries.length),
-            ),
+          AccountResultGrid(
+            scope: scope,
+            entries: entries,
+            onOpen: widget.onOpen,
+            autofocus: widget.autofocus,
+            people: widget.kind == SearchKind.people,
           ),
       ],
     );

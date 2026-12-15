@@ -462,8 +462,13 @@ class CloudController extends ChangeNotifier {
         token: token,
         cipher: cipher,
         owner: user!.id,
+        // Favorites belong to the Maokai user even for a login kept only
+        // on this device. Never claim guest edits from someone else's login.
+        ownedAccounts: _localAccounts!.keys.toSet(),
         accounts: {
           for (final key in _localAccounts!.keys) key: app.activityFor(key),
+          for (final account in app.accounts)
+            account.key: app.activityFor(account.key),
         },
         doc: libraryDoc,
       );

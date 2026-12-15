@@ -5,6 +5,7 @@ import 'package:material_ui/material_ui.dart';
 
 import '../emby/emby.dart';
 import 'detail_widgets.dart';
+import 'favorite_button.dart';
 import 'library_views.dart';
 import 'navigation.dart';
 import 'theme.dart';
@@ -94,7 +95,21 @@ class _PersonPageState extends State<PersonPage> {
 
   @override
   Widget build(BuildContext context) => Scaffold(
-    appBar: AppBar(title: Text(widget.person.name)),
+    appBar: AppBar(
+      title: Text(widget.person.name),
+      actions: [
+        Padding(
+          padding: const EdgeInsets.only(right: 12),
+          child: FutureBuilder<EmbyItem>(
+            future: _details,
+            builder: (_, snapshot) => FavoriteButton(
+              scope: _scope,
+              item: snapshot.data ?? widget.person,
+            ),
+          ),
+        ),
+      ],
+    ),
     body: SafeArea(
       top: false,
       child: CatalogView(

@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:math' as math;
 
+import 'package:dio/dio.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../emby/emby.dart';
@@ -83,14 +84,26 @@ Future<void> playRandom(
 ) async {
   final List<EmbyItem> queue;
   try {
-    final page = await scope.api.browse(
-      scope.account,
-      randomVideos(query),
-      limit: randomPlayLimit,
-    );
+    final owner = scope.controller.cloudUserId;
+    final saved = query.filters.contains('IsFavorite') && owner != null;
+    final page = saved
+        ? await loadFavorites(
+            scope.api,
+            scope.account,
+            randomVideos(query),
+            scope.activity.favoriteTimes,
+            CancelToken(),
+            maokai: true,
+          )
+        : await scope.api.browse(
+            scope.account,
+            randomVideos(query),
+            limit: randomPlayLimit,
+          );
+    if (scope.controller.cloudUserId != owner) return;
     final playable = playableQueue(page.items);
     queue = query.filters.contains('IsFavorite')
-        ? uniqueFavorites(playable)
+        ? uniqueFavorites(playable).take(randomPlayLimit).toList()
         : playable;
   } catch (error, stack) {
     final failure = recordFailure(error, stack, operation: '随机播放');

@@ -38,6 +38,14 @@ List<EmbyItem> uniqueFavorites(Iterable<EmbyItem> items) {
   ];
 }
 
+int favoriteTime(EmbyItem item, Map<String, int> times) {
+  final recorded = times[item.id] ?? 0;
+  if (recorded > 0) return recorded;
+  return (item.userData.favoritedAt ?? item.dateCreated)
+          ?.millisecondsSinceEpoch ??
+      0;
+}
+
 /// Emby's DateCreated is a library date, not necessarily when the user
 /// favorited the item. A fresh favorite may be on the last server page.
 List<EmbyItem> orderFavorites(
@@ -45,26 +53,12 @@ List<EmbyItem> orderFavorites(
   Map<String, int> times, {
   bool descending = true,
 }) {
-  int added(EmbyItem item) {
-    final recorded = times[item.id] ?? 0;
-    if (recorded > 0) return recorded;
-    return (item.userData.favoritedAt ?? item.dateCreated)
-            ?.millisecondsSinceEpoch ??
-        0;
-  }
-
-  final ordered = [...items]
-    ..sort((a, b) {
-      final left = added(a);
-      final right = added(b);
-      if (left != right) {
-        if (left == 0) return 1;
-        if (right == 0) return -1;
-        return descending ? right.compareTo(left) : left.compareTo(right);
-      }
-      final name = a.name.compareTo(b.name);
-      return name != 0 ? name : a.id.compareTo(b.id);
-    });
+  final ordered = sortFavorites(
+    [...items],
+    EmbyQuery(sortBy: const ['DateCreated'], descending: descending),
+    (item) => favoriteTime(item, times),
+    itemOf: (item) => item,
+  );
   return uniqueFavorites(ordered);
 }
 
@@ -77,7 +71,19 @@ Future<EmbyPage> loadFavorites(
   Future<Map<String, int>> Function() times,
   CancelToken cancelToken, {
   bool people = false,
+  bool maokai = false,
 }) async {
+  final recorded = await times();
+  if (maokai) {
+    return _loadAccountFavorites(
+      api,
+      account,
+      query,
+      recorded,
+      cancelToken,
+      people: people,
+    );
+  }
   const limit = 200;
   // Page a stable order and shuffle once. Independent random requests can
   // leave gaps and duplicates, especially in a large collection.
@@ -107,16 +113,121 @@ Future<EmbyPage> loadFavorites(
     final rows = page.items;
     final total = page.total;
     if (rows.isEmpty) break;
-    if (total == null &&
-        !pages.add(embyStorageKey(rows.map((item) => item.id)))) {
+    if (!pages.add(embyStorageKey(rows.map((item) => item.id)))) {
       break;
     }
     items.addAll(rows);
     if (total == null ? rows.length < limit : items.length >= total) break;
   }
   final result = people || query.sortBy.firstOrNull == 'DateCreated'
-      ? orderFavorites(items, await times(), descending: query.descending)
+      ? orderFavorites(items, recorded, descending: query.descending)
       : uniqueFavorites(items);
   if (query.isRandom) result.shuffle();
   return EmbyPage(result, total: result.length);
+}
+
+/// Fetch only the IDs saved by this Maokai user. Do not send IsFavorite:
+/// it describes the Emby user's list and would hide personal additions.
+/// Restrict the response too, including on servers that ignore Ids.
+Future<EmbyPage> _loadAccountFavorites(
+  EmbyApi api,
+  EmbyAccount account,
+  EmbyQuery query,
+  Map<String, int> times,
+  CancelToken cancelToken, {
+  bool people = false,
+}) async {
+  const limit = 80;
+  final ids = [
+    for (final entry in times.entries)
+      if (entry.value > 0) entry.key,
+  ];
+  final items = <EmbyItem>[];
+  final types = people ? const ['Person'] : query.includeTypes;
+  for (
+    var start = 0;
+    start < ids.length && !cancelToken.isCancelled;
+    start += limit
+  ) {
+    final batch = ids.skip(start).take(limit).toSet();
+    final request = query.copyWith(
+      ids: batch.toList(),
+      filters: query.filters.difference(const {'IsFavorite'}),
+      includeTypes: types,
+      sortBy: query.isRandom ? const ['SortName'] : null,
+    );
+    var offset = 0;
+    final seen = <String>{};
+    while (!cancelToken.isCancelled) {
+      final page = await api.browse(
+        account,
+        request,
+        startIndex: offset,
+        limit: limit,
+        cancelToken: cancelToken,
+      );
+      final before = seen.length;
+      for (final item in page.items) {
+        if (batch.contains(item.id) &&
+            seen.add(item.id) &&
+            (types.isEmpty || types.contains(item.type))) {
+          items.add(item);
+        }
+      }
+      offset += page.items.length;
+      if (before == seen.length ||
+          seen.length == batch.length ||
+          offset >= (page.total ?? batch.length)) {
+        break;
+      }
+    }
+  }
+  final result = sortFavorites(
+    items,
+    query,
+    (item) => favoriteTime(item, times),
+    itemOf: (item) => item,
+  );
+  final unique = uniqueFavorites(result);
+  return EmbyPage(unique, total: unique.length);
+}
+
+/// Apply the same ordering across ID batches and across account boundaries.
+List<T> sortFavorites<T>(
+  List<T> rows,
+  EmbyQuery query,
+  int Function(T) added, {
+  required EmbyItem Function(T) itemOf,
+}) {
+  if (query.isRandom) return rows..shuffle();
+  final field = query.sortBy.firstOrNull;
+  num? value(T row) => switch (field) {
+    'DateCreated' => switch (added(row)) {
+      0 => null,
+      final time => time,
+    },
+    'ProductionYear' => itemOf(row).productionYear,
+    'PremiereDate' => itemOf(row).premiereDate?.millisecondsSinceEpoch,
+    'CommunityRating' => itemOf(row).communityRating,
+    'CriticRating' => itemOf(row).criticRating,
+    'Runtime' => itemOf(row).runtimeTicks,
+    'DatePlayed' => itemOf(row).userData.lastPlayedDate?.millisecondsSinceEpoch,
+    'PlayCount' => itemOf(row).userData.playCount,
+    _ => null,
+  };
+  return rows..sort((a, b) {
+    final left = value(a);
+    final right = value(b);
+    if (left == null && right != null) return 1;
+    if (right == null && left != null) return -1;
+    final cmp = left?.compareTo(right!) ?? 0;
+    if (cmp != 0) return query.descending ? -cmp : cmp;
+    final name = itemOf(a).name
+        .toLowerCase()
+        .compareTo(itemOf(b).name.toLowerCase());
+    if (name != 0) {
+      return field == 'SortName' && query.descending ? -name : name;
+    }
+    return itemOf(a).id.compareTo(itemOf(b).id);
+  });
 }

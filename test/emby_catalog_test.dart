@@ -72,6 +72,49 @@ void main() {
   });
 
   test(
+    'Maokai favorites resolve in batches with no Emby favorite filter',
+    () async {
+      final transport = _Transport((uri) {
+        final ids = uri.queryParameters['Ids']!.split(',');
+        return _json({
+          'Items': [
+            for (final id in ids) {'Id': id, 'Name': '电影$id', 'Type': 'Movie'},
+            {'Id': 'deleted', 'Type': 'Movie'},
+            {'Id': 'unknown', 'Type': 'Movie'},
+          ],
+          'TotalRecordCount': ids.length + 2,
+        });
+      });
+      final api = EmbyApi(transport: transport, diagnostics: DiagnosticLog());
+      addTearDown(api.close);
+      final result = await loadFavorites(
+        api,
+        account,
+        const EmbyQuery(
+          parentId: 'films',
+          includeTypes: ['Movie'],
+          descending: true,
+          sortBy: ['DateCreated'],
+          filters: {'IsFavorite', 'IsPlayed'},
+        ),
+        () async => {for (var i = 1; i <= 165; i++) '$i': i, 'deleted': -92},
+        CancelToken(),
+        maokai: true,
+      );
+      expect(result.total, 165);
+      expect(result.items.first.id, '165');
+      expect(result.items.last.id, '1');
+      expect(transport.requests, hasLength(3));
+      for (final uri in transport.requests) {
+        expect(uri.path, '/emby/Users/user-1/Items');
+        expect(uri.queryParameters['Filters'], 'IsPlayed');
+        expect(uri.queryParameters['ParentId'], 'films');
+        expect(uri.queryParameters['Ids'], isNot(contains('deleted')));
+      }
+    },
+  );
+
+  test(
     'search leaves the order to Emby and folders list direct children',
     () async {
       final transport = _Transport((_) => _json({'Items': []}));

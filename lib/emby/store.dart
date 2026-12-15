@@ -105,6 +105,11 @@ class EmbyStore {
   Future<EmbyAccount?> _activeAccount() async {
     final current = await _setting('active_account');
     final available = await _accounts();
+    // The first cloud restore has no explicit selection. Pin it once shown
+    // so another restored login earlier in the alphabet can't replace it.
+    if (current == null && available.isNotEmpty) {
+      await _setSetting('active_account', available.first.key);
+    }
     return available.where((account) => account.key == current).firstOrNull ??
         available.firstOrNull;
   }

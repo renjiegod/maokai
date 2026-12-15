@@ -17,6 +17,7 @@ import 'detail_widgets.dart';
 import 'downloads_view.dart';
 import 'episode_pages.dart';
 import 'external_ratings_view.dart';
+import 'favorite_button.dart';
 import 'library_admin.dart';
 import 'media_info.dart';
 import 'media_widgets.dart';
@@ -91,7 +92,6 @@ class _MediaDetailPageState extends State<MediaDetailPage> {
   Future<({EmbyItem? episode})>? _nextUp;
   Future<List<EmbyItem>>? _similar;
   Future<List<EmbyItem>>? _children;
-  bool? _favorite;
   bool? _played;
   bool _updating = false;
   bool _launching = false;
@@ -134,7 +134,6 @@ class _MediaDetailPageState extends State<MediaDetailPage> {
   @override
   void initState() {
     super.initState();
-    _scope.activity.favoritesChanged.addListener(_refreshFavorite);
     if (widget.item.type == 'Season') _seasonId = widget.item.id;
     _load();
     _loadExtras();
@@ -189,16 +188,8 @@ class _MediaDetailPageState extends State<MediaDetailPage> {
     }
   }
 
-  void _refreshFavorite() {
-    setState(() {
-      _favorite = null;
-      _load();
-    });
-  }
-
   @override
   void dispose() {
-    _scope.activity.favoritesChanged.removeListener(_refreshFavorite);
     _request?.cancel();
     _extras?.cancel();
     unawaited(_external.close());
@@ -454,28 +445,6 @@ class _MediaDetailPageState extends State<MediaDetailPage> {
       return;
     }
     await _play(target.episode, queue: data.episodes, resume: target.resume);
-  }
-
-  Future<void> _setFavorite(EmbyItem item) async {
-    if (_updating) return;
-    final value = !(_favorite ?? item.userData.isFavorite);
-    setState(() => _updating = true);
-    try {
-      await _scope.activity.edit(
-        () => _api.setFavorite(_account, item.id, value),
-        itemId: item.id,
-        favorite: value,
-      );
-      if (mounted) {
-        setState(() => _favorite = value);
-        widget.onChanged();
-      }
-    } catch (error, stack) {
-      final failure = recordFailure(error, stack, operation: '更新收藏');
-      if (mounted) showFailure(context, failure);
-    } finally {
-      if (mounted) setState(() => _updating = false);
-    }
   }
 
   Future<void> _setPlayed(EmbyItem item, {bool? value}) async {
@@ -968,7 +937,6 @@ class _MediaDetailPageState extends State<MediaDetailPage> {
     Future<DoubanSubject?>? douban,
     Future<ImdbRating?>? imdb,
   }) {
-    final favorite = _favorite ?? item.userData.isFavorite;
     final played = _played ?? item.userData.played;
     final canResume =
         !played && (item.userData.positionTicks > 0 || _localResumeTicks > 0);
@@ -1136,15 +1104,7 @@ class _MediaDetailPageState extends State<MediaDetailPage> {
                     icon: const Icon(Icons.tv_rounded),
                     label: const Text('前往剧集'),
                   ),
-                OutlinedButton.icon(
-                  onPressed: _updating ? null : () => _setFavorite(item),
-                  icon: Icon(
-                    favorite
-                        ? Icons.bookmark_rounded
-                        : Icons.bookmark_outline_rounded,
-                  ),
-                  label: Text(favorite ? '已收藏' : '收藏'),
-                ),
+                FavoriteButton(scope: _scope, item: item),
                 if (item.isPlayable || item.type == 'Series')
                   OutlinedButton.icon(
                     onPressed: _updating ? null : () => _setPlayed(item),

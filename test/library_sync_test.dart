@@ -340,4 +340,82 @@ void main() {
       expect(find.text('这个播放列表是空的'), findsOneWidget);
     },
   );
+
+  testWidgets(
+    'a personal favorite ignores shared Emby state and reacts to owner changes',
+    (tester) async {
+      sizeView(tester, television: true);
+      const film = EmbyItem(
+        id: 'shared',
+        name: '共享影片',
+        type: 'Movie',
+        userData: EmbyUserData(isFavorite: true),
+      );
+      final api = _PagedApi()..details[film.id] = film;
+      final controller = libraryController(api)..cloudUserId = 11;
+      final activity = controller.activityFor(account);
+      await pumpLibraryApp(
+        tester,
+        controller,
+        MediaDetailPage(
+          controller: controller,
+          account: libraryAccount,
+          item: film,
+          television: true,
+          onChanged: () {},
+        ),
+        television: true,
+      );
+      Finder button(String label) => find.widgetWithText(OutlinedButton, label);
+      await tester.ensureVisible(button('收藏'));
+      await tester.pumpAndSettle();
+      await tester.tap(button('收藏'));
+      await tester.pumpAndSettle();
+      expect(button('已收藏'), findsOneWidget);
+      expect((await activity.favoriteTimes())[film.id], greaterThan(0));
+      controller.cloudUserId = 12;
+      await tester.pumpAndSettle();
+      expect(button('收藏'), findsOneWidget);
+      expect(await activity.favoriteTimes(), isEmpty);
+      controller.cloudUserId = 11;
+      await tester.pumpAndSettle();
+      expect(button('已收藏'), findsOneWidget);
+      await tester.tap(button('已收藏'));
+      await tester.pumpAndSettle();
+      expect(button('收藏'), findsOneWidget);
+      expect((await activity.favoriteTimes())[film.id], lessThan(0));
+      expect(api.edits, isEmpty);
+    },
+  );
+
+  test('sharing an Emby login does not claim a guest journal or sync its playlists', () async {
+    final api = _Cloud();
+    int? owner;
+    final activity = LibraryActivity(
+      MemoryPreferenceStore(),
+      account,
+      () => owner,
+      () {},
+    );
+    addTearDown(activity.dispose);
+    await activity.edit(() async {}, itemId: 'guest');
+    owner = 7;
+    await activity.edit(() async {});
+    await activity.saveFavorites(7, [fakeMovie('mine', '电影')]);
+    await syncLibrary(
+      api: api,
+      token: 't',
+      cipher: cipher,
+      owner: 7,
+      accounts: {account: activity},
+      ownedAccounts: {},
+      doc: null,
+    );
+    final cloud = LibraryState.decode(
+      (await cipher.openLibrary(api.current))[account],
+    );
+    expect(cloud.favorites.keys, ['mine']);
+    expect(cloud.playlists, isNull);
+    expect((await activity.snapshot(1)).favorites.keys, ['guest']);
+  });
 }

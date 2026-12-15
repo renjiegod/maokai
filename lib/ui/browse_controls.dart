@@ -690,7 +690,7 @@ class _QueryCatalogState extends State<QueryCatalog> {
   Widget _catalog(int changes) {
     final sort = sortChoiceFor(widget.sorts, _query.sortBy);
     return CatalogView(
-      queryKey: _version,
+      queryKey: (_version, widget.favorites?.owner),
       api: widget.api,
       account: widget.account,
       television: widget.television,
@@ -723,6 +723,7 @@ class _QueryCatalogState extends State<QueryCatalog> {
               _query,
               widget.favorites!.favoriteTimes,
               cancelToken,
+              maokai: widget.favorites!.owner != null,
             )
           : widget.api.browse(
               widget.account,

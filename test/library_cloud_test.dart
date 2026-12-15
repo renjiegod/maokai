@@ -85,5 +85,49 @@ void main() {
     expect(await a.favoriteTimes(), await b.favoriteTimes());
     expect(tv.syncError, isNull);
     expect(phone.syncError, isNull);
+
+    // Two users on one Emby server can have the same item ID. Changes
+    // travel in both directions without activating the other source.
+    final second = EmbyAccount(
+      serverId: libraryAccount.serverId,
+      serverName: libraryAccount.serverName,
+      userId: 'viewer-2',
+      userName: 'Second',
+      token: 'second-test-session',
+      route: libraryAccount.route,
+      deviceId: phone.deviceId!,
+    );
+    final owner = phone.app.cloudUserId!;
+    await phone.app.store.saveAccount(second, syncOwner: owner);
+    await phone.app.refreshAccounts();
+    final secondPhone = phone.app.activityFor(second.key);
+    final secondTv = tv.app.activityFor(second.key);
+    final film = fakeMovie('m1', '同一个编号');
+    await secondPhone.saveFavorites(owner, [film]);
+    await _until(() => secondTv.favoritesChanged.value > 0);
+    expect(tv.app.accounts.map((a) => a.key), contains(second.key));
+    expect((await secondTv.favoriteTimes())['m1'], greaterThan(0));
+    expect((await b.favoriteTimes())['m1'], lessThan(0));
+    expect(tv.app.account?.key, libraryAccount.key);
+    final before = secondPhone.favoritesChanged.value;
+    await secondTv.saveFavorites(owner, [film], remove: true);
+    await _until(() => secondPhone.favoritesChanged.value > before);
+    expect((await secondPhone.favoriteTimes())['m1'], lessThan(0));
+
+    // A different Maokai user of the same local Emby login gets an
+    // independent list. Signing back in must restore the first list.
+    await phone.signOut();
+    await phone.signIn('${name}b', 'sync-test-2026', register: true);
+    expect(await secondPhone.favoriteTimes(), isEmpty);
+    await secondPhone.saveFavorites(phone.app.cloudUserId!, [film]);
+    await phone.syncNow();
+    expect(phone.syncError, isNull);
+    expect((await secondPhone.favoriteTimes())['m1'], greaterThan(0));
+    await phone.signOut();
+    await phone.signIn(name, 'sync-test-2026');
+    expect((await secondPhone.favoriteTimes())['m1'], lessThan(0));
+    expect((await secondTv.favoriteTimes())['m1'], lessThan(0));
+    expect(tv.syncError, isNull);
+    expect(phone.syncError, isNull);
   }, skip: url == null ? 'set MAOKAI_SERVER_TEST_URL to run' : false);
 }

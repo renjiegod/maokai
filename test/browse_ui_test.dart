@@ -3,11 +3,13 @@ import 'dart:typed_data';
 import 'package:dio/dio.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:maokai/cloud/library_sync.dart';
 import 'package:maokai/diagnostics.dart';
 import 'package:maokai/emby/emby.dart';
 import 'package:maokai/ui/app.dart';
 import 'package:maokai/ui/app_controller.dart';
 import 'package:maokai/ui/client_preferences.dart';
+import 'package:maokai/ui/favorites_view.dart';
 import 'package:maokai/ui/library_views.dart';
 import 'package:maokai/ui/navigation.dart';
 import 'package:maokai/ui/search_view.dart';
@@ -57,6 +59,18 @@ class _Api extends EmbyApi {
   EmbyPage Function(EmbyAccount account, EmbyQuery query)? onBrowse;
   List<EmbyItem> peopleResults = const [];
   final hidden = <String>[];
+  final peopleAccounts = <String>[];
+  final detailAccounts = <String>[];
+  final embyEdits = <String>[];
+
+  @override
+  Future<void> setFavorite(
+    EmbyAccount account,
+    String itemId,
+    bool favorite,
+  ) async {
+    embyEdits.add(itemId);
+  }
 
   @override
   Future<List<EmbyItem>> resume(
@@ -113,7 +127,10 @@ class _Api extends EmbyApi {
     int startIndex = 0,
     int limit = 24,
     CancelToken? cancelToken,
-  }) async => peopleResults;
+  }) async {
+    peopleAccounts.add(account.key);
+    return peopleResults;
+  }
 
   @override
   Future<List<EmbyItem>> genres(
@@ -143,9 +160,12 @@ class _Api extends EmbyApi {
     EmbyAccount account,
     String itemId, {
     CancelToken? cancelToken,
-  }) async => itemId.startsWith('p')
-      ? EmbyItem(id: itemId, name: '诺兰', type: 'Person')
-      : _movie(itemId, '沙丘', year: 2021);
+  }) async {
+    detailAccounts.add(account.key);
+    return itemId.startsWith('p')
+        ? EmbyItem(id: itemId, name: '诺兰', type: 'Person')
+        : _movie(itemId, '沙丘', year: 2021);
+  }
 
   @override
   Future<List<EmbyItem>> similar(
@@ -571,9 +591,13 @@ void main() {
     await tester.tap(find.text('搜索').first);
     await tester.pumpAndSettle();
 
-    await tester.tap(find.text('所有服务器'));
-    await tester.pumpAndSettle();
-    expect(find.text('参与搜索的服务器'), findsOneWidget);
+    expect(
+      tester
+          .widget<FilterChip>(find.widgetWithText(FilterChip, '全部 Emby 账号'))
+          .selected,
+      isTrue,
+    );
+    expect(find.text('参与搜索的账号'), findsOneWidget);
     await tester.enterText(find.byType(TextField), '沙丘');
     await tester.testTextInput.receiveAction(TextInputAction.search);
     await tester.pumpAndSettle();
@@ -632,4 +656,236 @@ void main() {
     expect(history.sortBy, ['DatePlayed']);
     expect(history.descending, isTrue);
   });
+
+  testWidgets(
+    'search defaults to both logins on one server and reapplies the picker',
+    (tester) async {
+      _desktop(tester);
+      final other = _account('home', user: 'family');
+      final api = _Api()
+        ..onBrowse = (a, query) => EmbyPage([
+          if (query.searchTerm != null) _movie('7', '匹配 ${a.userName}'),
+        ]);
+      api.peopleResults = [
+        const EmbyItem(id: 'p1', type: 'Person', name: '演员甲'),
+      ];
+      final controller = _controller(api, accounts: [home, other]);
+      addTearDown(controller.dispose);
+      await _pumpPage(
+        tester,
+        controller,
+        (scope) => Scaffold(body: SearchView(scope: scope, revision: 0)),
+      );
+      await tester.enterText(find.byType(TextField), '匹配');
+      await tester.testTextInput.receiveAction(TextInputAction.search);
+      await tester.pumpAndSettle();
+      expect(find.text('匹配 user'), findsOneWidget);
+      expect(find.text('匹配 family'), findsOneWidget);
+      await tester.tap(find.widgetWithText(ChoiceChip, '演员'));
+      await tester.pumpAndSettle();
+      expect(api.peopleAccounts, unorderedEquals([home.key, other.key]));
+      expect(find.text('演员甲'), findsNWidgets(2));
+      await tester.tap(find.widgetWithText(ChoiceChip, '电影'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.widgetWithText(FilterChip, '家庭影院 · user'));
+      await tester.pumpAndSettle();
+      expect(find.text('匹配 user'), findsNothing);
+      expect(find.text('匹配 family'), findsOneWidget);
+      await tester.tap(find.widgetWithText(FilterChip, '全部 Emby 账号'));
+      await tester.pumpAndSettle();
+      expect(find.text('匹配 user'), findsOneWidget);
+      expect(find.text('匹配 family'), findsNothing);
+      expect(api.browsed.last.account.key, home.key);
+    },
+  );
+
+  testWidgets(
+    'phone search leaves room for results and can expand the account picker',
+    (tester) async {
+      _desktop(tester);
+      tester.view.physicalSize = const Size(360, 720);
+      final api = _Api()
+        ..onBrowse = (a, q) =>
+            EmbyPage([if (q.searchTerm != null) _movie('1', a.serverName)]);
+      final controller = _controller(api, accounts: [home, friend]);
+      addTearDown(controller.dispose);
+      await _pumpPage(
+        tester,
+        controller,
+        (scope) => Scaffold(body: SearchView(scope: scope, revision: 0)),
+      );
+      await tester.enterText(find.byType(TextField), '影片');
+      await tester.testTextInput.receiveAction(TextInputAction.search);
+      await tester.pumpAndSettle();
+      final options = find.text('已选 2 个账号 · 匹配优先');
+      expect(options, findsOneWidget);
+      expect(find.byType(MediaCard), findsNWidgets(2));
+      await tester.tap(options);
+      await tester.pumpAndSettle();
+      await tester.tap(find.widgetWithText(FilterChip, '家庭影院'));
+      await tester.pumpAndSettle();
+      expect(find.text('已选 1 个账号 · 匹配优先'), findsOneWidget);
+      expect(find.byType(MediaCard), findsOneWidget);
+      tester.view.physicalSize = const Size(360, 220);
+      await tester.pumpAndSettle();
+      expect(find.byType(TextField), findsOneWidget);
+      expect(tester.takeException(), isNull);
+    },
+  );
+
+  testWidgets(
+    'personal favorites merge by title, isolate IDs and open with the selected login',
+    (tester) async {
+      _desktop(tester);
+      final api = _Api()
+        ..onBrowse = (a, q) => EmbyPage([
+          if (q.ids.contains('7')) _movie('7', a == home ? '本地电影' : '朋友电影'),
+          if (q.ids.contains('8'))
+            _movie('8', '共同收藏', providers: const {'tmdb': '89'}),
+          _movie('9', '其他人的收藏'),
+        ]);
+      final controller = _controller(api, accounts: [home, friend])
+        ..cloudUserId = 1;
+      addTearDown(controller.dispose);
+      final first = controller.activityFor(home.key);
+      final second = controller.activityFor(friend.key);
+      await first.apply(
+        1,
+        const LibraryState(favorites: {'7': 1, '8': 3, '9': -5}),
+      );
+      await second.apply(1, const LibraryState(favorites: {'7': 2, '8': 4}));
+      await _pumpPage(
+        tester,
+        controller,
+        (scope) => Scaffold(body: FavoritesView(scope: scope, revision: 0)),
+      );
+      expect(find.text('共 3 部'), findsOneWidget);
+      expect(find.text('共同收藏'), findsOneWidget);
+      expect(find.text('其他人的收藏'), findsNothing);
+      expect(api.browsed.every((call) => call.query.filters.isEmpty), isTrue);
+      expect(
+        tester.getCenter(find.text('共同收藏')).dx,
+        lessThan(tester.getCenter(find.text('朋友电影')).dx),
+      );
+      expect(
+        tester.getCenter(find.text('朋友电影')).dx,
+        lessThan(tester.getCenter(find.text('本地电影')).dx),
+      );
+      await tester.tap(find.text('共同收藏'));
+      await tester.pumpAndSettle();
+      await tester.tap(
+        find.descendant(
+          of: find.byType(SimpleDialog),
+          matching: find.text('朋友的服务器'),
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(api.detailAccounts.last, friend.key);
+      expect(controller.account, home);
+      expect(find.widgetWithText(OutlinedButton, '已收藏'), findsOneWidget);
+      await tester.tap(find.widgetWithText(OutlinedButton, '已收藏'));
+      await tester.pumpAndSettle();
+      expect((await second.favoriteTimes())['8'], lessThan(0));
+      expect((await first.favoriteTimes())['8'], 3);
+      expect(api.embyEdits, isEmpty);
+      await tester.pageBack();
+      await tester.pumpAndSettle();
+      expect(find.text('2 个服务器'), findsNothing);
+      expect(find.text('共同收藏'), findsOneWidget);
+      controller.cloudUserId = 2;
+      await tester.pumpAndSettle();
+      expect(find.byType(MediaCard), findsNothing);
+      expect(find.text('收藏列表为空'), findsOneWidget);
+      controller.cloudUserId = 1;
+      await tester.pumpAndSettle();
+      expect(find.text('共 3 部'), findsOneWidget);
+      await tester.tap(find.text('全部 Emby 账号'));
+      await tester.pumpAndSettle();
+      await tester.tap(
+        find.descendant(
+          of: find.byType(SimpleDialog),
+          matching: find.text('朋友的服务器'),
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(find.text('朋友电影'), findsOneWidget);
+      expect(find.text('本地电影'), findsNothing);
+      await tester.tap(find.text('观看记录'));
+      await tester.pumpAndSettle();
+      expect(api.browsed.last.account, home);
+      expect(api.browsed.last.query.filters, {'IsPlayed'});
+    },
+  );
+
+  testWidgets(
+    'an unavailable source can retry independently and remote removals refresh',
+    (tester) async {
+      _desktop(tester);
+      var offline = true;
+      final api = _Api()
+        ..onBrowse = (account, query) {
+          if (account == friend && offline) {
+            throw const EmbyException(EmbyErrorKind.timeout, '响应超时');
+          }
+          return EmbyPage([_movie('1', '影片 ${account.serverId}')]);
+        };
+      final controller = _controller(api, accounts: [home, friend])
+        ..cloudUserId = 8;
+      addTearDown(controller.dispose);
+      for (final a in controller.accounts) {
+        await controller
+            .activityFor(a.key)
+            .apply(8, const LibraryState(favorites: {'1': 1}));
+      }
+      await _pumpPage(
+        tester,
+        controller,
+        (scope) => Scaffold(body: FavoritesView(scope: scope, revision: 0)),
+      );
+      expect(find.text('影片 home'), findsOneWidget);
+      expect(find.text('影片 friend'), findsNothing);
+      offline = false;
+      await tester.tap(find.textContaining('加载失败，重试'));
+      await tester.pumpAndSettle();
+      expect(find.text('影片 friend'), findsOneWidget);
+      expect(api.browsed.where((call) => call.account == home), hasLength(1));
+      await controller
+          .activityFor(friend.key)
+          .apply(8, const LibraryState(favorites: {'1': -2}));
+      await tester.pumpAndSettle();
+      expect(find.text('影片 friend'), findsNothing);
+      expect(find.text('影片 home'), findsOneWidget);
+    },
+  );
+
+  testWidgets(
+    'import is explicit and never revives removals on a narrow screen',
+    (tester) async {
+      _desktop(tester);
+      tester.view.physicalSize = const Size(360, 740);
+      final api = _Api()
+        ..onBrowse = (account, query) =>
+            EmbyPage([_movie('1', '新收藏'), _movie('2', '已取消')]);
+      final controller = _controller(api)..cloudUserId = 1;
+      addTearDown(controller.dispose);
+      await controller
+          .activityFor(home.key)
+          .apply(1, const LibraryState(favorites: {'2': -12}));
+      await _pumpPage(
+        tester,
+        controller,
+        (scope) => Scaffold(body: FavoritesView(scope: scope, revision: 0)),
+      );
+      expect(api.browsed, isEmpty);
+      await tester.tap(find.text('从 Emby 导入'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('家庭影院'));
+      await tester.pumpAndSettle();
+      expect(api.browsed.first.query.filters, {'IsFavorite'});
+      expect(api.browsed.last.query.ids, ['1']);
+      expect(find.text('新收藏'), findsOneWidget);
+      expect(find.text('已取消'), findsNothing);
+      expect(api.embyEdits, isEmpty);
+    },
+  );
 }
