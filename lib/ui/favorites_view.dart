@@ -39,7 +39,7 @@ const _favoriteSorts = [
   randomSort,
 ];
 
-const _historySorts = [
+const _playedSorts = [
   SortChoice('播放时间', ['DatePlayed'], descendingFirst: true),
   nameSort,
 ];
@@ -56,7 +56,7 @@ class FavoritesView extends StatefulWidget {
 }
 
 class _FavoritesViewState extends State<FavoritesView> {
-  bool _history = false;
+  bool _showPlayed = false;
   FavoriteKind _kind = FavoriteKind.all;
   int _revision = 0;
 
@@ -178,109 +178,134 @@ class _FavoritesViewState extends State<FavoritesView> {
 
   Widget _content(BuildContext context) {
     final gutter = pageGutter(context, _scope.television);
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.stretch,
-      children: [
-        Padding(
-          padding: EdgeInsets.fromLTRB(gutter, 22, gutter, 4),
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              PageHeading(
-                title: '收藏',
-                action: Row(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    if (!_history && _scope.controller.cloudUserId != null)
-                      TextButton.icon(
-                        onPressed: _importing == null ? _import : null,
-                        icon: const Icon(Icons.download_outlined, size: 18),
-                        label: Text(_importing == null ? '从 Emby 导入' : '导入中…'),
-                      ),
-                    IconButton(
-                      tooltip: '刷新',
-                      onPressed: () => setState(() => _revision++),
-                      icon: const Icon(Icons.refresh_rounded),
-                    ),
-                  ],
-                ),
-              ),
-              const SizedBox(height: 14),
-              FocusTraversalGroup(
-                child: Wrap(
-                  spacing: 8,
-                  runSpacing: 8,
-                  children: [
-                    ChoiceChip(
-                      autofocus: _scope.television,
-                      showCheckmark: false,
-                      avatar: const Icon(Icons.bookmark_outline_rounded),
-                      label: const Text('我的收藏'),
-                      selected: !_history,
-                      onSelected: (_) => setState(() => _history = false),
-                    ),
-                    ChoiceChip(
-                      showCheckmark: false,
-                      avatar: const Icon(Icons.history_rounded),
-                      label: const Text('观看记录'),
-                      selected: _history,
-                      onSelected: (_) => setState(() => _history = true),
-                    ),
-                    if (_history)
-                      ActionChip(
-                        avatar: const Icon(Icons.calendar_month_outlined),
-                        label: const Text('按天查看'),
-                        onPressed: () => openWatchHistory(context, _scope),
-                      ),
-                  ],
-                ),
-              ),
-              if (!_history) ...[
-                const SizedBox(height: 10),
-                FocusTraversalGroup(
-                  child: Wrap(
-                    spacing: 8,
-                    runSpacing: 8,
-                    children: [
-                      for (final kind in FavoriteKind.values)
-                        ChoiceChip(
-                          label: Text(kind.label),
-                          selected: _kind == kind,
-                          onSelected: (_) => setState(() => _kind = kind),
-                        ),
-                      if (_accounts.length > 1)
-                        OutlinedButton.icon(
-                          onPressed: _pickSource,
-                          icon: const Icon(Icons.dns_outlined, size: 18),
-                          label: Text(
-                            _source == null
-                                ? '全部 Emby 账号'
-                                : serverLabel(_source!, _accounts),
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                          ),
-                        ),
-                    ],
-                  ),
-                ),
-              ],
-            ],
+    return LayoutBuilder(
+      builder: (context, bounds) {
+        final short = bounds.maxHeight < 400;
+        final buttons = <Widget>[
+          ChoiceChip(
+            autofocus: _scope.television,
+            showCheckmark: false,
+            avatar: const Icon(Icons.bookmark_outline_rounded),
+            label: const Text('我的收藏'),
+            selected: !_showPlayed,
+            onSelected: (_) => setState(() => _showPlayed = false),
           ),
-        ),
-        Expanded(child: _body()),
-      ],
+          ChoiceChip(
+            showCheckmark: false,
+            avatar: const Icon(Icons.check_circle_outline_rounded),
+            label: const Text('Emby 已看'),
+            selected: _showPlayed,
+            onSelected: (_) => setState(() => _showPlayed = true),
+          ),
+          if (!_showPlayed && _scope.controller.cloudUserId != null)
+            TextButton.icon(
+              onPressed: _importing == null ? _import : null,
+              icon: const Icon(Icons.download_outlined, size: 18),
+              label: Text(_importing == null ? '从 Emby 导入' : '导入中…'),
+            ),
+        ];
+        final filters = <Widget>[
+          if (!_showPlayed) ...[
+            for (final kind in FavoriteKind.values)
+              ChoiceChip(
+                label: Text(kind.label),
+                selected: _kind == kind,
+                onSelected: (_) => setState(() => _kind = kind),
+              ),
+            if (_accounts.length > 1)
+              OutlinedButton.icon(
+                onPressed: _pickSource,
+                icon: const Icon(Icons.dns_outlined, size: 18),
+                label: Text(
+                  _source == null
+                      ? '全部 Emby 账号'
+                      : serverLabel(_source!, _accounts),
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                ),
+              ),
+          ],
+        ];
+        // On short windows the controls share one horizontal strip so they
+        // can't push the catalog out of view. Keep TV controls in focus order.
+        Widget controls(List<Widget> children, {bool scroll = false}) {
+          final group = Wrap(spacing: 8, runSpacing: 8, children: children);
+          return FocusTraversalGroup(
+            child: scroll
+                ? SingleChildScrollView(
+                    scrollDirection: Axis.horizontal,
+                    child: group,
+                  )
+                : group,
+          );
+        }
+
+        return Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            Padding(
+              padding: EdgeInsets.fromLTRB(gutter, short ? 6 : 18, gutter, 4),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  _heading(context),
+                  SizedBox(height: short ? 4 : 12),
+                  if (short)
+                    controls([...buttons, ...filters], scroll: true)
+                  else ...[
+                    controls(buttons),
+                    if (filters.isNotEmpty) ...[
+                      const SizedBox(height: 8),
+                      controls(
+                        filters,
+                        scroll: bounds.maxWidth < 700 && !_scope.television,
+                      ),
+                    ],
+                  ],
+                ],
+              ),
+            ),
+            Expanded(child: _body()),
+          ],
+        );
+      },
     );
   }
 
+  Widget _heading(BuildContext context) => PageHeading(
+    title: '收藏',
+    action: Row(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        OutlinedButton.icon(
+          onPressed: () => openWatchHistory(context, _scope),
+          style: OutlinedButton.styleFrom(
+            shape: const StadiumBorder(),
+            minimumSize: const Size(48, 42),
+            padding: const EdgeInsets.symmetric(horizontal: 14),
+          ),
+          icon: const Icon(Icons.history_rounded, size: 19),
+          label: const Text('观看历史'),
+        ),
+        const SizedBox(width: 6),
+        IconButton(
+          tooltip: '刷新',
+          onPressed: () => setState(() => _revision++),
+          icon: const Icon(Icons.refresh_rounded),
+        ),
+      ],
+    ),
+  );
+
   Widget _body() {
-    if (_history) {
+    if (_showPlayed) {
       return QueryCatalog(
-        key: const ValueKey('history'),
+        key: const ValueKey('emby-played'),
         api: _scope.api,
         account: _scope.account,
         television: _scope.television,
         revision: _combinedRevision,
-        sorts: _historySorts,
+        sorts: _playedSorts,
         filterable: false,
         emptyTitle: '还没有看过的内容',
         query: const EmbyQuery(

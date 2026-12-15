@@ -178,7 +178,7 @@ VoidCallback useTelevisionFocusHighlights() {
   };
 }
 
-/// Compact controls over a backdrop, with enough contrast on light artwork.
+/// A group of related controls in the desktop navigation row.
 class BrowseBar extends StatelessWidget {
   const BrowseBar({super.key, required this.children});
 
@@ -186,8 +186,8 @@ class BrowseBar extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) => Material(
-    color: const Color(0xD9121A20),
-    shape: const StadiumBorder(side: BorderSide(color: Color(0x52FFFFFF))),
+    color: MaokaiColors.panel,
+    shape: const StadiumBorder(side: BorderSide(color: MaokaiColors.border)),
     child: Padding(
       padding: const EdgeInsets.all(4),
       child: Row(mainAxisSize: MainAxisSize.min, children: children),

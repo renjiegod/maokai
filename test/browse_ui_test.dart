@@ -655,7 +655,7 @@ void main() {
     await tester.pumpAndSettle();
     expect(api.browsed.last.query.includeTypes, ['Series']);
 
-    await tester.tap(find.text('观看记录'));
+    await tester.tap(find.text('Emby 已看'));
     await tester.pumpAndSettle();
     final history = api.browsed.last.query;
     expect(history.filters, {'IsPlayed'});
@@ -816,7 +816,7 @@ void main() {
       await tester.pumpAndSettle();
       expect(find.text('朋友电影'), findsOneWidget);
       expect(find.text('本地电影'), findsNothing);
-      await tester.tap(find.text('观看记录'));
+      await tester.tap(find.text('Emby 已看'));
       await tester.pumpAndSettle();
       expect(api.browsed.last.account, home);
       expect(api.browsed.last.query.filters, {'IsPlayed'});

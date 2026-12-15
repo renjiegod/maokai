@@ -160,7 +160,7 @@ void main() {
     expect(played, hasLength(2));
     expect(api.randomRequest, containsPair('IncludeItemTypes', 'Episode'));
 
-    await tester.tap(find.text('观看记录'));
+    await tester.tap(find.text('Emby 已看'));
     await tester.pumpAndSettle();
     expect(find.text('随机播放'), findsNothing);
   });

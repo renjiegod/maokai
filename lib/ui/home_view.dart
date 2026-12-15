@@ -15,7 +15,6 @@ import 'media_widgets.dart';
 import 'navigation.dart';
 import 'theme.dart';
 import 'widgets.dart';
-import 'watch_history_page.dart';
 
 /// Library types whose newest titles get a row on the home page.
 const _videoLibraries = {'movies', 'tvshows', 'mixed', 'homevideos', null};
@@ -329,55 +328,37 @@ class _HomeViewState extends State<HomeView> {
   @override
   Widget build(BuildContext context) {
     final gutter = pageGutter(context, _scope.television);
-    final controls = BrowseBar(
-      children: [
-        TextButton.icon(
-          onPressed: () => openWatchHistory(context, _scope),
-          icon: const Icon(Icons.history_rounded, size: 20),
-          label: const Text('观看历史'),
-        ),
-        IconButton(
-          onPressed: _refresh,
-          icon: const Icon(Icons.refresh_rounded, size: 20),
-          tooltip: '刷新首页',
-        ),
-      ],
+    final refresh = IconButton(
+      onPressed: _refresh,
+      icon: const Icon(Icons.refresh_rounded, size: 21),
+      tooltip: '刷新首页',
     );
     final header = Padding(
-      padding: EdgeInsets.fromLTRB(gutter, 12, gutter, 8),
+      padding: EdgeInsets.symmetric(horizontal: gutter, vertical: 4),
       child: Row(
         children: [
+          const Icon(
+            Icons.play_circle_fill_rounded,
+            color: MaokaiColors.accent,
+            size: 24,
+          ),
+          const SizedBox(width: 9),
           Expanded(
             child: Text(
               _account.serverName,
               maxLines: 1,
               overflow: TextOverflow.ellipsis,
-              style: const TextStyle(
-                fontSize: 16,
-                fontWeight: FontWeight.w700,
-                shadows: [Shadow(blurRadius: 8, color: Colors.black)],
-              ),
+              style: Theme.of(context).textTheme.titleMedium
+                  ?.copyWith(fontWeight: FontWeight.w600),
             ),
           ),
-          const SizedBox(width: 8),
-          ConstrainedBox(
-            constraints: BoxConstraints(
-              maxWidth: MediaQuery.sizeOf(context).width * .65,
-            ),
-            child: FittedBox(
-              fit: BoxFit.scaleDown,
-              child: _scope.television
-                  ? FocusTraversalGroup(
-                      policy: LineTraversalPolicy(startOfLine: true),
-                      child: ControlRow(
-                        leftTarget: TvRailScope.maybeOf(context)
-                            ?.activeNavFocus,
-                        child: controls,
-                      ),
-                    )
-                  : controls,
-            ),
-          ),
+          if (_scope.television)
+            ControlRow(
+              leftTarget: TvRailScope.maybeOf(context)?.activeNavFocus,
+              child: refresh,
+            )
+          else
+            refresh,
         ],
       ),
     );
@@ -390,10 +371,7 @@ class _HomeViewState extends State<HomeView> {
             builder: (context, views) => views.hasError
                 ? Column(
                     children: [
-                      if (!widget.desktopHeader)
-                        header
-                      else
-                        const SizedBox(height: 80),
+                      if (!widget.desktopHeader) header,
                       Expanded(
                         child: Center(
                           child: SingleChildScrollView(
@@ -427,46 +405,42 @@ class _HomeViewState extends State<HomeView> {
             padding: const EdgeInsets.only(bottom: 34),
             physics: const AlwaysScrollableScrollPhysics(),
             children: [
-              Stack(
-                children: [
-                  FutureBuilder<List<List<EmbyItem>>>(
-                    future: Future.wait([
-                      _resume.catchError((Object _) => <EmbyItem>[]),
-                      _latest.catchError((Object _) => <EmbyItem>[]),
-                    ]),
-                    builder: (context, snapshot) {
-                      final rows = snapshot.data;
-                      if (rows == null) {
-                        return const SizedBox(
-                          height: 280,
-                          child: Center(
-                            child: CircularProgressIndicator(
-                              semanticsLabel: '载入首页',
-                            ),
-                          ),
-                        );
-                      }
-                      final seen = <String>{};
-                      final featured = [
-                        ...rows[0].take(3),
-                        ...rows[1],
-                      ].where((item) => seen.add(item.id)).take(5).toList();
-                      if (featured.isEmpty) return const SizedBox(height: 88);
-                      final resumeIds = rows[0].map((item) => item.id).toSet();
-                      return Padding(
-                        padding: const EdgeInsets.only(bottom: 18),
-                        child: _HeroCarousel(
-                          scope: _scope,
-                          items: featured,
-                          resumeIds: resumeIds,
-                          onOpen: (item) => openItem(context, _scope, item),
-                          onPlay: widget.onPlay,
+              if (!widget.desktopHeader) header,
+              FutureBuilder<List<List<EmbyItem>>>(
+                future: Future.wait([
+                  _resume.catchError((Object _) => <EmbyItem>[]),
+                  _latest.catchError((Object _) => <EmbyItem>[]),
+                ]),
+                builder: (context, snapshot) {
+                  final rows = snapshot.data;
+                  if (rows == null) {
+                    return const SizedBox(
+                      height: 280,
+                      child: Center(
+                        child: CircularProgressIndicator(
+                          semanticsLabel: '载入首页',
                         ),
-                      );
-                    },
-                  ),
-                  if (!widget.desktopHeader) header,
-                ],
+                      ),
+                    );
+                  }
+                  final seen = <String>{};
+                  final featured = [
+                    ...rows[0].take(3),
+                    ...rows[1],
+                  ].where((item) => seen.add(item.id)).take(5).toList();
+                  if (featured.isEmpty) return const SizedBox.shrink();
+                  final resumeIds = rows[0].map((item) => item.id).toSet();
+                  return Padding(
+                    padding: const EdgeInsets.only(bottom: 18),
+                    child: _HeroCarousel(
+                      scope: _scope,
+                      items: featured,
+                      resumeIds: resumeIds,
+                      onOpen: (item) => openItem(context, _scope, item),
+                      onPlay: widget.onPlay,
+                    ),
+                  );
+                },
               ),
               ...<Widget>[
                 _row<List<EmbyItem>>(
@@ -861,11 +835,12 @@ class _HeroCarouselState extends State<_HeroCarousel> {
                 builder: (context, bounds) {
                   final wide = bounds.maxWidth >= 650;
                   final screen = MediaQuery.sizeOf(context);
+                  // Leave the first shelf in sight below the navigation row.
                   final height = television
-                      ? 376.0
+                      ? 320.0
                       : wide
-                      ? (screen.height * .63).clamp(400.0, 680.0)
-                      : (screen.height * .54).clamp(380.0, 520.0);
+                      ? (screen.height * .56).clamp(336.0, 620.0)
+                      : (screen.height * .48).clamp(312.0, 468.0);
                   return SizedBox(
                     height: height,
                     child: Stack(
@@ -1133,7 +1108,7 @@ class _MediaHero extends StatelessWidget {
           Positioned(
             left: gutter,
             bottom: wide ? 24 : 38,
-            top: 80,
+            top: 24,
             width: wide ? bounds.maxWidth * .62 : bounds.maxWidth - gutter * 2,
             child: FittedBox(
               fit: BoxFit.scaleDown,

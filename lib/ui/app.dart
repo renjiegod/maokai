@@ -33,7 +33,6 @@ import 'settings_view.dart';
 import 'theme.dart';
 import 'update_view.dart';
 import 'widgets.dart';
-import 'watch_history_page.dart';
 
 class MaokaiApp extends ConsumerStatefulWidget {
   const MaokaiApp({super.key, this.television = appFlavor == 'tv'});
@@ -523,18 +522,6 @@ class _LibraryShellState extends State<_LibraryShell> {
         child: FocusScope(node: _contentFocus, child: pages),
       );
     }
-    if (_desktopHeader) {
-      pages = Stack(
-        fit: StackFit.expand,
-        children: [
-          Padding(
-            padding: EdgeInsets.only(top: _section == 0 ? 0 : 76),
-            child: pages,
-          ),
-          Positioned(left: 0, right: 0, top: 0, child: _desktopNavigation()),
-        ],
-      );
-    }
     final scaffold = Scaffold(
       body: SafeArea(
         bottom: wide,
@@ -546,6 +533,7 @@ class _LibraryShellState extends State<_LibraryShell> {
               child: Column(
                 children: [
                   if (!_television) const UpdateEntry(noticeOnly: true),
+                  if (_desktopHeader) _desktopNavigation(),
                   Expanded(child: pages),
                 ],
               ),
@@ -592,7 +580,7 @@ class _LibraryShellState extends State<_LibraryShell> {
   Widget _desktopNavigation() {
     final gutter = pageGutter(context, false);
     return Padding(
-      padding: EdgeInsets.fromLTRB(gutter, 14, gutter, 8),
+      padding: EdgeInsets.symmetric(horizontal: gutter, vertical: 8),
       child: Row(
         children: [
           Expanded(
@@ -631,18 +619,14 @@ class _LibraryShellState extends State<_LibraryShell> {
           const SizedBox(width: 16),
           BrowseBar(
             children: [
-              TextButton.icon(
-                icon: const Icon(Icons.history_rounded, size: 20),
-                label: const Text('观看历史'),
-                onPressed: () => openWatchHistory(context, _scope),
-              ),
-              if (_section == 0)
+              if (_section == 0) ...[
                 IconButton(
                   tooltip: '刷新首页',
                   onPressed: _refreshActivity,
                   icon: const Icon(Icons.refresh_rounded, size: 20),
                 ),
-              const SizedBox(height: 20, child: VerticalDivider(width: 14)),
+                const SizedBox(height: 20, child: VerticalDivider(width: 14)),
+              ],
               ListenableBuilder(
                 listenable: globalProxy,
                 builder: (context, _) {
