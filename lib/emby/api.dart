@@ -1591,7 +1591,7 @@ class EmbyApi {
     final id = Uri.encodeComponent(account?.deviceId ?? deviceId ?? 'unknown');
     final version = const String.fromEnvironment(
       'APP_VERSION',
-      defaultValue: '0.25.2',
+      defaultValue: '0.26.0',
     );
     return {
       'X-Emby-Authorization':
