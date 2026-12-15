@@ -1,3 +1,4 @@
+import 'dart:convert';
 import 'dart:io';
 
 import 'package:drift/drift.dart';
@@ -9,6 +10,7 @@ import 'package:uuid/uuid.dart';
 
 import '../security/credential_store.dart';
 import 'models.dart';
+import 'watch_history.dart';
 
 class EmbyStore {
   EmbyStore({QueryExecutor? executor, FlutterSecureStorage? secureStorage})
@@ -398,6 +400,100 @@ class EmbyStore {
         await _secrets.delete(key: _proxyKey(account.serverId, route.key));
       });
 
+  Future<void> saveWatchEntry(EmbyAccount account, WatchEntry entry) =>
+      _queued(() => _writeWatchEntry(account, entry));
+
+  Future<void> _writeWatchEntry(EmbyAccount account, WatchEntry entry) =>
+      _database.customStatement(
+        '''
+        INSERT INTO watch_history (server_id, user_id, day, item_id, watched_at, snapshot)
+        SELECT server_id, user_id, ?, ?, ?, ? FROM emby_accounts
+        WHERE server_id = ? AND user_id = ?
+        ON CONFLICT (server_id, user_id, day, item_id)
+        ${entry.imported ? 'DO NOTHING' : 'DO UPDATE SET watched_at = excluded.watched_at, snapshot = excluded.snapshot'}
+      ''',
+        [
+          entry.day,
+          entry.item.id,
+          entry.watchedAt.toLocal().toIso8601String(),
+          jsonEncode(entry.toJson()),
+          account.serverId,
+          account.userId,
+        ],
+      );
+
+  Future<int> importWatchHistory(EmbyAccount account, List<EmbyItem> items) =>
+      _queued(
+        () => _database.transaction(() async {
+          var added = 0;
+          for (final entry in serverWatchEntries(items, DateTime.now())) {
+            await _writeWatchEntry(account, entry);
+            added +=
+                (await _database
+                        .customSelect('SELECT changes() AS n')
+                        .getSingle())
+                    .read<int>('n');
+          }
+          return added;
+        }),
+      );
+
+  /// The calendar index stays small even for years of playback.
+  Future<List<String>> watchDays(EmbyAccount account) => _queued(() async {
+    final days = await _database
+        .customSelect(
+          '''
+      SELECT DISTINCT day FROM watch_history
+      WHERE server_id = ? AND user_id = ? ORDER BY day DESC
+    ''',
+          variables: [Variable(account.serverId), Variable(account.userId)],
+        )
+        .get();
+    return [for (final row in days) row.read<String>('day')];
+  });
+
+  Future<List<WatchEntry>> watchHistory(
+    EmbyAccount account, {
+    required String from,
+    required String through,
+  }) => _queued(() async {
+    final rows = await _database
+        .customSelect(
+          '''
+      SELECT watched_at, snapshot FROM watch_history
+      WHERE server_id = ? AND user_id = ? AND day BETWEEN ? AND ?
+      ORDER BY day DESC, watched_at DESC, item_id
+    ''',
+          variables: [
+            Variable(account.serverId),
+            Variable(account.userId),
+            Variable(from),
+            Variable(through),
+          ],
+        )
+        .get();
+    return [
+      for (final row in rows)
+        WatchEntry.fromJson(
+          DateTime.parse(row.read<String>('watched_at')),
+          jsonDecode(row.read<String>('snapshot')) as Map<String, dynamic>,
+        ),
+    ];
+  });
+
+  Future<void> removeWatchHistory(EmbyAccount account, {WatchEntry? entry}) =>
+      _queued(
+        () => _database.customStatement(
+          'DELETE FROM watch_history WHERE server_id = ? AND user_id = ?'
+          "${entry == null ? '' : ' AND day = ? AND item_id = ?'}",
+          [
+            account.serverId,
+            account.userId,
+            if (entry != null) ...[entry.day, entry.item.id],
+          ],
+        ),
+      );
+
   Future<int?> resumePoint(EmbyAccount account, String itemId) =>
       _queued(() async {
         final row = await _database
@@ -563,7 +659,7 @@ class _EmbyDatabase extends GeneratedDatabase {
   _EmbyDatabase(super.executor);
 
   @override
-  int get schemaVersion => 3;
+  int get schemaVersion => 4;
 
   @override
   Iterable<TableInfo<Table, Object?>> get allTables => const [];
@@ -621,6 +717,7 @@ class _EmbyDatabase extends GeneratedDatabase {
       ''');
       await _createDownloadTables();
       await _createAccountSyncTable();
+      await _createWatchHistory();
     },
     onUpgrade: (_, from, _) async {
       if (from < 2) await _createDownloadTables();
@@ -636,8 +733,23 @@ class _EmbyDatabase extends GeneratedDatabase {
         );
         await _createAccountSyncTable();
       }
+      if (from < 4) await _createWatchHistory();
     },
   );
+
+  Future<void> _createWatchHistory() => customStatement('''
+    CREATE TABLE watch_history (
+      server_id TEXT NOT NULL,
+      user_id TEXT NOT NULL,
+      day TEXT NOT NULL,
+      item_id TEXT NOT NULL,
+      watched_at TEXT NOT NULL,
+      snapshot TEXT NOT NULL,
+      PRIMARY KEY (server_id, user_id, day, item_id),
+      FOREIGN KEY (server_id, user_id)
+        REFERENCES emby_accounts(server_id, user_id) ON DELETE CASCADE
+    )
+  ''');
 
   Future<void> _createAccountSyncTable() => customStatement('''
     CREATE TABLE emby_sync_removals (

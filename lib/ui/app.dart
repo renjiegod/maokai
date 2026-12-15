@@ -33,6 +33,7 @@ import 'settings_view.dart';
 import 'theme.dart';
 import 'update_view.dart';
 import 'widgets.dart';
+import 'watch_history_page.dart';
 
 class MaokaiApp extends ConsumerStatefulWidget {
   const MaokaiApp({super.key, this.television = appFlavor == 'tv'});
@@ -230,7 +231,8 @@ class _LibraryShellState extends State<_LibraryShell> {
   final _opened = <int>{0};
   final _storage = PageStorageBucket();
   late final _navNodes = [
-    for (final section in _sections) FocusNode(debugLabel: '${section.label}导航'),
+    for (final section in _sections)
+      FocusNode(debugLabel: '${section.label}导航'),
   ];
   final _railFocus = FocusScopeNode(debugLabel: '侧边导航栏');
   final _contentFocus = FocusScopeNode(debugLabel: '主内容区');
@@ -459,12 +461,16 @@ class _LibraryShellState extends State<_LibraryShell> {
     ),
   );
 
+  bool get _desktopHeader =>
+      !_television && MediaQuery.sizeOf(context).width >= 900;
+
   Widget _page(int index) => switch (index) {
     0 => HomeView(
       scope: _scope,
       revision: _revision,
       onPlay: _play,
       onLibrary: _openLibrary,
+      desktopHeader: _desktopHeader,
     ),
     1 => LibrariesView(
       api: _controller.api,
@@ -486,7 +492,7 @@ class _LibraryShellState extends State<_LibraryShell> {
 
   @override
   Widget build(BuildContext context) {
-    final wide = _television || MediaQuery.sizeOf(context).width >= 900;
+    final wide = _television || _desktopHeader;
     Widget pages = PageStorage(
       bucket: _storage,
       child: IndexedStack(
@@ -517,17 +523,29 @@ class _LibraryShellState extends State<_LibraryShell> {
         child: FocusScope(node: _contentFocus, child: pages),
       );
     }
+    if (_desktopHeader) {
+      pages = Stack(
+        fit: StackFit.expand,
+        children: [
+          Padding(
+            padding: EdgeInsets.only(top: _section == 0 ? 0 : 76),
+            child: pages,
+          ),
+          Positioned(left: 0, right: 0, top: 0, child: _desktopNavigation()),
+        ],
+      );
+    }
     final scaffold = Scaffold(
       body: SafeArea(
         bottom: wide,
         child: Row(
           children: [
-            if (wide) _navigation(),
-            if (wide) const VerticalDivider(width: 1, thickness: 1),
+            if (_television) _navigation(),
+            if (_television) const VerticalDivider(width: 1, thickness: 1),
             Expanded(
               child: Column(
                 children: [
-                  if (!wide) const UpdateEntry(noticeOnly: true),
+                  if (!_television) const UpdateEntry(noticeOnly: true),
                   Expanded(child: pages),
                 ],
               ),
@@ -535,7 +553,7 @@ class _LibraryShellState extends State<_LibraryShell> {
           ],
         ),
       ),
-      floatingActionButton: wide || _television
+      floatingActionButton: _television
           ? null
           : const Column(
               mainAxisSize: MainAxisSize.min,
@@ -571,17 +589,116 @@ class _LibraryShellState extends State<_LibraryShell> {
     );
   }
 
+  Widget _desktopNavigation() {
+    final gutter = pageGutter(context, false);
+    return Padding(
+      padding: EdgeInsets.fromLTRB(gutter, 14, gutter, 8),
+      child: Row(
+        children: [
+          Expanded(
+            child: FittedBox(
+              alignment: Alignment.centerLeft,
+              fit: BoxFit.scaleDown,
+              child: BrowseBar(
+                children: [
+                  const Padding(
+                    padding: EdgeInsets.only(left: 6, right: 8),
+                    child: Icon(
+                      Icons.play_circle_fill_rounded,
+                      color: MaokaiColors.accent,
+                      size: 26,
+                    ),
+                  ),
+                  for (final (i, section) in _sections.indexed)
+                    TextButton.icon(
+                      onPressed: () => _select(i),
+                      style: TextButton.styleFrom(
+                        minimumSize: const Size(80, 42),
+                        foregroundColor: _section == i
+                            ? MaokaiColors.accent
+                            : MaokaiColors.foreground,
+                        backgroundColor: _section == i
+                            ? const Color(0x26B4FCE2)
+                            : null,
+                      ),
+                      icon: Icon(section.icon, size: 18),
+                      label: Text(section.label),
+                    ),
+                ],
+              ),
+            ),
+          ),
+          const SizedBox(width: 16),
+          BrowseBar(
+            children: [
+              TextButton.icon(
+                icon: const Icon(Icons.history_rounded, size: 20),
+                label: const Text('观看历史'),
+                onPressed: () => openWatchHistory(context, _scope),
+              ),
+              if (_section == 0)
+                IconButton(
+                  tooltip: '刷新首页',
+                  onPressed: _refreshActivity,
+                  icon: const Icon(Icons.refresh_rounded, size: 20),
+                ),
+              const SizedBox(height: 20, child: VerticalDivider(width: 14)),
+              ListenableBuilder(
+                listenable: globalProxy,
+                builder: (context, _) {
+                  final route = globalProxy.active != null
+                      ? '全局代理'
+                      : _account.route.proxy == null
+                      ? '直连'
+                      : 'HTTP 代理';
+                  return Tooltip(
+                    message:
+                        '${_account.userName} · ${_account.serverName} · $route',
+                    child: TextButton(
+                      onPressed: () => _select(4),
+                      child: Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          CircleAvatar(
+                            radius: 13,
+                            backgroundColor: MaokaiColors.raised,
+                            child: Text(
+                              _account.userName.characters.firstOrNull
+                                      ?.toUpperCase() ??
+                                  'E',
+                            ),
+                          ),
+                          const SizedBox(width: 8),
+                          ConstrainedBox(
+                            constraints: const BoxConstraints(maxWidth: 110),
+                            child: Text(
+                              _account.serverName,
+                              overflow: TextOverflow.ellipsis,
+                              maxLines: 1,
+                              style: const TextStyle(
+                                color: MaokaiColors.foreground,
+                              ),
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                  );
+                },
+              ),
+            ],
+          ),
+        ],
+      ),
+    );
+  }
+
   Widget _navigation() => SizedBox(
-    width: _television ? 182 : 207,
+    width: 182,
     child: ColoredBox(
       color: MaokaiColors.panel,
       child: Padding(
-        padding: EdgeInsets.fromLTRB(
-          _television ? 14 : 19,
-          23,
-          _television ? 14 : 19,
-          20,
-        ),
+        padding: const EdgeInsets.fromLTRB(14, 23, 14, 20),
         child: FocusScope(
           node: _railFocus,
           child: FocusTraversalGroup(
@@ -696,8 +813,7 @@ class _LibraryShellState extends State<_LibraryShell> {
                     },
                   ),
                 ),
-                if (!_television) const DlnaCastShortcut(),
-                if (!_television) const RemoteShortcut(),
+
                 const UpdateEntry(noticeOnly: true),
                 const Divider(),
                 const SizedBox(height: 8),

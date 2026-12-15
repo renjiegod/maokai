@@ -1400,6 +1400,9 @@ class _Store extends Fake implements EmbyStore {
   Future<int?> resumePoint(EmbyAccount account, String itemId) async => null;
 
   @override
+  Future<void> saveWatchEntry(EmbyAccount account, WatchEntry entry) async {}
+
+  @override
   Future<void> saveResumePoint(
     EmbyAccount account,
     String itemId,

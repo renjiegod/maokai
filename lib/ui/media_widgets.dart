@@ -22,6 +22,7 @@ class ShelfHeader extends StatelessWidget {
   const ShelfHeader({
     super.key,
     required this.title,
+    this.count,
     this.subtitle,
     this.onMore,
     this.television = false,
@@ -29,6 +30,7 @@ class ShelfHeader extends StatelessWidget {
   });
 
   final String title;
+  final int? count;
   final String? subtitle;
   final VoidCallback? onMore;
   final bool television;
@@ -54,20 +56,35 @@ class ShelfHeader extends StatelessWidget {
     return Row(
       crossAxisAlignment: CrossAxisAlignment.center,
       children: [
-        Container(
-          width: 3.5,
-          height: subtitle != null ? 24 : 18,
-          margin: const EdgeInsets.only(right: 10),
-          decoration: BoxDecoration(
-            color: MaokaiColors.accent,
-            borderRadius: BorderRadius.circular(2),
-          ),
-        ),
         Expanded(
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              Text(title, style: Theme.of(context).textTheme.titleLarge),
+              Row(
+                crossAxisAlignment: CrossAxisAlignment.baseline,
+                textBaseline: TextBaseline.alphabetic,
+                children: [
+                  Flexible(
+                    child: Text(
+                      title,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: Theme.of(context).textTheme.titleLarge
+                          ?.copyWith(fontWeight: FontWeight.w700),
+                    ),
+                  ),
+                  if (count != null) ...[
+                    const SizedBox(width: 10),
+                    Text(
+                      '$count 项',
+                      style: const TextStyle(
+                        color: MaokaiColors.muted,
+                        fontSize: 12,
+                      ),
+                    ),
+                  ],
+                ],
+              ),
               if (subtitle != null)
                 Text(
                   subtitle!,
@@ -214,9 +231,19 @@ class _PosterShelfState extends State<PosterShelf> {
   @override
   Widget build(BuildContext context) {
     final television = widget.television;
+    final screen = MediaQuery.sizeOf(context).width;
+    final desktop = !television && screen >= 900;
     final width = widget.landscape
-        ? (television ? 276.0 : 244.0)
-        : (television ? 152.0 : 138.0);
+        ? (television
+              ? 276.0
+              : desktop
+              ? (screen * .222).clamp(244.0, 360.0)
+              : 244.0)
+        : (television
+              ? 152.0
+              : desktop
+              ? (screen * .139).clamp(138.0, 212.0)
+              : 138.0);
     final height = _shelfHeight(context, width);
     final artHeight = widget.landscape ? width * 9 / 16 : width * 1.5;
     final rail = television ? TvRailScope.maybeOf(context) : null;
@@ -235,7 +262,13 @@ class _PosterShelfState extends State<PosterShelf> {
           final index = widget.items.indexWhere((item) => item.id == key.value);
           return index < 0 ? null : index;
         },
-        separatorBuilder: (_, _) => SizedBox(width: television ? 12 : 10),
+        separatorBuilder: (_, _) => SizedBox(
+          width: desktop
+              ? 16
+              : television
+              ? 12
+              : 10,
+        ),
         itemBuilder: (context, index) {
           final item = widget.items[index];
           Widget card = SizedBox(
@@ -266,8 +299,7 @@ class _PosterShelfState extends State<PosterShelf> {
                         : () => widget.onMenu!(item),
                   ),
           );
-          if (television &&
-              (index == 0 || index == widget.items.length - 1)) {
+          if (television && (index == 0 || index == widget.items.length - 1)) {
             final isFirst = index == 0;
             final isLast = index == widget.items.length - 1;
             card = Focus(
@@ -352,6 +384,7 @@ class _PosterShelfState extends State<PosterShelf> {
         children: [
           ShelfHeader(
             title: widget.title,
+            count: widget.items.length,
             subtitle: widget.subtitle,
             onMore: widget.onMore,
             television: television,
@@ -410,6 +443,9 @@ class LandscapeCard extends StatefulWidget {
     this.autofocus = false,
     this.title,
     this.caption,
+    this.compact = false,
+    this.badge,
+    this.artwork,
     this.onMenu,
   });
 
@@ -424,6 +460,9 @@ class LandscapeCard extends StatefulWidget {
   /// Overrides the item name, e.g. with the series name for an episode.
   final String? title;
   final String? caption;
+  final bool compact;
+  final String? badge;
+  final Widget? artwork;
 
   @override
   State<LandscapeCard> createState() => _LandscapeCardState();
@@ -449,6 +488,124 @@ class _LandscapeCardState extends State<LandscapeCard> {
         (episode ? episodeLabel(item, withName: true) : mediaCaption(item));
     final hasProgress = progress > 0 && progress < 1 && !item.userData.played;
     final showPlayOverlay = item.isPlayable && (_focused || _hovered);
+    final art = AspectRatio(
+      aspectRatio: 16 / 9,
+      child: ClipRRect(
+        borderRadius: BorderRadius.circular(11),
+        child: Stack(
+          fit: StackFit.expand,
+          children: [
+            widget.artwork ??
+                EmbyArtwork(
+                  api: widget.api,
+                  account: widget.account,
+                  item: item,
+                  type: episode && item.primaryImageTag != null
+                      ? 'Primary'
+                      : artworkType(item),
+                  width: 520,
+                ),
+            if (hasProgress || showPlayOverlay)
+              const Positioned(
+                left: 0,
+                right: 0,
+                bottom: 0,
+                height: 44,
+                child: IgnorePointer(
+                  child: DecoratedBox(
+                    decoration: BoxDecoration(
+                      gradient: LinearGradient(
+                        begin: Alignment.topCenter,
+                        end: Alignment.bottomCenter,
+                        colors: [Colors.transparent, Color(0xC20C1318)],
+                      ),
+                    ),
+                  ),
+                ),
+              ),
+            if (item.isPlayable)
+              Center(
+                child: AnimatedOpacity(
+                  opacity: showPlayOverlay ? 1 : 0,
+                  duration: const Duration(milliseconds: 140),
+                  child: Container(
+                    width: 44,
+                    height: 44,
+                    decoration: BoxDecoration(
+                      color: MaokaiColors.canvas.withValues(alpha: 0.78),
+                      shape: BoxShape.circle,
+                      border: Border.all(
+                        color: MaokaiColors.accent.withValues(alpha: 0.85),
+                        width: 1.5,
+                      ),
+                    ),
+                    child: const Icon(
+                      Icons.play_arrow_rounded,
+                      color: MaokaiColors.accent,
+                      size: 26,
+                    ),
+                  ),
+                ),
+              ),
+            if (item.hasChineseSubtitles)
+              const Positioned(
+                top: 7,
+                left: 7,
+                child: MediaBadge(label: '中字', semanticLabel: '有中文字幕'),
+              ),
+            if (widget.badge case final badge?)
+              Positioned(
+                right: 8,
+                top: 8,
+                child: MediaBadge(label: badge, semanticLabel: badge),
+              ),
+            if (hasProgress)
+              Positioned(
+                left: 8,
+                right: 8,
+                bottom: 8,
+                child: LinearProgressIndicator(
+                  value: progress,
+                  color: MaokaiColors.accent,
+                  backgroundColor: MaokaiColors.canvas.withValues(alpha: 0.78),
+                  minHeight: 4,
+                  borderRadius: BorderRadius.circular(4),
+                ),
+              ),
+          ],
+        ),
+      ),
+    );
+    final labels = Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Padding(
+          padding: const EdgeInsets.fromLTRB(7, 8, 7, 1),
+          child: Text(
+            heading,
+            maxLines: widget.compact ? 2 : 1,
+            overflow: TextOverflow.ellipsis,
+            style: TextStyle(
+              fontSize: television || widget.compact ? 16 : 14,
+              fontWeight: FontWeight.w600,
+            ),
+          ),
+        ),
+        if (detail.isNotEmpty)
+          Padding(
+            padding: const EdgeInsets.fromLTRB(7, 0, 7, 6),
+            child: Text(
+              detail,
+              maxLines: widget.compact ? 2 : 1,
+              overflow: TextOverflow.ellipsis,
+              style: TextStyle(
+                fontSize: television || widget.compact ? 13 : 12,
+                color: MaokaiColors.muted,
+              ),
+            ),
+          ),
+      ],
+    );
     return MouseRegion(
       onEnter: (_) {
         if (!_hovered) setState(() => _hovered = true);
@@ -465,126 +622,18 @@ class _LandscapeCardState extends State<LandscapeCard> {
         },
         onTap: widget.onTap,
         onMenu: widget.onMenu,
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          children: [
-            AspectRatio(
-              aspectRatio: 16 / 9,
-              child: ClipRRect(
-                borderRadius: BorderRadius.circular(11),
-                child: Stack(
-                  fit: StackFit.expand,
-                  children: [
-                    EmbyArtwork(
-                      api: widget.api,
-                      account: widget.account,
-                      item: item,
-                      type: episode && item.primaryImageTag != null
-                          ? 'Primary'
-                          : artworkType(item),
-                      width: 520,
-                    ),
-                    if (hasProgress || showPlayOverlay)
-                      const Positioned(
-                        left: 0,
-                        right: 0,
-                        bottom: 0,
-                        height: 44,
-                        child: IgnorePointer(
-                          child: DecoratedBox(
-                            decoration: BoxDecoration(
-                              gradient: LinearGradient(
-                                begin: Alignment.topCenter,
-                                end: Alignment.bottomCenter,
-                                colors: [
-                                  Colors.transparent,
-                                  Color(0xC20C1318),
-                                ],
-                              ),
-                            ),
-                          ),
-                        ),
-                      ),
-                    if (item.isPlayable)
-                      Center(
-                        child: AnimatedOpacity(
-                          opacity: showPlayOverlay ? 1 : 0,
-                          duration: const Duration(milliseconds: 140),
-                          child: Container(
-                            width: 44,
-                            height: 44,
-                            decoration: BoxDecoration(
-                              color: MaokaiColors.canvas.withValues(
-                                alpha: 0.78,
-                              ),
-                              shape: BoxShape.circle,
-                              border: Border.all(
-                                color: MaokaiColors.accent.withValues(
-                                  alpha: 0.85,
-                                ),
-                                width: 1.5,
-                              ),
-                            ),
-                            child: const Icon(
-                              Icons.play_arrow_rounded,
-                              color: MaokaiColors.accent,
-                              size: 26,
-                            ),
-                          ),
-                        ),
-                      ),
-                    if (item.hasChineseSubtitles)
-                      const Positioned(
-                        top: 7,
-                        left: 7,
-                        child: MediaBadge(label: '中字', semanticLabel: '有中文字幕'),
-                      ),
-                    if (hasProgress)
-                      Positioned(
-                        left: 8,
-                        right: 8,
-                        bottom: 8,
-                        child: LinearProgressIndicator(
-                          value: progress,
-                          color: MaokaiColors.accent,
-                          backgroundColor: MaokaiColors.canvas.withValues(
-                            alpha: 0.78,
-                          ),
-                          minHeight: 4,
-                          borderRadius: BorderRadius.circular(4),
-                        ),
-                      ),
-                  ],
-                ),
+        child: widget.compact
+            ? Row(
+                children: [
+                  Flexible(flex: 4, child: art),
+                  const SizedBox(width: 5),
+                  Expanded(flex: 5, child: labels),
+                ],
+              )
+            : Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [art, labels],
               ),
-            ),
-            Padding(
-              padding: const EdgeInsets.fromLTRB(7, 8, 7, 1),
-              child: Text(
-                heading,
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
-                style: TextStyle(
-                  fontSize: television ? 16 : 14,
-                  fontWeight: FontWeight.w600,
-                ),
-              ),
-            ),
-            if (detail.isNotEmpty)
-              Padding(
-                padding: const EdgeInsets.fromLTRB(7, 0, 7, 6),
-                child: Text(
-                  detail,
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: TextStyle(
-                    fontSize: television ? 13 : 12,
-                    color: MaokaiColors.muted,
-                  ),
-                ),
-              ),
-          ],
-        ),
       ),
     );
   }

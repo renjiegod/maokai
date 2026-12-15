@@ -956,6 +956,9 @@ class _Transport implements EmbyTransport {
 
 class _UnusedStore extends Fake implements EmbyStore {
   @override
+  Future<void> saveWatchEntry(EmbyAccount account, WatchEntry entry) async {}
+
+  @override
   Future<List<EmbyRoute>> routes(EmbyAccount account) async => [account.route];
 }
 
@@ -975,6 +978,9 @@ class _RouteStore extends Fake implements EmbyStore {
 
   @override
   Future<List<EmbyAccount>> accounts() async => [?selected];
+
+  @override
+  Future<void> saveWatchEntry(EmbyAccount account, WatchEntry entry) async {}
 
   @override
   Future<void> saveResumePoint(

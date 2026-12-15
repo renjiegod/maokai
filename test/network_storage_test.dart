@@ -18,6 +18,7 @@ import 'package:maokai/ui/app_controller.dart';
 import 'package:maokai/ui/client_preferences.dart';
 import 'package:maokai/ui/library_views.dart';
 import 'package:maokai/ui/network_storage_view.dart';
+import 'package:maokai/ui/network_storage_browser.dart';
 import 'package:maokai/ui/theme.dart';
 import 'package:material_ui/material_ui.dart';
 
@@ -933,6 +934,39 @@ void main() {
       await tester.pumpAndSettle();
       expect(find.text('客厅 NAS'), findsOneWidget);
       expect(client.closed, isTrue);
+    });
+
+    testWidgets('history reopens the exact file from a fresh folder listing', (
+      tester,
+    ) async {
+      _phone(tester);
+      final video = _file('/剧集/第2集.mkv');
+      final client = _FakeClient({
+        '/剧集': [_file('/剧集/第1集.mkv'), video],
+      });
+      final setup = _storage(client);
+      final controller = _controller();
+      addTearDown(controller.dispose);
+      await setup.storage.repository.save(_nas);
+      final played = <String>[];
+      await tester.pumpWidget(
+        _app(
+          StorageBrowserPage(
+            storage: setup.storage,
+            connection: _nas,
+            account: _account,
+            controller: controller,
+            television: false,
+            initialVideo: storageVideoItem(_nas, video),
+            play: (_, item, queue, playback) async {
+              played.add(item.name);
+            },
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(client.listed, ['/剧集']);
+      expect(played, ['第2集.mkv']);
     });
 
     testWidgets('a failed listing explains itself and retries', (tester) async {

@@ -1129,6 +1129,7 @@ class PlaybackController extends ChangeNotifier {
     } else if (next.state != EngineState.playing) {
       _routes.interrupt();
     }
+    _trackWatchHistory(previous, next);
     _watchBuffering();
     _observeDecoderStability(next);
     if (_pendingSelections &&
@@ -1639,6 +1640,70 @@ class PlaybackController extends ChangeNotifier {
     }
   }
 
+  WatchEntry? _pendingWatch;
+  DateTime? _lastWatchWrite;
+
+  /// Only advancing, rendered video counts. A paused player may stay open
+  /// overnight. Flush at its last playback time, never at disposal time.
+  void _trackWatchHistory(PlayerSnapshot previous, PlayerSnapshot next) {
+    if (account.token.isEmpty ||
+        !item.isPlayable ||
+        (_directAttempt != null && direct?.persistResume == false)) {
+      return;
+    }
+    final playing = next.state == EngineState.playing;
+    final ended = next.state == EngineState.ended;
+    if (!playing && !ended && next.state != EngineState.paused) return;
+    final last = _pendingWatch;
+    if (playing) {
+      if (!_hasMotion || next.position <= previous.position) return;
+    } else if (last == null ||
+        (!ended && previous.state == EngineState.paused)) {
+      return;
+    }
+    final at = playing ? _clock().toLocal() : last!.watchedAt;
+    if (last != null &&
+        (at.day != last.watchedAt.day ||
+            at.month != last.watchedAt.month ||
+            at.year != last.watchedAt.year)) {
+      _flushWatchHistory();
+      _lastWatchWrite = null;
+    }
+    final storageId = _directAttempt == null ? null : direct?.storageId;
+    _pendingWatch = WatchEntry(
+      item: item,
+      watchedAt: at,
+      positionTicks: ended && duration > Duration.zero
+          ? toTicks(duration)
+          : toTicks(position),
+      runtimeTicks: toTicks(duration),
+      finished: ended,
+      storageId: storageId,
+      downloaded: _directAttempt != null && storageId == null,
+    );
+    if (ended) return; // _releaseAttempt flushes before advancing the queue.
+    if (!playing ||
+        _lastWatchWrite == null ||
+        at.difference(_lastWatchWrite!).abs() >= const Duration(seconds: 10)) {
+      _flushWatchHistory();
+    }
+  }
+
+  void _flushWatchHistory() {
+    final entry = _pendingWatch;
+    if (entry == null) return;
+    _lastWatchWrite = entry.watchedAt;
+    unawaited(_saveWatchHistory(entry));
+  }
+
+  Future<void> _saveWatchHistory(WatchEntry entry) async {
+    try {
+      await store.saveWatchEntry(account, entry);
+    } catch (error, stack) {
+      recordFailure(error, stack, operation: '保存观看历史', id: _diagnosticId);
+    }
+  }
+
   void _reportProgress(String event) {
     final reporter = _reporter;
     if (reporter == null) return;
@@ -1686,6 +1751,9 @@ class PlaybackController extends ChangeNotifier {
     EmbyRoute? nextRoute,
     bool networkChange = false,
   }) async {
+    _flushWatchHistory();
+    _pendingWatch = null;
+    _lastWatchWrite = null;
     _heartbeat?.cancel();
     _startup?.cancel();
     _stall?.cancel();

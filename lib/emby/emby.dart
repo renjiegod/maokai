@@ -6,3 +6,4 @@ export 'models.dart';
 export 'query.dart';
 export 'store.dart';
 export 'transport.dart';
+export 'watch_history.dart';

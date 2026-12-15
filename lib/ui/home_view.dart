@@ -15,6 +15,7 @@ import 'media_widgets.dart';
 import 'navigation.dart';
 import 'theme.dart';
 import 'widgets.dart';
+import 'watch_history_page.dart';
 
 /// Library types whose newest titles get a row on the home page.
 const _videoLibraries = {'movies', 'tvshows', 'mixed', 'homevideos', null};
@@ -28,12 +29,14 @@ class HomeView extends StatefulWidget {
     required this.revision,
     required this.onPlay,
     required this.onLibrary,
+    this.desktopHeader = false,
   });
 
   final BrowseScope scope;
   final int revision;
   final MediaSelection onPlay;
   final MediaSelection onLibrary;
+  final bool desktopHeader;
 
   @override
   State<HomeView> createState() => _HomeViewState();
@@ -326,10 +329,57 @@ class _HomeViewState extends State<HomeView> {
   @override
   Widget build(BuildContext context) {
     final gutter = pageGutter(context, _scope.television);
-    final refresh = IconButton(
-      onPressed: _refresh,
-      icon: const Icon(Icons.refresh_rounded),
-      tooltip: '刷新首页',
+    final controls = BrowseBar(
+      children: [
+        TextButton.icon(
+          onPressed: () => openWatchHistory(context, _scope),
+          icon: const Icon(Icons.history_rounded, size: 20),
+          label: const Text('观看历史'),
+        ),
+        IconButton(
+          onPressed: _refresh,
+          icon: const Icon(Icons.refresh_rounded, size: 20),
+          tooltip: '刷新首页',
+        ),
+      ],
+    );
+    final header = Padding(
+      padding: EdgeInsets.fromLTRB(gutter, 12, gutter, 8),
+      child: Row(
+        children: [
+          Expanded(
+            child: Text(
+              _account.serverName,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: const TextStyle(
+                fontSize: 16,
+                fontWeight: FontWeight.w700,
+                shadows: [Shadow(blurRadius: 8, color: Colors.black)],
+              ),
+            ),
+          ),
+          const SizedBox(width: 8),
+          ConstrainedBox(
+            constraints: BoxConstraints(
+              maxWidth: MediaQuery.sizeOf(context).width * .65,
+            ),
+            child: FittedBox(
+              fit: BoxFit.scaleDown,
+              child: _scope.television
+                  ? FocusTraversalGroup(
+                      policy: LineTraversalPolicy(startOfLine: true),
+                      child: ControlRow(
+                        leftTarget: TvRailScope.maybeOf(context)
+                            ?.activeNavFocus,
+                        child: controls,
+                      ),
+                    )
+                  : controls,
+            ),
+          ),
+        ],
+      ),
     );
     return FutureBuilder<bool>(
       future: _unreachable,
@@ -338,7 +388,24 @@ class _HomeViewState extends State<HomeView> {
           return FutureBuilder<List<EmbyItem>>(
             future: _views,
             builder: (context, views) => views.hasError
-                ? RetryMessage(error: views.error, retry: _refresh)
+                ? Column(
+                    children: [
+                      if (!widget.desktopHeader)
+                        header
+                      else
+                        const SizedBox(height: 80),
+                      Expanded(
+                        child: Center(
+                          child: SingleChildScrollView(
+                            child: RetryMessage(
+                              error: views.error,
+                              retry: _refresh,
+                            ),
+                          ),
+                        ),
+                      ),
+                    ],
+                  )
                 : const Center(child: CircularProgressIndicator()),
           );
         }
@@ -357,175 +424,174 @@ class _HomeViewState extends State<HomeView> {
             scrollCacheExtent: _scope.television
                 ? const ScrollCacheExtent.pixels(100000)
                 : null,
-            padding: EdgeInsets.fromLTRB(gutter, 22, gutter, 34),
+            padding: const EdgeInsets.only(bottom: 34),
             physics: const AlwaysScrollableScrollPhysics(),
             children: [
-              PageHeading(
-                title: '首页',
-                subtitle: _account.serverName,
-                action: _scope.television
-                    ? FocusTraversalGroup(
-                        policy: LineTraversalPolicy(startOfLine: true),
-                        child: ControlRow(
-                          leftTarget:
-                              TvRailScope.maybeOf(context)?.activeNavFocus,
-                          child: refresh,
+              Stack(
+                children: [
+                  FutureBuilder<List<List<EmbyItem>>>(
+                    future: Future.wait([
+                      _resume.catchError((Object _) => <EmbyItem>[]),
+                      _latest.catchError((Object _) => <EmbyItem>[]),
+                    ]),
+                    builder: (context, snapshot) {
+                      final rows = snapshot.data;
+                      if (rows == null) {
+                        return const SizedBox(
+                          height: 280,
+                          child: Center(
+                            child: CircularProgressIndicator(
+                              semanticsLabel: '载入首页',
+                            ),
+                          ),
+                        );
+                      }
+                      final seen = <String>{};
+                      final featured = [
+                        ...rows[0].take(3),
+                        ...rows[1],
+                      ].where((item) => seen.add(item.id)).take(5).toList();
+                      if (featured.isEmpty) return const SizedBox(height: 88);
+                      final resumeIds = rows[0].map((item) => item.id).toSet();
+                      return Padding(
+                        padding: const EdgeInsets.only(bottom: 18),
+                        child: _HeroCarousel(
+                          scope: _scope,
+                          items: featured,
+                          resumeIds: resumeIds,
+                          onOpen: (item) => openItem(context, _scope, item),
+                          onPlay: widget.onPlay,
                         ),
-                      )
-                    : refresh,
+                      );
+                    },
+                  ),
+                  if (!widget.desktopHeader) header,
+                ],
               ),
-              const SizedBox(height: 22),
-              FutureBuilder<List<List<EmbyItem>>>(
-                future: Future.wait([
-                  _resume.catchError((Object _) => <EmbyItem>[]),
-                  _latest.catchError((Object _) => <EmbyItem>[]),
-                ]),
-                builder: (context, snapshot) {
-                  final rows = snapshot.data;
-                  if (rows == null) {
-                    return const SizedBox(
-                      height: 280,
-                      child: Center(
-                        child: CircularProgressIndicator(
-                          semanticsLabel: '载入首页',
+              ...<Widget>[
+                _row<List<EmbyItem>>(
+                  future: _resume,
+                  title: '继续观看',
+                  retry: () => setState(() {
+                    _resume = _loadResume();
+                  }),
+                  builder: (items) => items.isEmpty
+                      ? null
+                      : PosterShelf(
+                          key: const ValueKey('resume'),
+                          title: '继续观看',
+                          items: items,
+                          api: _api,
+                          account: _account,
+                          television: _scope.television,
+                          landscape: true,
+                          captionOf: _remaining,
+                          onOpen: (item) => widget.onPlay(item),
+                          onMenu: _resumeMenu,
                         ),
+                ),
+                _row<List<EmbyItem>>(
+                  future: _nextUp,
+                  title: '接着看',
+                  retry: () => setState(() {
+                    _nextUp = _loadNextUp();
+                  }),
+                  builder: (items) => items.isEmpty
+                      ? null
+                      : PosterShelf(
+                          key: const ValueKey('next-up'),
+                          title: '接着看',
+                          subtitle: '剧集的下一集',
+                          items: items,
+                          api: _api,
+                          account: _account,
+                          television: _scope.television,
+                          landscape: true,
+                          onOpen: (item) => widget.onPlay(item),
+                          onMenu: (item) => openItem(context, _scope, item),
+                        ),
+                ),
+                _row<List<EmbyItem>>(
+                  future: _views,
+                  title: '最近添加',
+                  retry: () => setState(() {
+                    _views = _loadViews();
+                  }),
+                  builder: (views) => _latestRows(views),
+                ),
+                _row<List<EmbyItem>>(
+                  future: _mix,
+                  title: '随便看看',
+                  retry: () => setState(() {
+                    _mix = _loadMix();
+                  }),
+                  builder: (items) => items.isEmpty
+                      ? null
+                      : PosterShelf(
+                          key: const ValueKey('mix'),
+                          title: '随便看看',
+                          subtitle: '还没看过的片子',
+                          items: items,
+                          api: _api,
+                          account: _account,
+                          television: _scope.television,
+                          trailing: TextButton.icon(
+                            onPressed: () => setState(() {
+                              _mix = _loadMix();
+                            }),
+                            icon: const Icon(Icons.shuffle_rounded, size: 18),
+                            label: const Text('换一批'),
+                          ),
+                          onOpen: (item) => openItem(context, _scope, item),
+                        ),
+                ),
+                FutureBuilder<List<EmbyItem>>(
+                  future: _views,
+                  builder: (context, snapshot) {
+                    final views = snapshot.data ?? const <EmbyItem>[];
+                    if (views.isEmpty && !_hiding) {
+                      return const SizedBox.shrink();
+                    }
+                    final administrators = _scope.controller.administrators;
+                    return ListenableBuilder(
+                      listenable: administrators,
+                      builder: (context, _) => HomeLibraryStrip(
+                        scope: _scope,
+                        libraries: views,
+                        onOpen: widget.onLibrary,
+                        onManage: _manage,
+                        manageFocus: _manageFocus,
+                        onMenu: administrators.allows(_account)
+                            ? (library) =>
+                                  showLibraryAdminMenu(context, _scope, library)
+                            : null,
                       ),
                     );
-                  }
-                  final seen = <String>{};
-                  final featured = [
-                    ...rows[0].take(3),
-                    ...rows[1],
-                  ].where((item) => seen.add(item.id)).take(4).toList();
-                  if (featured.isEmpty) return const SizedBox.shrink();
-                  final resumeIds = rows[0].map((item) => item.id).toSet();
-                  return Padding(
-                    padding: const EdgeInsets.only(bottom: 26),
-                    child: _HeroCarousel(
-                      scope: _scope,
-                      items: featured,
-                      resumeIds: resumeIds,
-                      onOpen: (item) => openItem(context, _scope, item),
-                      onPlay: widget.onPlay,
-                    ),
-                  );
-                },
-              ),
-              _row<List<EmbyItem>>(
-                future: _resume,
-                title: '继续观看',
-                retry: () => setState(() {
-                  _resume = _loadResume();
-                }),
-                builder: (items) => items.isEmpty
-                    ? null
-                    : PosterShelf(
-                        key: const ValueKey('resume'),
-                        title: '继续观看',
-                        items: items,
-                        api: _api,
-                        account: _account,
-                        television: _scope.television,
-                        landscape: true,
-                        captionOf: _remaining,
-                        onOpen: (item) => widget.onPlay(item),
-                        onMenu: _resumeMenu,
-                      ),
-              ),
-              _row<List<EmbyItem>>(
-                future: _nextUp,
-                title: '接着看',
-                retry: () => setState(() {
-                  _nextUp = _loadNextUp();
-                }),
-                builder: (items) => items.isEmpty
-                    ? null
-                    : PosterShelf(
-                        key: const ValueKey('next-up'),
-                        title: '接着看',
-                        subtitle: '剧集的下一集',
-                        items: items,
-                        api: _api,
-                        account: _account,
-                        television: _scope.television,
-                        landscape: true,
-                        onOpen: (item) => widget.onPlay(item),
-                        onMenu: (item) => openItem(context, _scope, item),
-                      ),
-              ),
-              _row<List<EmbyItem>>(
-                future: _views,
-                title: '最近添加',
-                retry: () => setState(() {
-                  _views = _loadViews();
-                }),
-                builder: (views) => _latestRows(views),
-              ),
-              _row<List<EmbyItem>>(
-                future: _mix,
-                title: '随便看看',
-                retry: () => setState(() {
-                  _mix = _loadMix();
-                }),
-                builder: (items) => items.isEmpty
-                    ? null
-                    : PosterShelf(
-                        key: const ValueKey('mix'),
-                        title: '随便看看',
-                        subtitle: '还没看过的片子',
-                        items: items,
-                        api: _api,
-                        account: _account,
-                        television: _scope.television,
-                        trailing: TextButton.icon(
-                          onPressed: () => setState(() {
-                            _mix = _loadMix();
-                          }),
-                          icon: const Icon(Icons.shuffle_rounded, size: 18),
-                          label: const Text('换一批'),
-                        ),
-                        onOpen: (item) => openItem(context, _scope, item),
-                      ),
-              ),
-              FutureBuilder<List<EmbyItem>>(
-                future: _views,
-                builder: (context, snapshot) {
-                  final views = snapshot.data ?? const <EmbyItem>[];
-                  if (views.isEmpty && !_hiding) return const SizedBox.shrink();
-                  final administrators = _scope.controller.administrators;
-                  return ListenableBuilder(
-                    listenable: administrators,
-                    builder: (context, _) => HomeLibraryStrip(
-                      scope: _scope,
-                      libraries: views,
-                      onOpen: widget.onLibrary,
-                      onManage: _manage,
-                      manageFocus: _manageFocus,
-                      onMenu: administrators.allows(_account)
-                          ? (library) =>
-                                showLibraryAdminMenu(context, _scope, library)
-                          : null,
-                    ),
-                  );
-                },
-              ),
-              FutureBuilder<List<List<EmbyItem>>>(
-                future: Future.wait([
-                  _resume.catchError((Object _) => <EmbyItem>[]),
-                  _latest.catchError((Object _) => <EmbyItem>[]),
-                  _views.catchError((Object _) => <EmbyItem>[]),
-                ]),
-                builder: (context, snapshot) {
-                  final rows = snapshot.data;
-                  if (rows == null || rows.any((row) => row.isNotEmpty)) {
-                    return const SizedBox.shrink();
-                  }
-                  return const PageMessage(
-                    icon: Icons.video_library_outlined,
-                    title: '媒体库还没有影片',
-                    description: '可以在 Emby 服务端添加电影或剧集，再回来刷新。',
-                  );
-                },
+                  },
+                ),
+                FutureBuilder<List<List<EmbyItem>>>(
+                  future: Future.wait([
+                    _resume.catchError((Object _) => <EmbyItem>[]),
+                    _latest.catchError((Object _) => <EmbyItem>[]),
+                    _views.catchError((Object _) => <EmbyItem>[]),
+                  ]),
+                  builder: (context, snapshot) {
+                    final rows = snapshot.data;
+                    if (rows == null || rows.any((row) => row.isNotEmpty)) {
+                      return const SizedBox.shrink();
+                    }
+                    return const PageMessage(
+                      icon: Icons.video_library_outlined,
+                      title: '媒体库还没有影片',
+                      description: '可以在 Emby 服务端添加电影或剧集，再回来刷新。',
+                    );
+                  },
+                ),
+              ].map(
+                (row) => Padding(
+                  padding: EdgeInsets.symmetric(horizontal: gutter),
+                  child: row,
+                ),
               ),
             ],
           ),
@@ -678,7 +744,7 @@ class _InlineFailure extends StatelessWidget {
   }
 }
 
-/// Up to four featured titles that advance on their own unless the user is
+/// Up to five featured titles that advance on their own unless the user is
 /// looking at or interacting with them.
 class _HeroCarousel extends StatefulWidget {
   const _HeroCarousel({
@@ -718,6 +784,7 @@ class _HeroCarouselState extends State<_HeroCarousel> {
   void didUpdateWidget(covariant _HeroCarousel oldWidget) {
     super.didUpdateWidget(oldWidget);
     if (_index >= widget.items.length) _index = 0;
+    if (oldWidget.items.length != widget.items.length) _schedule();
   }
 
   @override
@@ -793,7 +860,12 @@ class _HeroCarouselState extends State<_HeroCarousel> {
               LayoutBuilder(
                 builder: (context, bounds) {
                   final wide = bounds.maxWidth >= 650;
-                  final height = wide ? 336.0 : 320.0;
+                  final screen = MediaQuery.sizeOf(context);
+                  final height = television
+                      ? 376.0
+                      : wide
+                      ? (screen.height * .63).clamp(400.0, 680.0)
+                      : (screen.height * .54).clamp(380.0, 520.0);
                   return SizedBox(
                     height: height,
                     child: Stack(
@@ -812,129 +884,98 @@ class _HeroCarouselState extends State<_HeroCarousel> {
                               television: television,
                               autofocus: television && index == 0,
                               resume: widget.resumeIds.contains(item.id),
+                              index: index,
+                              count: items.length,
                               onOpen: () => widget.onOpen(item),
                               onPlay: () => widget.onPlay(item),
                             );
                           },
                         ),
-                        if (!television && wide && items.length > 1) ...[
+                        if (!television && items.length > 1)
                           Positioned(
-                            left: 12,
-                            top: 0,
-                            bottom: 0,
-                            child: Center(
-                              child: AnimatedOpacity(
-                                opacity: _hovered ? 1 : 0,
-                                duration: const Duration(milliseconds: 160),
-                                child: IgnorePointer(
-                                  ignoring: !_hovered,
-                                  child: _HeroArrowButton(
-                                    icon: Icons.chevron_left_rounded,
-                                    tooltip: '上一张',
-                                    onPressed: () => _step(-1),
+                            bottom: wide ? 32 : 0,
+                            right: wide ? pageGutter(context, false) : 0,
+                            left: wide ? null : 0,
+                            child: Column(
+                              crossAxisAlignment: wide
+                                  ? CrossAxisAlignment.end
+                                  : CrossAxisAlignment.center,
+                              children: [
+                                if (wide)
+                                  Row(
+                                    mainAxisSize: MainAxisSize.min,
+                                    children: [
+                                      _HeroArrowButton(
+                                        icon: Icons.chevron_left_rounded,
+                                        tooltip: '上一张',
+                                        onPressed: () => _step(-1),
+                                      ),
+                                      const SizedBox(width: 8),
+                                      _HeroArrowButton(
+                                        icon: Icons.chevron_right_rounded,
+                                        tooltip: '下一张',
+                                        onPressed: () => _step(1),
+                                      ),
+                                    ],
                                   ),
-                                ),
-                              ),
+                                _indicators(),
+                              ],
                             ),
                           ),
-                          Positioned(
-                            right: 12,
-                            top: 0,
-                            bottom: 0,
-                            child: Center(
-                              child: AnimatedOpacity(
-                                opacity: _hovered ? 1 : 0,
-                                duration: const Duration(milliseconds: 160),
-                                child: IgnorePointer(
-                                  ignoring: !_hovered,
-                                  child: _HeroArrowButton(
-                                    icon: Icons.chevron_right_rounded,
-                                    tooltip: '下一张',
-                                    onPressed: () => _step(1),
-                                  ),
-                                ),
-                              ),
-                            ),
-                          ),
-                        ],
                       ],
                     ),
                   );
                 },
               ),
-              if (items.length > 1) ...[
-                const SizedBox(height: 10),
-                if (television)
-                  ControlRow(
-                    leftTarget: rail?.activeNavFocus,
-                    child: Row(
-                      mainAxisAlignment: MainAxisAlignment.center,
-                      children: [
-                        IconButton(
-                          tooltip: '上一张',
-                          onPressed: () => _step(-1),
-                          icon: const Icon(Icons.chevron_left_rounded),
-                          visualDensity: VisualDensity.compact,
-                        ),
-                        const SizedBox(width: 6),
-                        for (var index = 0; index < items.length; index++)
-                          AnimatedContainer(
-                            duration: const Duration(milliseconds: 220),
-                            margin: const EdgeInsets.symmetric(horizontal: 4),
-                            width: index == _index ? 22 : 7,
-                            height: 7,
-                            decoration: BoxDecoration(
-                              color: index == _index
-                                  ? MaokaiColors.accent
-                                  : MaokaiColors.border,
-                              borderRadius: BorderRadius.circular(4),
-                            ),
-                          ),
-                        const SizedBox(width: 6),
-                        IconButton(
-                          tooltip: '下一张',
-                          onPressed: () => _step(1),
-                          icon: const Icon(Icons.chevron_right_rounded),
-                          visualDensity: VisualDensity.compact,
-                        ),
-                      ],
-                    ),
-                  )
-                else
-                  Row(
+              if (television && items.length > 1)
+                ControlRow(
+                  leftTarget: rail?.activeNavFocus,
+                  child: Row(
                     mainAxisAlignment: MainAxisAlignment.center,
                     children: [
-                      for (var index = 0; index < items.length; index++)
-                        GestureDetector(
-                          onTap: () => _go(index),
-                          behavior: HitTestBehavior.opaque,
-                          child: Padding(
-                            padding: const EdgeInsets.symmetric(
-                              horizontal: 3,
-                              vertical: 4,
-                            ),
-                            child: AnimatedContainer(
-                              duration: const Duration(milliseconds: 220),
-                              width: index == _index ? 22 : 7,
-                              height: 7,
-                              decoration: BoxDecoration(
-                                color: index == _index
-                                    ? MaokaiColors.accent
-                                    : MaokaiColors.border,
-                                borderRadius: BorderRadius.circular(4),
-                              ),
-                            ),
-                          ),
-                        ),
+                      IconButton(
+                        tooltip: '上一张',
+                        onPressed: () => _step(-1),
+                        icon: const Icon(Icons.chevron_left_rounded),
+                      ),
+                      _indicators(),
+                      IconButton(
+                        tooltip: '下一张',
+                        onPressed: () => _step(1),
+                        icon: const Icon(Icons.chevron_right_rounded),
+                      ),
                     ],
                   ),
-              ],
+                ),
             ],
           ),
         ),
       ),
     );
   }
+
+  Widget _indicators() => Row(
+    mainAxisSize: MainAxisSize.min,
+    children: [
+      for (var i = 0; i < widget.items.length; i++)
+        GestureDetector(
+          onTap: () => _go(i),
+          behavior: HitTestBehavior.opaque,
+          child: Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 3, vertical: 14),
+            child: AnimatedContainer(
+              duration: const Duration(milliseconds: 220),
+              width: i == _index ? 36 : 18,
+              height: 3,
+              decoration: BoxDecoration(
+                color: i == _index ? MaokaiColors.foreground : Colors.white30,
+                borderRadius: BorderRadius.circular(3),
+              ),
+            ),
+          ),
+        ),
+    ],
+  );
 }
 
 class _HeroArrowButton extends StatelessWidget {
@@ -977,6 +1018,8 @@ class _MediaHero extends StatelessWidget {
     required this.television,
     required this.autofocus,
     required this.resume,
+    required this.index,
+    required this.count,
     required this.onOpen,
     required this.onPlay,
   });
@@ -987,6 +1030,8 @@ class _MediaHero extends StatelessWidget {
   final bool television;
   final bool autofocus;
   final bool resume;
+  final int index;
+  final int count;
   final VoidCallback onOpen;
   final VoidCallback onPlay;
 
@@ -1006,11 +1051,11 @@ class _MediaHero extends StatelessWidget {
           : 0.0;
       final rating = item.communityRating;
       final rail = television ? TvRailScope.maybeOf(context) : null;
-      final actionButtons = Wrap(
-        spacing: 10,
-        runSpacing: 8,
+      final actionButtons = Row(
+        mainAxisSize: MainAxisSize.min,
         children: [
           FilledButton.icon(
+            style: FilledButton.styleFrom(shape: const StadiumBorder()),
             onPressed: showPlayback ? onPlay : onOpen,
             icon: Icon(
               showPlayback ? Icons.play_arrow_rounded : Icons.list_alt_rounded,
@@ -1018,217 +1063,208 @@ class _MediaHero extends StatelessWidget {
             autofocus: autofocus,
             label: Text(showPlayback ? (resume ? '继续播放' : '播放') : '查看详情'),
           ),
-          if (showPlayback)
-            OutlinedButton(onPressed: onOpen, child: const Text('影片详情')),
-        ],
-      );
-      return DecoratedBox(
-        decoration: BoxDecoration(
-          color: MaokaiColors.panel,
-          border: Border.all(
-            color: MaokaiColors.border.withValues(alpha: 0.75),
-          ),
-          borderRadius: BorderRadius.circular(20),
-          boxShadow: [
-            BoxShadow(
-              color: Colors.black.withValues(alpha: 0.28),
-              blurRadius: 20,
-              offset: const Offset(0, 8),
+          if (showPlayback) ...[
+            const SizedBox(width: 10),
+            OutlinedButton(
+              style: OutlinedButton.styleFrom(
+                shape: const StadiumBorder(),
+                backgroundColor: Colors.black38,
+              ),
+              onPressed: onOpen,
+              child: const Text('影片详情'),
             ),
           ],
-        ),
-        child: ClipRRect(
-          borderRadius: BorderRadius.circular(19),
-          child: Stack(
-            fit: StackFit.expand,
-            children: [
-              Positioned.fill(
-                left: wide ? bounds.maxWidth * 0.2 : 0,
-                child: EmbyArtwork(
-                  api: api,
-                  account: account,
-                  item: item,
-                  width: 1100,
-                  type: hasArt ? 'Backdrop' : 'Primary',
-                  alignment: Alignment.topCenter,
-                  placeholder: const ColoredBox(color: MaokaiColors.panel),
+        ],
+      );
+      final gutter = pageGutter(context, television);
+      final title = _HeroTitle(item: item, wide: wide);
+      final metadata = [
+        if (caption.isNotEmpty) caption,
+        if (item.genres.isNotEmpty) item.genres.take(2).join(' / '),
+      ].join('   ·   ');
+      return Stack(
+        fit: StackFit.expand,
+        children: [
+          EmbyArtwork(
+            api: api,
+            account: account,
+            item: item,
+            width: wide ? 1920 : 960,
+            type: hasArt ? 'Backdrop' : 'Primary',
+            alignment: const Alignment(0, -.45),
+            placeholder: const DecoratedBox(
+              decoration: BoxDecoration(
+                gradient: RadialGradient(
+                  center: Alignment(.52, -.25),
+                  radius: .85,
+                  colors: [Color(0xFF335553), MaokaiColors.canvas],
                 ),
               ),
-              Positioned.fill(
-                child: DecoratedBox(
-                  decoration: BoxDecoration(
-                    gradient: LinearGradient(
-                      begin: wide
-                          ? Alignment.centerLeft
-                          : Alignment.bottomCenter,
-                      end: wide ? Alignment.centerRight : Alignment.topCenter,
-                      colors: const [
-                        MaokaiColors.panel,
-                        Color(0xF0141E25),
-                        Color(0x70141E25),
-                        Color(0x18141E25),
+            ),
+          ),
+          if (wide)
+            const DecoratedBox(
+              decoration: BoxDecoration(
+                gradient: LinearGradient(
+                  colors: [
+                    Color(0xD60C1318),
+                    Color(0x710C1318),
+                    Colors.transparent,
+                  ],
+                  stops: [0, .34, .74],
+                ),
+              ),
+            ),
+          DecoratedBox(
+            decoration: BoxDecoration(
+              gradient: LinearGradient(
+                begin: Alignment.topCenter,
+                end: Alignment.bottomCenter,
+                colors: const [
+                  Color(0x880C1318),
+                  Colors.transparent,
+                  Color(0xCC0C1318),
+                  MaokaiColors.canvas,
+                ],
+                stops: wide ? const [0, .24, .83, 1] : const [0, .27, .69, 1],
+              ),
+            ),
+          ),
+          Positioned(
+            left: gutter,
+            bottom: wide ? 24 : 38,
+            top: 80,
+            width: wide ? bounds.maxWidth * .62 : bounds.maxWidth - gutter * 2,
+            child: FittedBox(
+              fit: BoxFit.scaleDown,
+              alignment: Alignment.bottomLeft,
+              child: SizedBox(
+                width: wide
+                    ? bounds.maxWidth * .62
+                    : bounds.maxWidth - gutter * 2,
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Row(
+                      children: [
+                        Text(
+                          resume ? '正在观看' : '首页推荐',
+                          style: const TextStyle(
+                            color: MaokaiColors.accent,
+                            letterSpacing: 2,
+                            fontWeight: FontWeight.w700,
+                            fontSize: 12,
+                          ),
+                        ),
+                        if (count > 1)
+                          Text(
+                            '    0${index + 1} / 0$count',
+                            style: const TextStyle(
+                              color: Colors.white70,
+                              fontSize: 12,
+                              fontWeight: FontWeight.w500,
+                            ),
+                          ),
                       ],
-                      stops: wide
-                          ? const [0.0, 0.34, 0.62, 1.0]
-                          : const [0.0, 0.38, 0.72, 1.0],
                     ),
-                  ),
-                ),
-              ),
-              const Positioned(
-                left: 0,
-                right: 0,
-                bottom: 0,
-                height: 110,
-                child: IgnorePointer(
-                  child: DecoratedBox(
-                    decoration: BoxDecoration(
-                      gradient: LinearGradient(
-                        begin: Alignment.bottomCenter,
-                        end: Alignment.topCenter,
-                        colors: [Color(0xB80C1318), Colors.transparent],
-                      ),
-                    ),
-                  ),
-                ),
-              ),
-              Align(
-                alignment: Alignment.bottomLeft,
-                child: Container(
-                  width: wide ? bounds.maxWidth * 0.62 : bounds.maxWidth,
-                  padding: EdgeInsets.fromLTRB(wide ? 32 : 18, 22, 22, 26),
-                  child: Column(
-                    mainAxisSize: MainAxisSize.min,
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      if (resume ||
-                          caption.isNotEmpty ||
-                          (rating != null && rating > 0)) ...[
-                        Wrap(
-                          spacing: 8,
-                          runSpacing: 6,
-                          crossAxisAlignment: WrapCrossAlignment.center,
-                          children: [
-                            if (resume)
-                              Container(
-                                padding: const EdgeInsets.symmetric(
-                                  horizontal: 8,
-                                  vertical: 2,
-                                ),
-                                decoration: BoxDecoration(
-                                  color: MaokaiColors.accent.withValues(
-                                    alpha: 0.16,
-                                  ),
-                                  borderRadius: BorderRadius.circular(6),
-                                  border: Border.all(
-                                    color: MaokaiColors.accent.withValues(
-                                      alpha: 0.5,
-                                    ),
-                                  ),
-                                ),
-                                child: const Text(
-                                  '正在观看',
-                                  style: TextStyle(
-                                    color: MaokaiColors.accent,
-                                    fontSize: 12,
-                                    fontWeight: FontWeight.w600,
-                                  ),
-                                ),
-                              ),
-                            if (caption.isNotEmpty)
-                              Text(
-                                caption,
+                    const SizedBox(height: 12),
+                    if (logo)
+                      SizedBox(
+                        height: wide ? 88 : 65,
+                        width: wide ? 346 : 238,
+                        child: Semantics(
+                          label: item.seriesName ?? item.name,
+                          child: EmbyArtwork(
+                            api: api,
+                            account: account,
+                            item: item,
+                            type: 'Logo',
+                            width: 720,
+                            fit: BoxFit.contain,
+                            alignment: Alignment.bottomLeft,
+                            placeholder: title,
+                          ),
+                        ),
+                      )
+                    else
+                      title,
+                    if (metadata.isNotEmpty ||
+                        rating != null && rating > 0) ...[
+                      const SizedBox(height: 12),
+                      Row(
+                        children: [
+                          if (metadata.isNotEmpty)
+                            Flexible(
+                              child: Text(
+                                metadata,
                                 maxLines: 1,
                                 overflow: TextOverflow.ellipsis,
                                 style: const TextStyle(
-                                  color: MaokaiColors.accent,
                                   fontWeight: FontWeight.w500,
                                 ),
                               ),
-                            if (rating != null && rating > 0)
-                              Row(
-                                mainAxisSize: MainAxisSize.min,
-                                children: [
-                                  const Icon(
-                                    Icons.star_rounded,
-                                    size: 15,
-                                    color: Color(0xFFF6C453),
-                                  ),
-                                  const SizedBox(width: 2),
-                                  Text(
-                                    rating.toStringAsFixed(1),
-                                    style: const TextStyle(
-                                      color: MaokaiColors.foreground,
-                                      fontSize: 13,
-                                      fontWeight: FontWeight.w600,
-                                    ),
-                                  ),
-                                ],
-                              ),
-                          ],
-                        ),
-                        const SizedBox(height: 8),
-                      ],
-                      if (logo)
-                        SizedBox(
-                          height: wide ? 78 : 62,
-                          width: wide ? 340 : 240,
-                          child: Semantics(
-                            label: item.seriesName ?? item.name,
-                            child: EmbyArtwork(
-                              api: api,
-                              account: account,
-                              item: item,
-                              type: 'Logo',
-                              width: 640,
-                              fit: BoxFit.contain,
-                              alignment: Alignment.bottomLeft,
-                              placeholder: _HeroTitle(item: item, wide: wide),
                             ),
-                          ),
-                        )
-                      else
-                        _HeroTitle(item: item, wide: wide),
-                      if (item.overview?.isNotEmpty == true) ...[
-                        const SizedBox(height: 10),
-                        Text(
-                          item.overview!,
-                          maxLines: wide ? 2 : 1,
-                          overflow: TextOverflow.ellipsis,
-                          style: const TextStyle(
-                            color: MaokaiColors.muted,
-                            height: 1.45,
-                          ),
+                          if (rating != null && rating > 0) ...[
+                            const SizedBox(width: 12),
+                            const Icon(
+                              Icons.star_rounded,
+                              size: 17,
+                              color: Color(0xFFFFD483),
+                            ),
+                            const SizedBox(width: 3),
+                            Text(
+                              rating.toStringAsFixed(1),
+                              style: const TextStyle(
+                                fontWeight: FontWeight.w600,
+                              ),
+                            ),
+                          ],
+                        ],
+                      ),
+                    ],
+                    if (wide &&
+                        !television &&
+                        item.overview?.isNotEmpty == true) ...[
+                      const SizedBox(height: 10),
+                      Text(
+                        item.overview!,
+                        maxLines: 2,
+                        overflow: TextOverflow.ellipsis,
+                        style: const TextStyle(
+                          color: Color(0xFFD5DFDF),
+                          height: 1.45,
                         ),
-                      ],
-                      const SizedBox(height: 18),
-                      television
+                      ),
+                    ],
+                    if (resume && progress > 0 && progress < 1) ...[
+                      const SizedBox(height: 14),
+                      SizedBox(
+                        width: 220,
+                        child: LinearProgressIndicator(
+                          value: progress,
+                          color: MaokaiColors.accent,
+                          backgroundColor: Colors.white24,
+                          minHeight: 3,
+                        ),
+                      ),
+                    ],
+                    const SizedBox(height: 18),
+                    FittedBox(
+                      fit: BoxFit.scaleDown,
+                      child: television
                           ? ControlRow(
                               leftTarget: rail?.activeNavFocus,
                               child: actionButtons,
                             )
                           : actionButtons,
-                    ],
-                  ),
+                    ),
+                  ],
                 ),
               ),
-              if (resume && progress > 0 && progress < 1)
-                Positioned(
-                  left: 0,
-                  right: 0,
-                  bottom: 0,
-                  child: LinearProgressIndicator(
-                    value: progress,
-                    color: MaokaiColors.accent,
-                    backgroundColor: MaokaiColors.canvas.withValues(
-                      alpha: 0.65,
-                    ),
-                    minHeight: 3.5,
-                  ),
-                ),
-            ],
+            ),
           ),
-        ),
+        ],
       );
     },
   );
@@ -1246,6 +1282,6 @@ class _HeroTitle extends StatelessWidget {
     maxLines: 2,
     overflow: TextOverflow.ellipsis,
     style: Theme.of(context).textTheme.displaySmall
-        ?.copyWith(fontSize: wide ? 41 : 32, height: 1.13),
+        ?.copyWith(fontSize: wide ? 48 : 34, height: 1.13),
   );
 }

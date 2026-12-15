@@ -269,6 +269,12 @@ void main() {
 
     expect(find.text('继续观看 载入失败'), findsOneWidget);
     expect(find.text('接着看'), findsOneWidget);
+    // The full-width hero puts the next shelf below the initial viewport.
+    await tester.drag(
+      find.byKey(const PageStorageKey('home-scroll')),
+      const Offset(0, -300),
+    );
+    await tester.pumpAndSettle();
     expect(find.text('最近添加'), findsOneWidget);
     expect(find.text('星际穿越'), findsWidgets);
 

@@ -33,6 +33,38 @@ EmbyItem episode(int number) => EmbyItem(
 );
 
 void main() {
+  test(
+    'only rendered playback advances history and midnight splits a stream',
+    () async {
+      var now = DateTime(2026, 1, 31, 23, 59, 55);
+      final harness = _Harness(
+        item: episode(1),
+        queue: [episode(1)],
+        clock: () => now,
+      );
+      addTearDown(harness.close);
+      await harness.controller.begin(resume: false);
+      harness.emit(EngineState.buffering);
+      harness.emit(EngineState.paused, position: const Duration(seconds: 2));
+      await pumpEventQueue();
+      expect(harness.store.history, isEmpty);
+      harness.emit(EngineState.playing, position: const Duration(seconds: 3));
+      harness.emit(EngineState.playing, position: const Duration(seconds: 5));
+      await pumpEventQueue();
+      final history = harness.store.history;
+      expect(history.values.single.positionTicks, 30000000);
+      now = DateTime(2026, 2, 1, 0, 0, 1);
+      harness.emit(EngineState.playing, position: const Duration(seconds: 6));
+      harness.emit(EngineState.paused, position: const Duration(seconds: 7));
+      await pumpEventQueue();
+      expect(history['2026-01-31/episode-1']!.positionTicks, 50000000);
+      expect(history['2026-02-01/episode-1']!.positionTicks, 70000000);
+      now = DateTime(2026, 2, 2);
+      await harness.close();
+      expect(history.length, 2, reason: 'closing after a night on pause');
+    },
+  );
+
   test('a direct title opens its own file without asking Emby', () async {
     final direct = _Direct({
       'episode-1': DirectMedia(
@@ -157,6 +189,12 @@ void main() {
     await pumpEventQueue();
 
     expect(direct.saved.last.finished, isTrue);
+    expect(harness.store.history.values.single.finished, isTrue);
+    expect(harness.store.history.values.single.downloaded, isTrue);
+    harness.emit(EngineState.playing, position: const Duration(minutes: 2));
+    await pumpEventQueue();
+    expect(harness.store.history.values.last.item.id, 'episode-2');
+    expect(harness.store.history.values.last.downloaded, isFalse);
     expect(harness.store.saved['episode-1'], 0);
     expect(harness.controller.item.id, 'episode-2');
     expect(harness.engine.opens, hasLength(2));
@@ -214,6 +252,7 @@ class _Harness {
   _Harness({
     required EmbyItem item,
     required List<EmbyItem> queue,
+    DateTime Function()? clock,
     DirectPlayback? direct,
   }) : transport = _Transport() {
     api = EmbyApi(transport: transport, diagnostics: DiagnosticLog());
@@ -226,6 +265,7 @@ class _Harness {
       queue: queue,
       originalOnly: true,
       bitrate: null,
+      clock: clock,
       direct: direct,
     );
   }
@@ -339,6 +379,12 @@ class _Transport implements EmbyTransport {
 
 class _Store extends Fake implements EmbyStore {
   final saved = <String, int>{};
+  final history = <String, WatchEntry>{};
+
+  @override
+  Future<void> saveWatchEntry(EmbyAccount account, WatchEntry entry) async {
+    history['${entry.day}/${entry.item.id}'] = entry;
+  }
 
   @override
   Future<int?> resumePoint(EmbyAccount account, String itemId) async => null;

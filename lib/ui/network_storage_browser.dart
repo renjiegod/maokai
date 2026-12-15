@@ -34,6 +34,7 @@ class StorageBrowserPage extends StatefulWidget {
     required this.television,
     this.play,
     this.sessionPassword,
+    this.initialVideo,
   });
 
   final NetworkStorage storage;
@@ -42,6 +43,9 @@ class StorageBrowserPage extends StatefulWidget {
   final EmbyAccount account;
   final bool television;
   final StoragePlayer? play;
+
+  /// Reopen a video from local history using a fresh directory listing.
+  final EmbyItem? initialVideo;
 
   /// Password for a temporary nearby share, kept only while this page is open.
   final String? sessionPassword;
@@ -77,7 +81,37 @@ class _StorageBrowserPageState extends State<StorageBrowserPage>
   @override
   void initState() {
     super.initState();
+    final video = widget.initialVideo;
+    if (video?.path != null) _path = parentStoragePath(video!.path!);
     _load();
+    if (video != null) unawaited(_replay(video));
+  }
+
+  Future<void> _replay(EmbyItem video) async {
+    final listing = _listing;
+    try {
+      final entries = await listing;
+      if (!mounted ||
+          listing != _listing ||
+          ModalRoute.of(context)?.isCurrent != true) {
+        return;
+      }
+      final file = entries
+          .where(
+            (e) => e.isVideo && storageItemId(_connection, e.path) == video.id,
+          )
+          .firstOrNull;
+      if (file == null) {
+        showMessage(context, '这个视频已移走或删除。');
+        return;
+      }
+      await _play(file, entries);
+    } catch (_) {
+      // The folder renders listing errors and offers retry.
+      if (mounted && _cache.containsKey(_path)) {
+        showMessage(context, '打开视频失败，请重试。');
+      }
+    }
   }
 
   @override

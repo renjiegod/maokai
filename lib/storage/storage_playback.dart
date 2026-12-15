@@ -134,6 +134,9 @@ class StorageDirectPlayback extends DirectPlayback {
   }) : _entries = List.unmodifiable(entries),
        videos = List.unmodifiable(entries.where((entry) => entry.isVideo));
 
+  @override
+  String get storageId => connection.id;
+
   final StorageConnection connection;
   final StorageClient client;
   final List<StorageEntry> _entries;

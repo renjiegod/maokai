@@ -63,6 +63,10 @@ abstract class DirectPlayback {
   /// Whether playback saves local resume points in the database.
   bool get persistResume => true;
 
+  /// Identifies a saved network share, so history can reopen its folder
+  /// without mistaking a local file for an Emby item.
+  String? get storageId => null;
+
   /// The media for [item], or null to stream it from the Emby server.
   Future<DirectMedia?> mediaFor(EmbyItem item);
 

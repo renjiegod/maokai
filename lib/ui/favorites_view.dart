@@ -10,6 +10,7 @@ import 'library_views.dart';
 import 'navigation.dart';
 import 'play_queue.dart';
 import 'widgets.dart';
+import 'watch_history_page.dart';
 
 enum FavoriteKind {
   all('全部', ['Movie', 'Series', 'Episode', 'BoxSet']),
@@ -225,6 +226,12 @@ class _FavoritesViewState extends State<FavoritesView> {
                       selected: _history,
                       onSelected: (_) => setState(() => _history = true),
                     ),
+                    if (_history)
+                      ActionChip(
+                        avatar: const Icon(Icons.calendar_month_outlined),
+                        label: const Text('按天查看'),
+                        onPressed: () => openWatchHistory(context, _scope),
+                      ),
                   ],
                 ),
               ),
