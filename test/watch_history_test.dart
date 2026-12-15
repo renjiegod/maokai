@@ -21,6 +21,27 @@ void main() {
   setUp(() => FlutterSecureStorage.setMockInitialValues({}));
 
   test(
+    'reopening after a v3 client keeps the existing history table',
+    () async {
+      final folder = await Directory.systemTemp.createTemp('maokai-reopen-');
+      addTearDown(() => folder.delete(recursive: true));
+      final file = File('${folder.path}/db.sqlite3');
+      final store = EmbyStore(executor: NativeDatabase(file));
+      await store.saveAccount(libraryAccount);
+      await store.saveWatchEntry(libraryAccount, _entry(12, 1));
+      // Drift updates user_version when an older client opens this database.
+      // The previous release leaves newer tables untouched.
+      await store.withDatabase(
+        (db) => db.customStatement('PRAGMA user_version = 3'),
+      );
+      await store.close();
+      final reopened = EmbyStore(executor: NativeDatabase(file));
+      addTearDown(reopened.close);
+      expect(await reopened.watchDays(libraryAccount), ['2025-12-12']);
+    },
+  );
+
+  test(
     'one record per day and episode survives a restart and stays private',
     () async {
       final folder = await Directory.systemTemp.createTemp('maokai-history-');

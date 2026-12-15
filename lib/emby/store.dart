@@ -738,7 +738,7 @@ class _EmbyDatabase extends GeneratedDatabase {
   );
 
   Future<void> _createWatchHistory() => customStatement('''
-    CREATE TABLE watch_history (
+    CREATE TABLE IF NOT EXISTS watch_history (
       server_id TEXT NOT NULL,
       user_id TEXT NOT NULL,
       day TEXT NOT NULL,
