@@ -8,9 +8,11 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:maokai/audio/audio_sources.dart';
 import 'package:maokai/audio/mpv_audio.dart';
 import 'package:maokai/audio/online_audio_panel.dart';
+import 'package:maokai/danmaku/dandanplay_client.dart';
 import 'package:maokai/danmaku/danmaku_overlay.dart';
 import 'package:maokai/danmaku/danmaku_panel.dart';
 import 'package:maokai/danmaku/danmaku_settings.dart';
+import 'package:maokai/danmaku/danmaku_settings_page.dart';
 import 'package:maokai/emby/emby.dart';
 import 'package:maokai/playback/playback_controller.dart';
 import 'package:maokai/playback/player_engine.dart';
@@ -368,6 +370,88 @@ void main() {
       expect(engine.selections.last, isNull);
       expect(player.attachedSubtitles, isEmpty);
     });
+  });
+
+  testWidgets('UHD address is masked, restored and used for playback', (
+    tester,
+  ) async {
+    const address = '${uhdDanmakuRoot}test-personal-key/';
+    const prefix = '/api/v1/danmu/test-personal-key/api/v2';
+    final preferences = MemoryPreferenceStore();
+    final secrets = MemorySecretStore();
+    DanmakuStore create() =>
+        DanmakuStore(preferences: preferences, secrets: secrets);
+    final store = create();
+    await tester.pumpWidget(
+      MaterialApp(home: DanmakuSettingsPage(store: store)),
+    );
+    await tester.pumpAndSettle();
+    final field = find.byType(TextField).first;
+    await tester.enterText(field, uhdDanmakuRoot);
+    await tester.pumpAndSettle();
+    expect(find.textContaining('请粘贴完整'), findsOneWidget);
+    await tester.enterText(field, address);
+    await tester.pumpAndSettle();
+    expect(tester.widget<TextField>(field).obscureText, isTrue);
+    expect(find.text('AppSecret'), findsNothing);
+    await tester.tap(find.text('播放时显示弹幕'));
+    await tester.pumpAndSettle();
+    await tester.pumpWidget(const SizedBox.shrink());
+    await tester.pump();
+    expect(
+      preferences.values.values.join(),
+      isNot(contains('test-personal-key')),
+    );
+    expect(secrets.values.values, contains(address));
+
+    final restored = create();
+    final services = PlayerExtras(
+      danmaku: restored,
+      subtitleSettings: OnlineSubtitleSettingsStore(MemoryPreferenceStore()),
+      web: _Web(const {
+        '$prefix/search/anime': {
+          'animes': [
+            {'animeId': 9, 'animeTitle': '测试动画(2024)【动漫】from qq', 'type': '动漫'},
+          ],
+        },
+        '$prefix/bangumi/9': {
+          'bangumi': {
+            'episodes': [
+              {
+                'episodeId': 92,
+                'episodeNumber': '2',
+                'episodeTitle': '【qq】 第2集',
+              },
+            ],
+          },
+        },
+        '$prefix/comment/92': {
+          'comments': [
+            {'p': '6,1,16777215,[qq]', 'm': '测试'},
+          ],
+        },
+      }),
+    );
+    await _openPlayer(tester, services);
+    await tester.pumpAndSettle();
+    expect(find.byType(DanmakuOverlay), findsOneWidget);
+    await tester.tap(find.byTooltip('弹幕设置'));
+    await tester.pumpAndSettle();
+    expect(find.text('1 条弹幕 · 自动匹配'), findsOneWidget);
+    await tester.pumpWidget(const SizedBox.shrink());
+
+    await tester.pumpWidget(
+      MaterialApp(home: DanmakuSettingsPage(store: restored)),
+    );
+    await tester.pumpAndSettle();
+    expect(tester.widget<TextField>(field).obscureText, isTrue);
+    await tester.tap(find.byTooltip('清空弹幕服务器地址'));
+    await tester.pumpAndSettle();
+    expect(find.text('AppSecret'), findsOneWidget);
+    await tester.pumpWidget(const SizedBox.shrink());
+    await tester.pump();
+    expect(restored.settings.server, defaultDanmakuServer);
+    expect(secrets.values, isEmpty);
   });
 
   testWidgets('the danmaku toggle matches, loads and shows comments', (

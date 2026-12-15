@@ -35,6 +35,7 @@ List<DanmakuComment> parseDandanComments(Object? json) {
   final list = json is Map ? json['comments'] : json;
   if (list is! List) return const [];
   final comments = <DanmakuComment>[];
+  final spaces = RegExp(r'\s+');
   for (final entry in list) {
     if (entry is! Map) continue;
     final text = entry['m'];
@@ -44,13 +45,13 @@ List<DanmakuComment> parseDandanComments(Object? json) {
     if (trimmed.isEmpty) continue;
     final parts = p.split(',');
     final seconds = double.tryParse(parts.first);
-    if (seconds == null || seconds.isNaN || seconds < 0) continue;
+    if (seconds == null || !seconds.isFinite || seconds < 0) continue;
     final mode = parts.length > 1 ? int.tryParse(parts[1]) : null;
     final color = parts.length > 2 ? int.tryParse(parts[2]) : null;
     comments.add(
       DanmakuComment(
         time: Duration(milliseconds: (seconds * 1000).round()),
-        text: trimmed.replaceAll(RegExp(r'\s+'), ' '),
+        text: trimmed.replaceAll(spaces, ' '),
         mode: switch (mode) {
           4 => DanmakuMode.bottom,
           5 => DanmakuMode.top,

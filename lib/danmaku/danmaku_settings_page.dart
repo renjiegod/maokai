@@ -86,7 +86,10 @@ class _DanmakuSettingsPageState extends State<DanmakuSettingsPage> {
       _store.load().then((_) {
         if (!mounted) return;
         setState(() {
-          _server.text = _settings.server;
+          // Leave the default as a hint so a pasted personal URL replaces it.
+          _server.text = _settings.server == defaultDanmakuServer
+              ? ''
+              : _settings.server;
           _appId.text = _settings.appId;
           _secret.text = _store.appSecret;
           _blocked.text = _settings.blockWords.join(', ');
@@ -108,15 +111,17 @@ class _DanmakuSettingsPageState extends State<DanmakuSettingsPage> {
 
   Future<void> _saveTexts() async {
     final server = _server.text.trim();
-    await _store.update(
+    final secret = _secret.text.trim();
+    final store = _store;
+    await store.update(
       _settings.copyWith(
-        server: server.isEmpty ? null : server,
+        server: server.isEmpty ? defaultDanmakuServer : server,
         appId: _appId.text.trim(),
         blockWords: parseBlockWords(_blocked.text),
       ),
     );
-    if (_secret.text.trim() != _store.appSecret) {
-      await _store.setAppSecret(_secret.text);
+    if (secret != store.appSecret) {
+      await store.setAppSecret(secret);
     }
   }
 
@@ -133,12 +138,27 @@ class _DanmakuSettingsPageState extends State<DanmakuSettingsPage> {
     child: TextField(
       controller: controller,
       obscureText: secret,
+      autocorrect: !secret && controller != _server,
+      enableSuggestions: !secret && controller != _server,
+      onChanged: controller == _server ? (_) => setState(() {}) : null,
       minLines: lines,
       maxLines: secret ? 1 : lines,
       onSubmitted: (_) => unawaited(_saveTexts()),
       onTapOutside: (_) => unawaited(_saveTexts()),
       decoration: InputDecoration(
         labelText: label,
+        hintText: controller == _server ? defaultDanmakuServer : null,
+        errorText: controller != _server
+            ? null
+            : uhdDanmakuError(controller.text) ??
+                  (_store.serverSaveFailed ? '无法保存 UHD 地址，请检查本机凭据存储。' : null),
+        suffixIcon: controller == _server && controller.text.isNotEmpty
+            ? IconButton(
+                tooltip: '清空弹幕服务器地址',
+                icon: const Icon(Icons.clear),
+                onPressed: () => setState(controller.clear),
+              )
+            : null,
         helperText: helper,
         helperMaxLines: 3,
         border: const OutlineInputBorder(),
@@ -179,6 +199,7 @@ class _DanmakuSettingsPageState extends State<DanmakuSettingsPage> {
             listenable: _store,
             builder: (context, _) {
               final settings = _settings;
+              final uhd = isUhdDanmakuServer(_server.text);
               return ListView(
                 padding: const EdgeInsets.symmetric(vertical: 8),
                 children: [
@@ -193,18 +214,22 @@ class _DanmakuSettingsPageState extends State<DanmakuSettingsPage> {
                   _field(
                     _server,
                     '弹幕服务器',
-                    helper:
-                        '兼容弹弹play 接口的地址，默认 $defaultDanmakuServer，也可以填自建的 danmu_api 地址。',
+                    secret: uhd,
+                    helper: uhd
+                        ? 'UHD 个人弹幕地址仅保存在本机，无需 AppId 和 AppSecret。清空可恢复默认服务器。'
+                        : '可粘贴 UHD 个人弹幕地址或自建 danmu_api 地址。留空使用弹弹play 官方服务器。',
                   ),
-                  _field(_appId, 'AppId'),
-                  _field(
-                    _secret,
-                    'AppSecret',
-                    helper:
-                        '官方服务器需要向弹弹play 申请的 AppId 和 AppSecret；'
-                        '留空时不签名，仅适用于无需认证的自建服务器。密钥保存在系统安全存储中。',
-                    secret: true,
-                  ),
+                  if (!uhd) ...[
+                    _field(_appId, 'AppId'),
+                    _field(
+                      _secret,
+                      'AppSecret',
+                      helper:
+                          '官方服务器需要向弹弹play 申请的 AppId 和 AppSecret；'
+                          '留空时不签名，仅适用于无需认证的自建服务器。密钥保存在系统安全存储中。',
+                      secret: true,
+                    ),
+                  ],
                   SwitchListTile(
                     title: const Text('自动匹配'),
                     subtitle: const Text('按剧名和集数自动查找弹幕'),

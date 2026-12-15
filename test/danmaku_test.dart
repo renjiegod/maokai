@@ -81,7 +81,111 @@ class FakeStopwatch implements Stopwatch {
 }
 
 void main() {
+  const personalUrl = '${uhdDanmakuRoot}test-personal-key/';
+
   group('dandanplay client', () {
+    test(
+      'UHD preserves the personal path and never signs with saved credentials',
+      () async {
+        const prefix = '/api/v1/danmu/test-personal-key/api/v2';
+        final web = FakeWeb({
+          '$prefix/search/anime': {
+            'animes': [
+              {
+                'animeId': 1,
+                'animeTitle': '流浪地球2(2023)【华语电影】from tencent',
+                'type': '华语电影',
+              },
+              {
+                'animeId': 2,
+                'animeTitle': '流浪地球(2019)【华语电影】from tencent',
+                'type': '华语电影',
+              },
+            ],
+          },
+          '$prefix/bangumi/2': {
+            'bangumi': {
+              'episodes': [
+                {
+                  'episodeId': 21,
+                  'episodeNumber': '1',
+                  'episodeTitle': '【qq】 流浪地球',
+                },
+              ],
+            },
+          },
+          '$prefix/comment/21?withRelated=true&chConvert=0': {
+            'comments': [
+              {'p': '1.25,1,13469695,[qq]', 'm': '测试', 't': 1.25},
+            ],
+          },
+        });
+        const movie = DanmakuTarget(
+          keyword: '流浪地球',
+          seriesKey: 'movie',
+          movie: true,
+        );
+        for (final url in [
+          personalUrl,
+          personalUrl.substring(0, personalUrl.length - 1),
+        ]) {
+          final client = DandanplayClient(
+            web: web,
+            server: url,
+            appId: 'official',
+            appSecret: 'secret',
+          );
+          final found = await client.searchAnime(movie.keyword);
+          final best = rankAnime(found, movie).first;
+          expect(best.anime.title, '流浪地球(2019)【华语电影】from tencent');
+          expect(best.score, greaterThanOrEqualTo(autoMatchThreshold));
+          final episode = (await client.episodes(best.anime.id)).single;
+          final comments = await client.comments(episode.id);
+          expect(comments.single.time, const Duration(milliseconds: 1250));
+          expect(comments.single.color, 13469695);
+        }
+        for (final request in web.requests) {
+          expect(request.url.host, 'smart.uhdnow.com');
+          expect(request.headers, {'Accept': 'application/json'});
+        }
+      },
+    );
+
+    test(
+      'UHD fails closed on missing credentials and hides server echoes',
+      () async {
+        final web = FakeWeb({
+          '/api/v1/danmu/test-personal-key/api/v2/search/anime': {
+            'success': false,
+            'errorMessage': 'invalid $personalUrl',
+          },
+        });
+        for (final url in [
+          uhdDanmakuRoot,
+          personalUrl.replaceFirst('https:', 'http:'),
+          '${personalUrl}extra',
+          '$personalUrl?unwanted=1',
+        ]) {
+          expect(
+            () => DandanplayClient(web: web, server: url),
+            throwsA(isA<DanmakuException>()),
+          );
+        }
+        expect(web.requests, isEmpty);
+        final client = DandanplayClient(web: web, server: personalUrl);
+        await expectLater(
+          client.searchAnime('测试'),
+          throwsA(
+            isA<DanmakuException>().having(
+              (e) => e.message,
+              'message',
+              allOf(contains('UHD'), isNot(contains('test-personal-key'))),
+            ),
+          ),
+        );
+      },
+    );
+
     test(
       'signs with Base64 of the SHA-256 digest of id, time, path and secret',
       () {
@@ -250,6 +354,37 @@ void main() {
   });
 
   group('matching', () {
+    test('UHD series preserve seasons and ignore category and provider when ranking', () {
+      const target = DanmakuTarget(
+        keyword: '庆余年',
+        season: 2,
+        episode: 3,
+        seriesKey: 's',
+      );
+      final ranked = rankAnime(const [
+        DandanAnime(
+          id: 1,
+          title: '庆余年(2019)【国产剧】from tencent',
+          type: '国产剧',
+          episodeCount: 46,
+        ),
+        DandanAnime(
+          id: 2,
+          title: '庆余年第二季(2024)【电视剧】from 360',
+          type: '电视剧',
+          episodeCount: 36,
+        ),
+        DandanAnime(
+          id: 3,
+          title: '别的剧(2024)【电视剧】from 360',
+          type: '电视剧',
+          episodeCount: 36,
+        ),
+      ], target);
+      expect(ranked.first.anime.id, 2);
+      expect(ranked.last.score, lessThan(autoMatchThreshold));
+    });
+
     test('cleans names into keywords', () {
       expect(
         cleanTitle('Re:Zero kara Hajimeru Isekai Seikatsu'),
@@ -589,6 +724,45 @@ void main() {
   });
 
   group('settings', () {
+    test('UHD migrates private URLs, isolates manual picks and clears credentials on reset', () async {
+      final preferences = MemoryPreferenceStore();
+      final secrets = MemorySecretStore();
+      DanmakuStore create() =>
+          DanmakuStore(preferences: preferences, secrets: secrets);
+      await preferences.write(
+        'danmaku.settings',
+        jsonEncode({'enabled': true, 'server': personalUrl}),
+      );
+      final store = create();
+      await store.load();
+      expect(store.settings.server, personalUrl);
+      expect(secrets.values.values, contains(personalUrl));
+      await store.savePick(
+        'series:1',
+        const DanmakuPick(animeId: 7, animeTitle: '三体'),
+      );
+      await store.update(store.settings.copyWith(speed: 1.2));
+      expect(
+        preferences.values.values.join(),
+        isNot(contains('test-personal-key')),
+      );
+      final restored = create();
+      await restored.load();
+      expect(restored.settings.server, personalUrl);
+      expect(restored.pick('series:1')?.animeId, 7);
+      final missing = DanmakuStore(
+        preferences: preferences,
+        secrets: MemorySecretStore(),
+      );
+      await missing.load();
+      expect(uhdDanmakuError(missing.settings.server), isNotNull);
+      await restored.update(
+        restored.settings.copyWith(server: defaultDanmakuServer),
+      );
+      expect(restored.pick('series:1'), isNull);
+      expect(secrets.values, isEmpty);
+    });
+
     test('persist with the secret kept apart, plus per-series data', () async {
       final preferences = MemoryPreferenceStore();
       final secrets = MemorySecretStore();

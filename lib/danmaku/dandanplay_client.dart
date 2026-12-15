@@ -1,4 +1,5 @@
 import 'dart:convert';
+import 'dart:isolate';
 
 import 'package:crypto/crypto.dart';
 
@@ -6,6 +7,32 @@ import '../subtitles/web_client.dart';
 import 'danmaku_comment.dart';
 
 const defaultDanmakuServer = 'https://api.dandanplay.net';
+const uhdDanmakuRoot = 'https://smart.uhdnow.com/api/v1/danmu/';
+final _uhdHost = Uri.parse(uhdDanmakuRoot).host;
+
+Uri? _serverUri(String server) {
+  final text = server.trim();
+  if (text.isEmpty) return Uri.parse(defaultDanmakuServer);
+  return Uri.tryParse(text.contains('://') ? text : 'https://$text');
+}
+
+// Recognize even an incomplete address while editing. The path contains
+// a personal credential, so it must never be stored in plain preferences.
+bool isUhdDanmakuServer(String server) => _serverUri(server)?.host == _uhdHost;
+
+String? uhdDanmakuError(String server) {
+  final uri = _serverUri(server);
+  if (uri == null || uri.host != _uhdHost) return null;
+  if (uri.scheme != 'https' ||
+      uri.port != 443 ||
+      uri.userInfo.isNotEmpty ||
+      uri.hasQuery ||
+      uri.hasFragment ||
+      !RegExp(r'^/api/v1/danmu/[a-zA-Z0-9_-]+/?$').hasMatch(uri.path)) {
+    return '请粘贴完整的 UHD 个人弹幕地址（HTTPS）。';
+  }
+  return null;
+}
 
 class DanmakuException implements Exception {
   const DanmakuException(this.message);
@@ -43,8 +70,10 @@ class DandanAnime {
   final String typeDescription;
   final int? episodeCount;
 
-  bool get isMovie => type == 'movie' || type == 'jpmovie';
-  bool get isTv => type == 'tvseries' || type == 'web';
+  bool get isMovie =>
+      type == 'movie' || type == 'jpmovie' || type.endsWith('电影');
+  bool get isTv =>
+      type == 'tvseries' || type == 'web' || type.endsWith('剧') || type == '动漫';
 }
 
 class DandanEpisode {
@@ -87,11 +116,12 @@ class DandanplayClient {
   final String appSecret;
   final DateTime Function() _now;
 
+  bool get _uhd => base.host == _uhdHost;
+
   static Uri _base(String server) {
-    var text = server.trim();
-    if (text.isEmpty) text = defaultDanmakuServer;
-    if (!text.contains('://')) text = 'https://$text';
-    final parsed = Uri.tryParse(text);
+    final error = uhdDanmakuError(server);
+    if (error != null) throw DanmakuException(error);
+    final parsed = _serverUri(server);
     if (parsed == null ||
         !(parsed.scheme == 'https' || parsed.scheme == 'http') ||
         parsed.host.isEmpty) {
@@ -114,10 +144,12 @@ class DandanplayClient {
     sha256.convert(utf8.encode('$appId$timestamp$path$appSecret')).bytes,
   );
 
-  /// The headers that sign a request to [url], or none without
-  /// credentials, which only no-auth and self-hosted servers accept.
+  /// UHD authenticates with its URL, even if the user previously configured
+  /// credentials for the official server.
   Map<String, String> signatureHeaders(Uri url) {
-    if (appId.trim().isEmpty || appSecret.trim().isEmpty) return const {};
+    if (_uhd || appId.trim().isEmpty || appSecret.trim().isEmpty) {
+      return const {};
+    }
     final timestamp = _now().millisecondsSinceEpoch ~/ 1000;
     return {
       'X-AppId': appId.trim(),
@@ -136,7 +168,7 @@ class DandanplayClient {
     queryParameters: query == null || query.isEmpty ? null : query,
   );
 
-  Future<Map<Object?, Object?>> _get(Uri url) async {
+  Future<WebResponse> _request(Uri url) async {
     final WebResponse response;
     try {
       response = await web.get(
@@ -145,9 +177,11 @@ class DandanplayClient {
         maxBytes: 24 << 20,
       );
     } on WebException catch (error) {
+      if (_uhd) throw const DanmakuException('连接 UHD 弹幕服务器失败，请稍后重试。');
       throw DanmakuException('连接弹幕服务器失败：${error.message}');
     }
     if (response.statusCode == 401 || response.statusCode == 403) {
+      if (_uhd) throw const DanmakuException('UHD 拒绝了请求，请检查个人弹幕地址是否有效。');
       throw const DanmakuException(
         '弹幕服务器拒绝了请求。官方服务器需要在设置里填写 AppId 和 AppSecret。',
       );
@@ -155,6 +189,13 @@ class DandanplayClient {
     if (!response.ok) {
       throw DanmakuException('弹幕服务器返回错误（HTTP ${response.statusCode}）。');
     }
+    return response;
+  }
+
+  Future<Map<Object?, Object?>> _get(Uri url) async =>
+      _decode(await _request(url), _uhd);
+
+  static Map<Object?, Object?> _decode(WebResponse response, bool uhd) {
     final Object? decoded;
     try {
       decoded = jsonDecode(response.text);
@@ -163,6 +204,7 @@ class DandanplayClient {
     }
     if (decoded is! Map) throw const DanmakuException('弹幕服务器返回的数据无效。');
     if (decoded['success'] == false) {
+      if (uhd) throw const DanmakuException('UHD 弹幕请求失败，请检查个人弹幕地址或稍后重试。');
       final message = decoded['errorMessage'];
       throw DanmakuException(
         message is String && message.isNotEmpty
@@ -202,12 +244,18 @@ class DandanplayClient {
   Future<List<DanmakuComment>> comments(
     int episodeId, {
     bool withRelated = true,
-  }) async => parseDandanComments(
-    await _get(
+  }) async {
+    final response = await _request(
       endpoint('/api/v2/comment/$episodeId', {
         'withRelated': '$withRelated',
         'chConvert': '0',
       }),
-    ),
-  );
+    );
+    // UHD movies can have over 100,000 comments. Decode and sort large
+    // responses away from the player UI without capturing the HTTP client.
+    final uhd = _uhd;
+    List<DanmakuComment> parse() => parseDandanComments(_decode(response, uhd));
+    if (response.body.length > 256 << 10) return Isolate.run(parse);
+    return parse();
+  }
 }

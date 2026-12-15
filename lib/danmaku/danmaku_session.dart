@@ -1,5 +1,7 @@
 import 'dart:async';
+import 'dart:convert';
 
+import 'package:crypto/crypto.dart';
 import 'package:flutter/foundation.dart';
 
 import '../playback/playback_controller.dart';
@@ -41,6 +43,7 @@ class DanmakuSession extends ChangeNotifier {
   /// Comments by server and episode, so replaying an episode is instant.
   static final _cache = <String, List<DanmakuComment>>{};
   static const _cacheLimit = 12;
+  static const _cachedCommentLimit = 250000;
 
   final PlaybackController player;
   final DanmakuStore store;
@@ -77,13 +80,15 @@ class DanmakuSession extends ChangeNotifier {
   void start() {
     if (_started) return;
     _started = true;
-    player.addListener(_onPlayer);
-    store.addListener(_onStore);
     unawaited(
       store.load().then((_) {
         if (_disposed) return;
+        // Do not match before the personal server address is restored.
+        player.addListener(_onPlayer);
+        store.addListener(_onStore);
         _blocked = settings.blockWords.join('\n');
         _onPlayer();
+        _notify();
       }),
     );
   }
@@ -226,13 +231,15 @@ class DanmakuSession extends ChangeNotifier {
     required int generation,
   }) async {
     _set(DanmakuStatus.loading, '正在加载弹幕…');
-    final key = '${settings.server}|${episode.id}|${settings.withRelated}';
+    final server = sha256.convert(utf8.encode(settings.server));
+    final key = '$server|${episode.id}|${settings.withRelated}';
     final list =
         _cache.remove(key) ??
         await client().comments(episode.id, withRelated: settings.withRelated);
     _cache[key] = list;
-    while (_cache.length > _cacheLimit) {
-      _cache.remove(_cache.keys.first);
+    var count = _cache.values.fold<int>(0, (sum, list) => sum + list.length);
+    while (_cache.length > _cacheLimit || count > _cachedCommentLimit) {
+      count -= _cache.remove(_cache.keys.first)!.length;
     }
     if (_disposed || generation != _generation) return;
     _all = list;

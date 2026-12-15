@@ -222,10 +222,18 @@ DanmakuTarget danmakuTarget(EmbyItem item, {String? fileName}) {
   );
 }
 
+// UHD decorates titles with a year, category and source. Keep those in
+// manual search results, but compare just the work's name when ranking.
+final _sourceSuffix = RegExp(
+  r'\s*(?:[（(]\d{4}[）)])?\s*【[^】]+】\s*from\s+.+$',
+  caseSensitive: false,
+);
+
 /// How well [anime] fits [target]; higher is better.
 int scoreAnime(DandanAnime anime, DanmakuTarget target) {
   final query = normalizeTitle(target.keyword);
-  final title = normalizeTitle(anime.title);
+  final name = anime.title.replaceFirst(_sourceSuffix, '');
+  final title = normalizeTitle(name);
   var score = 0;
   if (query.isNotEmpty && title == query) {
     score += 40;
@@ -237,7 +245,7 @@ int scoreAnime(DandanAnime anime, DanmakuTarget target) {
   }
   final ova = anime.type == 'ova' || anime.type == 'tvspecial';
   final liveAction =
-      _liveActionWords.hasMatch(anime.title) &&
+      _liveActionWords.hasMatch(name) &&
       !_liveActionWords.hasMatch(target.keyword);
   if (target.movie) {
     if (anime.isMovie) {
@@ -247,7 +255,7 @@ int scoreAnime(DandanAnime anime, DanmakuTarget target) {
     }
     if (liveAction && !anime.isMovie) score -= 35;
   } else {
-    if (anime.isTv) score += 20;
+    if (anime.isTv && score > 0) score += 20;
     if (anime.isMovie || ova) score -= 10;
     if (liveAction) score -= 35;
     final episode = target.episode;
@@ -256,7 +264,7 @@ int scoreAnime(DandanAnime anime, DanmakuTarget target) {
       score += count >= episode ? 10 : -15;
     }
     final wanted = target.season ?? 1;
-    final named = seasonInTitle(anime.title);
+    final named = seasonInTitle(name);
     if (named != null) {
       score += named == wanted ? 15 : -10;
     } else if (wanted > 1) {

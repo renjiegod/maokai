@@ -139,7 +139,7 @@ class DanmakuSettings {
 
   Map<String, Object?> toJson() => {
     'enabled': enabled,
-    'server': server,
+    'server': isUhdDanmakuServer(server) ? uhdDanmakuRoot : server,
     'appId': appId,
     'autoMatch': autoMatch,
     'withRelated': withRelated,
@@ -222,6 +222,7 @@ class DanmakuStore extends ChangeNotifier {
   static const _settingsKey = 'danmaku.settings';
   static const _seriesKey = 'danmaku.series';
   static const _secretKey = 'maokai_danmaku_app_secret';
+  static const _uhdKey = 'maokai_danmaku_uhd_url';
 
   /// Series entries kept; the oldest go first.
   static const seriesLimit = 300;
@@ -232,6 +233,8 @@ class DanmakuStore extends ChangeNotifier {
   String appSecret = '';
   Map<String, Map<String, Object?>> _series = {};
   Future<void>? _loading;
+  Future<void> _savingServer = Future.value();
+  bool serverSaveFailed = false;
 
   Future<void> load() => _loading ??= _load();
 
@@ -262,6 +265,23 @@ class DanmakuStore extends ChangeNotifier {
     } catch (error) {
       debugPrint('Danmaku preferences unavailable: $error');
     }
+    if (settings.server == uhdDanmakuRoot) {
+      try {
+        final address = await _secrets.read(_uhdKey);
+        if (address != null && isUhdDanmakuServer(address)) {
+          settings = settings.copyWith(server: address);
+        }
+      } catch (_) {
+        // Keep the incomplete UHD address. Never fall back to a different
+        // server and send the user's searches there.
+      }
+    } else if (isUhdDanmakuServer(settings.server)) {
+      // Previous versions stored a manually pasted address in preferences.
+      await _saveServer(settings.server);
+      if (!serverSaveFailed) {
+        await _preferences.write(_settingsKey, jsonEncode(settings.toJson()));
+      }
+    }
     try {
       appSecret = await _secrets.read(_secretKey) ?? '';
     } catch (error) {
@@ -271,9 +291,32 @@ class DanmakuStore extends ChangeNotifier {
   }
 
   Future<void> update(DanmakuSettings next) async {
+    final changed =
+        settings.server != next.server &&
+        (isUhdDanmakuServer(settings.server) ||
+            isUhdDanmakuServer(next.server));
     settings = next;
+    if (changed || serverSaveFailed) {
+      _savingServer = _savingServer.then((_) => _saveServer(next.server));
+    }
     notifyListeners();
-    await _preferences.write(_settingsKey, jsonEncode(next.toJson()));
+    await _savingServer;
+    await _preferences.write(_settingsKey, jsonEncode(settings.toJson()));
+  }
+
+  Future<void> _saveServer(String address) async {
+    final previousFailure = serverSaveFailed;
+    try {
+      if (isUhdDanmakuServer(address)) {
+        await _secrets.write(_uhdKey, address);
+      } else {
+        await _secrets.delete(_uhdKey);
+      }
+      serverSaveFailed = false;
+    } catch (_) {
+      serverSaveFailed = true;
+    }
+    if (serverSaveFailed != previousFailure) notifyListeners();
   }
 
   Future<void> setAppSecret(String value) async {
@@ -294,8 +337,12 @@ class DanmakuStore extends ChangeNotifier {
         : null;
   }
 
+  // UHD and the official catalogue do not share title or episode IDs.
+  String _pickKey(String seriesKey) =>
+      isUhdDanmakuServer(settings.server) ? 'uhd:$seriesKey' : seriesKey;
+
   DanmakuPick? pick(String seriesKey) {
-    final entry = _series[seriesKey];
+    final entry = _series[_pickKey(seriesKey)];
     final id = entry?['animeId'];
     if (entry == null || id is! num) return null;
     return DanmakuPick(
@@ -317,7 +364,7 @@ class DanmakuStore extends ChangeNotifier {
       });
 
   Future<void> savePick(String seriesKey, DanmakuPick? pick) =>
-      _editSeries(seriesKey, (entry) {
+      _editSeries(_pickKey(seriesKey), (entry) {
         if (pick == null) {
           entry
             ..remove('animeId')
