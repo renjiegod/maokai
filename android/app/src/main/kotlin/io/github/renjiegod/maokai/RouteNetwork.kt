@@ -197,7 +197,7 @@ internal class RouteRequestInterceptor(private val origin: HttpUrl) : Intercepto
         isTrustedEmbyResource(from) && from.isHttps && from.port == 443 &&
             from.host in uhdOrigins && uhdStream.matches(from.encodedPath) &&
             to.isHttps && to.port == 443 &&
-            (to.host in uhdVideoHosts || uhdRegionalNode.matches(to.host)) &&
+            (to.host == from.host || to.host in uhdVideoHosts || uhdRegionalNode.matches(to.host)) &&
             to.fragment == null && uhdVideo.matches(to.encodedPath) &&
             to.querySize == 1 && to.encodedQuery?.startsWith("api_key=") == true &&
             to.queryParameter("api_key") == token

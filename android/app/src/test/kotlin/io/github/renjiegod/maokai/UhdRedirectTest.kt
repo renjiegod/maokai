@@ -49,7 +49,8 @@ class UhdRedirectTest {
     fun onlyTheFirstUhdVideoHopReceivesTheEchoedTokenAsAHeader() {
         for (origin in listOf(base, "https://v1.uhdnow.com/emby/", "https://v1.uhdgo.com/emby/")) {
             val regional = video.replace("v1-vod1.uhdnow.com", "cu-optimize.uhdnow.online")
-            for (vod in listOf(video, video.replace("vod1", "vod2"), regional)) {
+            val sameHost = origin.toHttpUrl().resolve("/play/video/abc_123").toString()
+            for (vod in listOf(sameHost, video, video.replace("vod1", "vod2"), regional)) {
                 val requests = trace("$vod?api_key=example", "https://cdn.example/file?api_key=example&sig=a%2Bb", origin = origin)
                 assertEquals(3, requests.size)
                 val redirected = requests[1]
@@ -66,6 +67,9 @@ class UhdRedirectTest {
     @Test
     fun rejectsLookalikesMissingProofAndIndirectRedirects() {
         val denied = listOf(
+            trace("https://v1.uhdgo.com/play/video/abc_123?api_key=example"),
+            trace("https://smart.uhdnow.com/play/video/abc_123?api_key=another"),
+            trace("https://smart.uhdnow.com/play/image/abc_123?api_key=example"),
             trace(destination, origin = "https://smart.uhdnow.com.example/emby/"),
             trace(destination, origin = "https://smart.uhdnow.com:444/emby/"),
             trace(destination, origin = "http://smart.uhdnow.com/emby/"),

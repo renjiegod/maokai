@@ -1,4 +1,4 @@
-// UHD uses a separate playback gateway and same-host artwork outside /emby.
+// UHD can serve /play/video on the Emby host or a dedicated gateway.
 // Keep the video checks in sync with RouteRequestInterceptor on Android.
 bool _uhdOrigin(Uri uri) =>
     uri.scheme == 'https' &&
@@ -24,7 +24,8 @@ bool isUhdVideoRedirect(Uri from, Uri to, String token) =>
     to.port == 443 &&
     to.userInfo.isEmpty &&
     !to.hasFragment &&
-    (const {'v1-vod1.uhdnow.com', 'v1-vod2.uhdnow.com'}.contains(to.host) ||
+    (to.host == from.host ||
+        const {'v1-vod1.uhdnow.com', 'v1-vod2.uhdnow.com'}.contains(to.host) ||
         _regionalNode.hasMatch(to.host)) &&
     _video.hasMatch(to.path) &&
     token.isNotEmpty &&

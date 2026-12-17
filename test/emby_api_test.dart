@@ -17,6 +17,7 @@ void main() {
     );
     for (final host in ['smart.uhdnow.com', 'v1.uhdnow.com', 'v1.uhdgo.com']) {
       for (final vod in [
+        host,
         'v1-vod1.uhdnow.com',
         'v1-vod2.uhdnow.com',
         'cu-optimize.uhdnow.online',
@@ -39,6 +40,9 @@ void main() {
     expect(clean.external, isTrue);
     expect(clean.uri.hasQuery, isFalse);
     for (final (src, dst) in [
+      (from, to.replace(host: 'v1.uhdgo.com')),
+      (from, to.replace(host: from.host, query: 'api_key=another')),
+      (from, to.replace(host: from.host, path: '/play/image/a')),
       (from.replace(host: 'smart.uhdnow.com.other.test'), to),
       (from.replace(scheme: 'http'), to),
       (from.replace(port: 444), to),
