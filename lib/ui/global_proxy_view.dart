@@ -36,7 +36,7 @@ class GlobalProxyEntry extends StatelessWidget {
   Widget build(BuildContext context) => ListenableBuilder(
     listenable: Listenable.merge([globalProxy, globalProxy.connection]),
     builder: (context, _) {
-      final proxy = globalProxy.resolved;
+      final proxy = globalProxy.active;
       final device = globalProxy.device;
       final target = device != null
           ? nearbyProxyLabel(device.device)
@@ -337,7 +337,9 @@ class _GlobalProxyPageState extends State<GlobalProxyPage> {
                       ListTile(
                         contentPadding: EdgeInsets.zero,
                         title: Text(nearbyProxyLabel(device.device)),
-                        subtitle: const Text('自动使用这台设备的当前局域网地址'),
+                        subtitle: Text(
+                          '${device.device.address.address}:$_nearbyPort · 电脑退出 Maokai 后仍可使用代理。换址时请打开电脑上的 Maokai。',
+                        ),
                       ),
                       TextButton(
                         onPressed: _saving || _discovering
@@ -503,7 +505,7 @@ class _ProxySharingPanel extends StatelessWidget {
           SwitchListTile(
             contentPadding: EdgeInsets.zero,
             title: const Text('共享本机代理地址'),
-            subtitle: const Text('请先在代理软件里允许局域网连接。'),
+            subtitle: const Text('请先在代理软件里允许局域网连接。关闭共享后，已配对设备仍可使用原地址。'),
             value: sharing.port != null,
             onChanged: !sharing.loaded
                 ? null

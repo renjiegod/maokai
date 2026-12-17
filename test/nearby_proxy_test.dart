@@ -19,14 +19,29 @@ class _FixtureNetwork extends HttpOverrides {
   HttpClient createHttpClient(SecurityContext? context) =>
       super.createHttpClient(context)
         ..connectionFactory = (uri, proxyHost, proxyPort) {
-          if (proxyHost?.endsWith('.invalid') ?? false) {
-            throw const SocketException('Proxy device unavailable');
-          }
           return Socket.startConnect(
             InternetAddress.loopbackIPv4,
             proxyPort ?? uri.port,
           );
         };
+}
+
+Future<void> _connect(GlobalProxySettings settings, Uri target) async {
+  final connected = Completer<void>();
+  void onConnection() {
+    if (settings.connection.value == ProxyConnection.reachable &&
+        !connected.isCompleted) {
+      connected.complete();
+    }
+  }
+
+  settings.connection.addListener(onConnection);
+  try {
+    settings.startMonitoring(() => target);
+    await connected.future.timeout(const Duration(seconds: 5));
+  } finally {
+    settings.connection.removeListener(onConnection);
+  }
 }
 
 void main() {
@@ -185,7 +200,7 @@ void main() {
       );
       NearbyProxyAddress? current = (device: oldDevice, port: first.port);
       final restored = GlobalProxySettings(
-        resolveDevice: (saved, previous) async {
+        resolveDevice: (saved) async {
           expect(saved.device.id, _id);
           expect(saved.pairing.key, pairing.key);
           return current;
@@ -194,7 +209,7 @@ void main() {
       addTearDown(restored.dispose);
       await restored.load();
       expect(restored.device?.device.id, _id);
-      expect(restored.resolved, isNull);
+      expect(restored.active?.host, oldDevice.address.address);
 
       final target = Uri.parse('http://127.0.0.1:${direct.port}/health');
       await HttpOverrides.runWithHttpOverrides(() async {
@@ -203,19 +218,8 @@ void main() {
         Future<String> request() async =>
             utf8.decodeStream(await (await client.getUrl(target)).close());
 
-        await expectLater(request(), throwsA(isA<SocketException>()));
-        final connected = Completer<void>();
-        void onConnection() {
-          if (restored.connection.value == ProxyConnection.reachable &&
-              !connected.isCompleted) {
-            connected.complete();
-          }
-        }
-
-        restored.connection.addListener(onConnection);
-        restored.startMonitoring(() => target);
-        await connected.future.timeout(const Duration(seconds: 5));
-        restored.connection.removeListener(onConnection);
+        expect(await request(), 'first');
+        await _connect(restored, target);
         expect(await request(), 'first');
 
         final settingsRevision = restored.settingsRevision;
@@ -230,18 +234,84 @@ void main() {
         );
         expect(await request(), 'second');
 
+        // Closing the sharing app must not replace a working proxy or
+        // trigger a playback reload, even after the computer changed IP.
+        final active = restored.active;
+        final revision = restored.revision;
         current = null;
         await restored.checkNow();
+        expect(restored.connection.value, ProxyConnection.reachable);
+        expect(restored.active, same(active));
+        expect(restored.revision, revision);
+        expect(await request(), 'second');
+
+        // Saving a page opened before the move must not restore the old IP.
+        await restored.save(
+          persisted.configured,
+          enabled: true,
+          device: persisted.device,
+          expectedRevision: settingsRevision,
+        );
+        expect(restored.active, same(active));
+
+        final restarted = GlobalProxySettings(
+          resolveDevice: (_) async => throw const SocketException('offline'),
+        );
+        addTearDown(restarted.dispose);
+        await restarted.load();
+        expect(restarted.device?.device.endpoint, newDevice.endpoint);
+        expect(restarted.active?.host, newDevice.address.address);
+        expect(restarted.active?.port, second.port);
+        await _connect(restarted, target);
+        final afterRestart = restarted.httpClient();
+        addTearDown(() => afterRestart.close(force: true));
+        expect(
+          await utf8.decodeStream(
+            await (await afterRestart.getUrl(target)).close(),
+          ),
+          'second',
+        );
+
+        // The proxy itself going down must never send requests directly.
+        await second.close(force: true);
+        await restored.checkNow();
         expect(restored.connection.value, ProxyConnection.reconnecting);
+        expect(restored.active, same(active));
         await expectLater(request(), throwsA(isA<SocketException>()));
         expect(directRequests, 0);
 
-        current = (device: newDevice, port: second.port);
+        current = (device: oldDevice, port: first.port);
         await restored.checkNow();
         expect(restored.connection.value, ProxyConnection.reachable);
-        expect(await request(), 'second');
+        expect(await request(), 'first');
         expect(authorization, everyElement('Basic bGFuOnRlc3QtcGFzc3dvcmQ='));
       }, _FixtureNetwork());
     },
   );
+
+  test('a late discovery cannot overwrite a disabled proxy', () async {
+    FlutterSecureStorage.setMockInitialValues({});
+    final original = NearbyDevice.fromEndpoint('192.168.9.2:40000', id: _id)!;
+    final moved = NearbyDevice.fromEndpoint('192.168.9.3:40001', id: _id)!;
+    final pairing = NearbyPairing.fromValues(_id, 'ab' * 32)!;
+    final pending = Completer<NearbyProxyAddress?>();
+    final settings = GlobalProxySettings(resolveDevice: (_) => pending.future);
+    addTearDown(settings.dispose);
+    final proxy = EmbyProxy(host: original.address.address, port: 7890);
+    final device = SavedNearbyDevice(original, pairing);
+    await settings.save(proxy, enabled: true, device: device);
+    settings.startMonitoring(() => Uri.parse('http://example.invalid/'));
+    await settings.save(proxy, enabled: false, device: device);
+    pending.complete((device: moved, port: 8899));
+    await Future<void>.delayed(Duration.zero);
+
+    expect(settings.connection.value, ProxyConnection.disabled);
+    expect(settings.active, isNull);
+    final restarted = GlobalProxySettings();
+    addTearDown(restarted.dispose);
+    await restarted.load();
+    expect(restarted.active, isNull);
+    expect(restarted.device?.device.endpoint, original.endpoint);
+    expect(restarted.configured?.port, 7890);
+  });
 }

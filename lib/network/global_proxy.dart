@@ -8,7 +8,6 @@ import 'package:flutter/foundation.dart';
 
 import '../diagnostics.dart';
 import '../emby/models.dart';
-import '../nearby/discovery.dart';
 import '../nearby/pairing.dart';
 import '../nearby/pairing_store.dart';
 import '../security/credential_store.dart';
@@ -20,24 +19,16 @@ enum ProxyConnection { disabled, checking, reachable, reconnecting }
 class GlobalProxySettings extends ChangeNotifier {
   GlobalProxySettings({
     CredentialStore? credentials,
-    Future<NearbyProxyAddress?> Function(SavedNearbyDevice, NearbyDevice?)?
-    resolveDevice,
+    Future<NearbyProxyAddress?> Function(SavedNearbyDevice)? resolveDevice,
   }) : _credentials = credentials ?? const CredentialStore(),
        _resolveDevice = resolveDevice ?? resolveNearbyProxy;
 
   static const _key = 'maokai_global_http_proxy';
   final CredentialStore _credentials;
-  final Future<NearbyProxyAddress?> Function(SavedNearbyDevice, NearbyDevice?)
-  _resolveDevice;
-  // Keep all proxy-enabled routes fail-closed until the paired device answers.
-  static const _unresolved = EmbyProxy(
-    host: 'proxy-unavailable.invalid',
-    port: 9,
-  );
+  final Future<NearbyProxyAddress?> Function(SavedNearbyDevice) _resolveDevice;
   EmbyProxy? _configured;
   EmbyProxy? _active;
   SavedNearbyDevice? _device;
-  NearbyDevice? _lastAddress;
   String? _directive;
   int _revision = 0;
   int _settingsRevision = 0;
@@ -53,7 +44,6 @@ class GlobalProxySettings extends ChangeNotifier {
   EmbyProxy? get configured => _configured;
   EmbyProxy? get active => _active;
   SavedNearbyDevice? get device => _device;
-  EmbyProxy? get resolved => identical(_active, _unresolved) ? null : _active;
   int get settingsRevision => _settingsRevision;
   int get revision => _revision;
   ValueListenable<ProxyConnection> get connection => _connection;
@@ -86,7 +76,7 @@ class GlobalProxySettings extends ChangeNotifier {
         ),
       _ => throw const FormatException('全局代理配置无效。'),
     };
-    httpProxyDirective(proxy);
+    _validate(proxy, device);
     _apply(proxy, enabled, device);
   }
 
@@ -95,12 +85,23 @@ class GlobalProxySettings extends ChangeNotifier {
     required bool enabled,
     SavedNearbyDevice? device,
     int? expectedRevision,
-  }) {
-    final saved = _saving.then(
-      (_) => _save(proxy, enabled, device, expectedRevision),
-    );
+  }) => _serialize(() => _save(proxy, enabled, device, expectedRevision));
+
+  Future<void> _serialize(Future<void> Function() action) {
+    final saved = _saving.then((_) => action());
     _saving = saved.then<void>((_) {}, onError: (Object _) {});
     return saved;
+  }
+
+  bool _sameDevice(SavedNearbyDevice? device) =>
+      (_device?.device.id, _device?.pairing.key) ==
+      (device?.device.id, device?.pairing.key);
+
+  void _validate(EmbyProxy proxy, SavedNearbyDevice? device) {
+    httpProxyDirective(proxy);
+    if (device != null && device.device.address.address != proxy.host) {
+      throw const EmbyException(EmbyErrorKind.invalidAddress, '代理地址与已配对设备不符。');
+    }
   }
 
   Future<void> _save(
@@ -118,50 +119,52 @@ class GlobalProxySettings extends ChangeNotifier {
     if (enabled && proxy == null) {
       throw const EmbyException(EmbyErrorKind.invalidInput, '请填写代理地址和端口。');
     }
-    if (proxy != null) httpProxyDirective(proxy);
     if (proxy == null) {
       await _credentials.delete(key: _key);
-    } else {
-      await _credentials.write(
-        key: _key,
-        value: jsonEncode({
-          'enabled': enabled,
-          'host': proxy.host,
-          'port': proxy.port,
-          'username': ?proxy.username,
-          'password': ?proxy.password,
-          'nearbyDevice': ?device?.toJson(),
-        }),
-      );
+      _apply(null, false, null);
+      return;
     }
-    _apply(proxy, enabled, proxy == null ? null : device);
+    // A settings page opened before rediscovery may still hold the old IP.
+    if (device != null && _sameDevice(device)) {
+      device = _device;
+      proxy = _atAddress(proxy, _configured!.host, _configured!.port);
+    }
+    _validate(proxy, device);
+    await _write(proxy, enabled, device);
+    _apply(proxy, enabled, device);
   }
 
+  Future<void> _write(
+    EmbyProxy proxy,
+    bool enabled,
+    SavedNearbyDevice? device,
+  ) => _credentials.write(
+    key: _key,
+    value: jsonEncode({
+      'enabled': enabled,
+      'host': proxy.host,
+      'port': proxy.port,
+      'username': ?proxy.username,
+      'password': ?proxy.password,
+      'nearbyDevice': ?device?.toJson(),
+    }),
+  );
+
   void _apply(EmbyProxy? proxy, bool enabled, SavedNearbyDevice? device) {
-    final selectionChanged =
-        (_device?.device.id, _device?.pairing.key) !=
-        (device?.device.id, device?.pairing.key);
+    final selectionChanged = !_sameDevice(device);
     final settingsChanged =
         selectionChanged ||
         !_sameProxy(_configured, proxy) ||
         enabled != (active != null);
     if (!settingsChanged) return;
     final previous = _directive;
-    if (selectionChanged) _lastAddress = null;
     _configured = proxy;
     _device = device;
     _settingsRevision++;
     _revision++;
-    final current = resolved;
-    _setActive(
-      !enabled
-          ? null
-          : device == null
-          ? proxy
-          : !selectionChanged && current != null && proxy != null
-          ? _atAddress(proxy, current.host, current.port)
-          : _unresolved,
-    );
+    // Pairing verifies the proxy address before save. The desktop app only
+    // advertises changes; it does not forward requests to the proxy.
+    _setActive(enabled ? proxy : null);
     if (previous != _directive || selectionChanged) _resetProbe();
     notifyListeners();
   }
@@ -230,30 +233,19 @@ class GlobalProxySettings extends ChangeNotifier {
     if (device != null) {
       NearbyProxyAddress? address;
       try {
-        address = await _resolveDevice(device, _lastAddress);
+        address = await _resolveDevice(device);
       } on IOException {
         // Wi-Fi may be unavailable during discovery.
       } on OSError {
         // The interface may have disappeared during discovery.
       }
       if (!identical(_probe, probe)) return;
-      if (address != null) _lastAddress = address.device;
-      final next = address == null
-          ? _unresolved
-          : _atAddress(
-              _configured!,
-              address.device.address.address,
-              address.port,
-            );
-      if (!_sameProxy(active, next)) {
-        _setActive(next);
-        _revision++;
-        notifyListeners();
+      if (address != null && address.device.id == device.device.id) {
+        await _rememberAddress(probe, address);
         if (!identical(_probe, probe)) return;
       }
     }
-    final directive = identical(active, _unresolved) ? null : _directive;
-    final reachable = directive != null && await _probeProxy(target, directive);
+    final reachable = await _probeProxy(target, _directive!);
     if (!identical(_probe, probe)) return;
     _probe = null;
     _probeClient = null;
@@ -277,6 +269,41 @@ class GlobalProxySettings extends ChangeNotifier {
     }
     _connection.value = next;
   }
+
+  // Serialize a verified move with user edits. A late discovery must never
+  // re-enable a disabled proxy or overwrite a different pairing.
+  Future<void> _rememberAddress(Object probe, NearbyProxyAddress address) =>
+      _serialize(() async {
+        if (!identical(_probe, probe)) return;
+        final next = _atAddress(
+          _configured!,
+          address.device.address.address,
+          address.port,
+        );
+        final moved = !_sameProxy(active, next);
+        if (!moved && _device!.device.endpoint == address.device.endpoint) {
+          return;
+        }
+        final device = SavedNearbyDevice(address.device, _device!.pairing);
+        try {
+          await _write(next, true, device);
+        } on Exception {
+          // A storage failure should not prevent using the verified address.
+          DiagnosticLog.shared.event(
+            operation: '保存附近代理地址',
+            code: 'proxy_address_save_failed',
+            level: AppLogLevel.warning,
+          );
+        }
+        if (!identical(_probe, probe)) return;
+        _device = device;
+        if (moved) {
+          _configured = next;
+          _setActive(next);
+          _revision++;
+          notifyListeners();
+        }
+      });
 
   Future<bool> _probeProxy(Uri Function() target, String directive) async {
     const timeout = Duration(seconds: 4);

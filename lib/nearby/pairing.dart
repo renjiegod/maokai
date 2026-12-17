@@ -103,11 +103,8 @@ Future<NearbyProxyAddress?> verifyNearbyProxy(
   }
 }
 
-Future<NearbyProxyAddress?> resolveNearbyProxy(
-  SavedNearbyDevice saved,
-  NearbyDevice? lastAddress,
-) async {
-  final current = lastAddress ?? saved.device;
+Future<NearbyProxyAddress?> resolveNearbyProxy(SavedNearbyDevice saved) async {
+  final current = saved.device;
   final known = await verifyNearbyProxy(saved, current);
   if (known != null) return known;
   final devices = await findNearbyDevices(
