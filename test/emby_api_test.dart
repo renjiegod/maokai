@@ -83,6 +83,32 @@ void main() {
   });
 
   test(
+    'UHD authorization failures explain the gate without printing credentials',
+    () {
+      final from = Uri.parse('https://smart.uhdnow.com/emby/Videos/42/stream');
+      final vod = Uri.parse('https://v1-vod1.uhdnow.com/play/video/42');
+      final match = vod.replace(query: 'api_key=private');
+      for (final (target, reason) in [
+        (vod, UhdVideoAuth.missingApiKey),
+        (
+          match.replace(host: 'v1-vod3.uhdnow.com'),
+          UhdVideoAuth.unknownGateway,
+        ),
+        (match.replace(path: '/other/private'), UhdVideoAuth.invalidPath),
+        (
+          match.replace(query: 'api_key=private&sig=secret'),
+          UhdVideoAuth.unexpectedQuery,
+        ),
+        (match.replace(query: 'api_key=secret'), UhdVideoAuth.tokenMismatch),
+        (match.replace(port: 8443), UhdVideoAuth.invalidTarget),
+      ]) {
+        expect(uhdVideoAuth(from, target, 'private'), reason);
+      }
+      expect(uhdVideoAuth(from, match, null), UhdVideoAuth.missingToken);
+    },
+  );
+
+  test(
     'UHD image redirects stay on the same host and discard all credentials',
     () async {
       final account = _account(

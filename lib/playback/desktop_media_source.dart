@@ -8,6 +8,7 @@ import '../diagnostics.dart';
 import '../emby/emby.dart';
 import '../emby/uhd.dart';
 import 'media_redirect.dart';
+import 'uhd_trace.dart';
 
 /// A private HTTP endpoint keeps Emby credentials inside the app when libmpv
 /// opens media, including ranges, HLS children and external subtitles.
@@ -19,10 +20,12 @@ class DesktopMediaSource {
     required this.route,
     required this.headers,
     String? diagnosticId,
+    DiagnosticLog? log,
     InternetAddress? bindAddress,
     String? advertisedHost,
     this.operation = '桌面媒体转发',
-  }) : _diagnosticId = diagnosticId ?? DiagnosticLog.newId(),
+  }) : _log = log ?? DiagnosticLog.shared,
+       _diagnosticId = diagnosticId ?? DiagnosticLog.newId(),
        _bindAddress = bindAddress ?? InternetAddress.loopbackIPv4,
        _host = advertisedHost ?? '127.0.0.1',
        _client = createDesktopHttpClient(route)
@@ -34,6 +37,7 @@ class DesktopMediaSource {
   final String operation;
   final InternetAddress _bindAddress;
   final String _host;
+  final DiagnosticLog _log;
   final String _diagnosticId;
   final HttpClient _client;
   HttpClient? _externalClient;
@@ -44,6 +48,8 @@ class DesktopMediaSource {
   HttpServer? _server;
   AppDiagnostic? _lastFailure;
   bool _closed = false;
+  int _uhdRequests = 0;
+  int _uhdReads = 0;
 
   AppDiagnostic? get recentFailure {
     final failure = _lastFailure;
@@ -96,24 +102,26 @@ class DesktopMediaSource {
       ..connectionTimeout = const Duration(seconds: 12);
   }
 
-  Future<
-    ({
-      HttpClientResponse response,
-      MediaTarget target,
-      int redirects,
-      bool uhdVideo,
-    })
-  >
-  _request(MediaTarget target, String method, String? range) async {
+  Future<({HttpClientResponse response, MediaTarget target})> _request(
+    MediaTarget target,
+    String method,
+    String? range,
+    UhdRequestTrace? trace,
+  ) async {
     final token = headers['X-Emby-Token'];
-    var uhdVideo = false;
+    final origin = target.uri;
+    UhdVideoAuth? decision;
     for (var redirect = 0; redirect <= 5; redirect++) {
+      trace?.hop(origin, target.uri, redirect, decision);
       final upstream = await _clientFor(target).openUrl(method, target.uri);
       upstream.followRedirects = false;
       if (!target.external) headers.forEach(upstream.headers.set);
-      if (uhdVideo) upstream.headers.set('X-Emby-Token', token!);
+      if (decision == UhdVideoAuth.verified) {
+        upstream.headers.set('X-Emby-Token', token!);
+      }
       if (range != null) upstream.headers.set(HttpHeaders.rangeHeader, range);
       upstream.headers.set(HttpHeaders.acceptEncodingHeader, 'identity');
+      trace?.requesting();
       final response = await upstream.close().timeout(
         const Duration(seconds: 18),
       );
@@ -124,24 +132,19 @@ class DesktopMediaSource {
           throw const MediaRedirectException('invalid_target');
         }
         final next = resolveMediaRedirect(route, target, locations.single);
-        uhdVideo =
-            redirect == 0 &&
-            !target.external &&
-            token != null &&
-            isUhdVideoRedirect(
-              target.uri,
-              target.uri.resolve(locations.single),
-              token,
-            );
+        decision = !next.external
+            ? null
+            : redirect == 0 && !target.external
+            ? uhdVideoAuth(
+                target.uri,
+                target.uri.resolve(locations.single),
+                token,
+              )
+            : UhdVideoAuth.indirect;
         target = next;
         continue;
       }
-      return (
-        response: response,
-        target: target,
-        redirects: redirect,
-        uhdVideo: uhdVideo,
-      );
+      return (response: response, target: target);
     }
     throw const MediaRedirectException('limit');
   }
@@ -159,13 +162,16 @@ class DesktopMediaSource {
     }
 
     var stage = 'upstream_request';
+    UhdRequestTrace? trace;
     try {
-      final result = await _request(
-        media.target,
-        request.method,
-        // A playlist must be rewritten in full before it reaches the player.
-        media.hls ? null : request.headers.value(HttpHeaders.rangeHeader),
-      );
+      // A playlist must be rewritten in full before it reaches the player.
+      final range = media.hls
+          ? null
+          : request.headers.value(HttpHeaders.rangeHeader);
+      if (!media.target.external && isUhdStream(media.target.uri)) {
+        trace = UhdRequestTrace(++_uhdRequests, range);
+      }
+      final result = await _request(media.target, request.method, range, trace);
       final upstream = result.response;
       final target = result.target;
       final type = upstream.headers.contentType?.mimeType ?? '';
@@ -179,13 +185,7 @@ class DesktopMediaSource {
           media,
           request.method,
           stage: 'upstream_response',
-          gatewayDetails: target.external && isUhdStream(media.target.uri)
-              ? {
-                  'redirects': result.redirects,
-                  'videoAuth': result.uhdVideo ? 'header' : 'anonymous',
-                  'gateway': uhdGatewayKind(media.target.uri, target.uri),
-                }
-              : const {},
+          trace: trace,
           code: switch (upstream.statusCode) {
             401 || 403 when target.external => 'external_resource_auth',
             401 => 'http_401',
@@ -200,6 +200,7 @@ class DesktopMediaSource {
         );
       }
       stage = 'relay_response';
+      trace?.responding();
       if (isPlaylist && upstream.statusCode == 200 && request.method == 'GET') {
         final text = StringBuffer();
         await for (final part in upstream.transform(utf8.decoder)) {
@@ -239,7 +240,28 @@ class DesktopMediaSource {
           response.headers.set('transferMode.dlna.org', 'Streaming');
         }
         if (request.method == 'GET') {
-          await response.addStream(upstream);
+          if (trace != null &&
+              (upstream.statusCode == 200 || upstream.statusCode == 206)) {
+            final current = trace;
+            await response.addStream(
+              current.observe(upstream, () {
+                if (_closed || ++_uhdReads != 1) return;
+                _log.event(
+                  id: _diagnosticId,
+                  level: AppLogLevel.info,
+                  operation: operation,
+                  code: 'uhd_first_data',
+                  context: {
+                    ...route.diagnosticContext,
+                    ...current.details(_uhdReads),
+                    'httpStatus': upstream.statusCode,
+                  },
+                );
+              }),
+            );
+          } else {
+            await response.addStream(upstream);
+          }
         } else {
           await upstream.drain<void>();
         }
@@ -270,6 +292,7 @@ class DesktopMediaSource {
         media,
         request.method,
         stage: stage,
+        trace: trace,
         code: code,
         message: switch (code) {
           'media_redirect_blocked' => '已阻止不安全或无效的媒体跳转。',
@@ -296,7 +319,7 @@ class DesktopMediaSource {
     required String code,
     required String message,
     int? statusCode,
-    Map<String, Object> gatewayDetails = const {},
+    UhdRequestTrace? trace,
     Object? cause,
     StackTrace? stack,
   }) {
@@ -312,16 +335,20 @@ class DesktopMediaSource {
         'subtitle',
       _ => 'media',
     };
+    final gatewayDetails =
+        trace?.details(_uhdReads) ?? const <String, Object>{};
     final previous = recentFailure;
     if (previous?.code == code &&
         previous?.statusCode == statusCode &&
         previous?.context['resource'] == resource &&
         previous?.context['stage'] == stage &&
         previous?.context['gateway'] == gatewayDetails['gateway'] &&
-        previous?.context['videoAuth'] == gatewayDetails['videoAuth']) {
+        previous?.context['videoAuth'] == gatewayDetails['videoAuth'] &&
+        previous?.context['rangeKind'] == gatewayDetails['rangeKind'] &&
+        previous?.context['authDecision'] == gatewayDetails['authDecision']) {
       return;
     }
-    _lastFailure = DiagnosticLog.shared.record(
+    _lastFailure = _log.record(
       id: _diagnosticId,
       operation: operation,
       code: code,

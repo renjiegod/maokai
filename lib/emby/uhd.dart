@@ -29,20 +29,47 @@ String uhdGatewayKind(Uri from, Uri to) => switch (to.host) {
   _ => 'other',
 };
 
-/// The server echoes the current token in Location. Send it in a header
-/// for this hop only, keeping it out of the media URL.
+/// The server echoes the current token in Location. Only a direct video
+/// hop may receive the token as a header. Log the decision, never its inputs.
+enum UhdVideoAuth {
+  verified,
+  indirect,
+  invalidOrigin,
+  invalidTarget,
+  unknownGateway,
+  invalidPath,
+  missingToken,
+  missingApiKey,
+  unexpectedQuery,
+  tokenMismatch,
+}
+
+UhdVideoAuth uhdVideoAuth(Uri from, Uri to, String? token) {
+  if (!isUhdStream(from)) return UhdVideoAuth.invalidOrigin;
+  if (to.scheme != 'https' ||
+      to.port != 443 ||
+      to.userInfo.isNotEmpty ||
+      to.hasFragment) {
+    return UhdVideoAuth.invalidTarget;
+  }
+  if (to.host != from.host &&
+      !const {'v1-vod1.uhdnow.com', 'v1-vod2.uhdnow.com'}.contains(to.host) &&
+      !_regionalNode.hasMatch(to.host)) {
+    return UhdVideoAuth.unknownGateway;
+  }
+  if (!_video.hasMatch(to.path)) return UhdVideoAuth.invalidPath;
+  if (token == null || token.isEmpty) return UhdVideoAuth.missingToken;
+  if (to.query.isEmpty) return UhdVideoAuth.missingApiKey;
+  if (!to.query.startsWith('api_key=') || to.query.contains('&')) {
+    return UhdVideoAuth.unexpectedQuery;
+  }
+  return to.query == 'api_key=${Uri.encodeQueryComponent(token)}'
+      ? UhdVideoAuth.verified
+      : UhdVideoAuth.tokenMismatch;
+}
+
 bool isUhdVideoRedirect(Uri from, Uri to, String token) =>
-    isUhdStream(from) &&
-    to.scheme == 'https' &&
-    to.port == 443 &&
-    to.userInfo.isEmpty &&
-    !to.hasFragment &&
-    (to.host == from.host ||
-        const {'v1-vod1.uhdnow.com', 'v1-vod2.uhdnow.com'}.contains(to.host) ||
-        _regionalNode.hasMatch(to.host)) &&
-    _video.hasMatch(to.path) &&
-    token.isNotEmpty &&
-    to.query == 'api_key=${Uri.encodeQueryComponent(token)}';
+    uhdVideoAuth(from, to, token) == UhdVideoAuth.verified;
 
 bool isUhdArtworkRedirect(Uri from, Uri to) =>
     _uhdOrigin(from) &&

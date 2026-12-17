@@ -549,7 +549,12 @@ class PlaybackController extends ChangeNotifier {
     _routes.markFailed(_proxy.routeFor(account.route));
     _playbackEvent(
       'playback_route_switch',
-      context: {'reason': reason, 'recovery': 'auto_route'},
+      context: {
+        'reason': reason,
+        'recovery': 'auto_route',
+        if (reason == 'external_resource_auth')
+          'nextServer': diagnosticOrigin(route.baseUri),
+      },
     );
     // Keep the selection local to this player and its episode queue.
     _account = account.withRoute(route);
@@ -1340,7 +1345,10 @@ class PlaybackController extends ChangeNotifier {
   };
 
   void _playbackEvent(String code, {Map<String, Object?> context = const {}}) {
-    if (!Platform.isAndroid) return;
+    final uhdSwitch =
+        code == 'playback_route_switch' &&
+        context['reason'] == 'external_resource_auth';
+    if (!Platform.isAndroid && !uhdSwitch) return;
     DiagnosticLog.shared.event(
       id: _diagnosticId,
       operation: '播放媒体',
