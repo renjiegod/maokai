@@ -4,9 +4,11 @@ import 'dart:convert';
 import 'package:dio/dio.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:maokai/cloud/remote.dart';
 import 'package:maokai/diagnostics.dart';
 import 'package:maokai/emby/emby.dart';
 import 'package:maokai/playback/playback_controller.dart';
+import 'package:maokai/playback/playback_remote.dart';
 import 'package:maokai/playback/player_engine.dart';
 import 'package:maokai/playback/player_page.dart';
 import 'package:maokai/playback/player_panels.dart';
@@ -441,6 +443,27 @@ void main() {
     expect(harness.engine.speeds.last, 1.5);
     expect(harness.engine.volumes.last, 0.4);
     expect(harness.controller.boosted, isFalse);
+  });
+
+  test('account volume reaches the engine and is reported back', () async {
+    final harness = _Harness(
+      _Transport(source: subtitleSource),
+      item: episode(1),
+      queue: const [],
+    );
+    addTearDown(harness.close);
+    await harness.controller.begin(resume: false);
+    final host = RemotePlayback();
+    final remote = PlaybackRemote(harness.controller, close: () async {});
+    host.attach(remote);
+    expect(host.state.volume, 100);
+    for (final level in [0, 36, 100]) {
+      await host.execute('setVolume', {'volume': level});
+      expect(harness.engine.volumes.last, level / 100);
+      expect(host.state.volume, level);
+    }
+    host.detach(remote);
+    host.dispose();
   });
 
   test('the subtitle on screen maps to its Emby stream', () async {

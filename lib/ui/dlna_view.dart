@@ -13,16 +13,10 @@ import '../dlna/renderer_service.dart';
 import '../dlna/upnp.dart';
 import '../emby/emby.dart';
 import 'app_controller.dart';
+import 'cast_controls.dart';
 import 'theme.dart';
 import 'storage_prompts.dart' show DpadTextField;
 import 'widgets.dart';
-
-String _clock(Duration value) {
-  final hours = value.inHours;
-  final minutes = value.inMinutes.remainder(60).toString().padLeft(2, '0');
-  final seconds = value.inSeconds.remainder(60).toString().padLeft(2, '0');
-  return hours > 0 ? '$hours:$minutes:$seconds' : '$minutes:$seconds';
-}
 
 String _modeTitle(DlnaCastMode mode) => switch (mode) {
   DlnaCastMode.automatic => '自动',
@@ -44,7 +38,7 @@ class _CastModeTile extends StatelessWidget {
       DlnaCastMode.automatic => '优先由接收设备播放，必要时本机转发',
       DlnaCastMode.relay => '由本机拉流，通过局域网转发给电视',
       DlnaCastMode.localTranscode => '本机实时转为 H.264/AAC，最高 720p',
-      DlnaCastMode.serverCompatible => '由 Emby 提供电视兼容的视频流',
+      DlnaCastMode.serverCompatible => '由 Emby 转为 H.264 和双声道 AAC',
     }),
     trailing: DropdownButton<DlnaCastMode>(
       value: mode,
@@ -144,6 +138,9 @@ class _CastDeviceListState extends State<CastDeviceList> {
     super.initState();
     _discovery.ignoreUdn = _localUdn;
     unawaited(_discovery.scan());
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted) widget.cloud.refreshCastDevices();
+    });
   }
 
   @override
@@ -171,10 +168,19 @@ class _CastDeviceListState extends State<CastDeviceList> {
                   )
                 : IconButton(
                     tooltip: '重新搜索',
-                    onPressed: () => unawaited(_discovery.scan()),
+                    onPressed: () {
+                      widget.cloud.refreshCastDevices();
+                      unawaited(_discovery.scan());
+                    },
                     icon: const Icon(Icons.refresh_rounded),
                   ),
           ),
+          if (widget.cloud.signedIn &&
+              widget.cloud.connection == CloudConnection.connecting)
+            const ListTile(
+              leading: Icon(Icons.sync_rounded),
+              title: Text('正在连接同账号设备…'),
+            ),
           for (final target in targets) _tile(target),
           if (targets.isEmpty)
             Padding(
@@ -210,8 +216,8 @@ class _CastDeviceListState extends State<CastDeviceList> {
       ),
       subtitle: Text(
         peer != null
-            ? '使用${peer.kind == 'tv' ? '电视' : '设备'}自己的线路和代理'
-            : '局域网投屏 · ${renderer!.location.host}',
+            ? 'Maokai · 使用${peer.kind == 'tv' ? '电视' : '设备'}自己的线路和代理'
+            : 'DLNA · 局域网投屏 · ${renderer!.location.host}',
       ),
       onTap: () => widget.onPick(target),
       trailing: renderer == null
@@ -288,9 +294,6 @@ class DlnaCastPage extends StatefulWidget {
 }
 
 class _DlnaCastPageState extends State<DlnaCastPage> {
-  double? _drag;
-  double? _volume;
-
   Future<void> _run(Future<void> Function() action) async {
     try {
       await action();
@@ -324,185 +327,55 @@ class _DlnaCastPageState extends State<DlnaCastPage> {
 
   Widget _panel(BuildContext context, DlnaCastSession session) {
     final phase = session.phase;
-    final duration = session.duration;
-    final max = duration.inMilliseconds.toDouble();
-    final value = (_drag ?? session.position.inMilliseconds.toDouble()).clamp(
-      0.0,
-      max > 0 ? max : 0.0,
-    );
-    final playing = phase == CastPhase.playing;
-    final ready =
-        phase == CastPhase.playing ||
-        phase == CastPhase.paused ||
-        phase == CastPhase.buffering;
-    final item = session.item;
-    final season = item.seasonNumber;
-    final episode = item.episodeNumber;
     final error = session.error;
-    final status = switch (phase) {
-      CastPhase.connecting => '正在连接',
-      CastPhase.loading => '正在加载',
-      CastPhase.buffering => '缓冲中',
-      CastPhase.playing => '正在播放',
-      CastPhase.paused => '已暂停',
-      CastPhase.ended => '已播完',
-      CastPhase.stopped => '已停止',
-      CastPhase.error => '出错了',
-    };
-    return ListView(
-      padding: const EdgeInsets.fromLTRB(22, 24, 22, 28),
-      children: [
-        Text(
-          item.name,
-          textAlign: TextAlign.center,
-          style: Theme.of(context).textTheme.headlineSmall,
-        ),
-        const SizedBox(height: 6),
-        Text(
-          [
-            ?item.seriesName,
-            if (season != null && episode != null)
-              'S${season.toString().padLeft(2, '0')}E${episode.toString().padLeft(2, '0')}',
-            status,
-            if (session.plan != null &&
-                session.mode == DlnaCastMode.localTranscode)
-              '本机转码'
-            else if (session.plan != null)
-              session.transcoding ? 'Emby 转码' : '原画',
-            if (session.receiverOffered)
-              '优先由接收设备取流'
-            else if (session.viaRelay &&
-                session.mode != DlnaCastMode.localTranscode)
-              '经本机转发',
-          ].join(' · '),
-          textAlign: TextAlign.center,
-          style: const TextStyle(color: MaokaiColors.muted),
-        ),
-        if (phase == CastPhase.loading || phase == CastPhase.connecting) ...[
-          const SizedBox(height: 24),
-          const Center(child: CircularProgressIndicator()),
-        ],
-        if (error != null) ...[
-          const SizedBox(height: 20),
-          Text(error.message, textAlign: TextAlign.center),
-          const SizedBox(height: 12),
-          Wrap(
-            alignment: WrapAlignment.center,
-            spacing: 8,
-            children: [
-              FilledButton(
-                onPressed: () => _run(session.retry),
-                child: const Text('重试'),
-              ),
-              FailureDetailsButton(failure: error),
-            ],
-          ),
-        ],
-        const SizedBox(height: 24),
-        if (max > 0) ...[
-          Slider(
-            value: value,
-            max: max,
-            onChanged: ready ? (next) => setState(() => _drag = next) : null,
-            onChangeEnd: ready
-                ? (next) {
-                    setState(() => _drag = null);
-                    unawaited(
-                      _run(
-                        () =>
-                            session.seek(Duration(milliseconds: next.round())),
-                      ),
-                    );
-                  }
-                : null,
-          ),
-          Padding(
-            padding: const EdgeInsets.symmetric(horizontal: 24),
-            child: Row(
-              mainAxisAlignment: MainAxisAlignment.spaceBetween,
+    final detail = [
+      if (session.plan != null && session.mode == DlnaCastMode.localTranscode)
+        '本机转码'
+      else if (session.plan != null)
+        session.transcoding ? 'Emby 转码' : '原画',
+      if (session.receiverOffered)
+        '优先由接收设备取流'
+      else if (session.viaRelay && session.mode != DlnaCastMode.localTranscode)
+        '经本机转发',
+    ];
+    return CastControls(
+      key: ObjectKey(session),
+      state: session.remoteState,
+      detail: detail.isEmpty ? null : detail.join(' · '),
+      failure: error == null
+          ? null
+          : Column(
               children: [
-                Text(_clock(Duration(milliseconds: value.round()))),
-                Text(_clock(duration)),
+                const SizedBox(height: 20),
+                Text(error.message, textAlign: TextAlign.center),
+                const SizedBox(height: 12),
+                Wrap(
+                  alignment: WrapAlignment.center,
+                  spacing: 8,
+                  children: [
+                    FilledButton(
+                      onPressed: () => _run(session.retry),
+                      child: const Text('重试'),
+                    ),
+                    FailureDetailsButton(failure: error),
+                  ],
+                ),
               ],
             ),
-          ),
-          const SizedBox(height: 16),
-        ],
-        Row(
-          mainAxisAlignment: MainAxisAlignment.spaceEvenly,
-          children: [
-            IconButton(
-              tooltip: '上一集',
-              iconSize: 30,
-              onPressed: session.hasPrevious
-                  ? () => _run(session.previous)
-                  : null,
-              icon: const Icon(Icons.skip_previous_rounded),
-            ),
-            IconButton(
-              tooltip: '后退 10 秒',
-              iconSize: 30,
-              onPressed: ready
-                  ? () => _run(
-                      () => session.seek(
-                        session.position - const Duration(seconds: 10),
-                      ),
-                    )
-                  : null,
-              icon: const Icon(Icons.replay_10_rounded),
-            ),
-            IconButton.filled(
-              tooltip: playing ? '暂停' : '播放',
-              iconSize: 44,
-              onPressed: phase == CastPhase.stopped
-                  ? null
-                  : () => _run(session.toggle),
-              icon: Icon(
-                playing ? Icons.pause_rounded : Icons.play_arrow_rounded,
-              ),
-            ),
-            IconButton(
-              tooltip: '前进 30 秒',
-              iconSize: 30,
-              onPressed: ready
-                  ? () => _run(
-                      () => session.seek(
-                        session.position + const Duration(seconds: 30),
-                      ),
-                    )
-                  : null,
-              icon: const Icon(Icons.forward_30_rounded),
-            ),
-            IconButton(
-              tooltip: '下一集',
-              iconSize: 30,
-              onPressed: session.hasNext ? () => _run(session.next) : null,
-              icon: const Icon(Icons.skip_next_rounded),
-            ),
-          ],
-        ),
-        if (session.volume != null) ...[
-          const SizedBox(height: 18),
-          Row(
-            children: [
-              const Icon(Icons.volume_down_rounded),
-              Expanded(
-                child: Slider(
-                  value: (_volume ?? session.volume!.toDouble()).clamp(0, 100),
-                  max: 100,
-                  divisions: 50,
-                  onChanged: (next) => setState(() => _volume = next),
-                  onChangeEnd: (next) {
-                    setState(() => _volume = null);
-                    unawaited(_run(() => session.setVolume(next.round())));
-                  },
-                ),
-              ),
-              const Icon(Icons.volume_up_rounded),
-            ],
-          ),
-        ],
-        const SizedBox(height: 12),
+      onSeek: (position) => _run(() => session.seek(position)),
+      onSkip: (seconds) => _run(
+        () => session.seek(session.position + Duration(seconds: seconds)),
+      ),
+      onToggle: phase == CastPhase.stopped ? null : () => _run(session.toggle),
+      onPrevious: () => _run(session.previous),
+      onNext: () => _run(session.next),
+      restoreVolume: (session.volume ?? 0) > 0 ? session.volume : null,
+      onVolume: (level) => _run(() => session.setVolume(level)),
+      onStop: () async {
+        await _run(DlnaCasting.instance.end);
+        if (context.mounted) Navigator.of(context).maybePop();
+      },
+      actions: [
         _CastModeTile(
           mode: session.mode,
           onChanged: phase == CastPhase.loading || phase == CastPhase.connecting
@@ -512,17 +385,6 @@ class _DlnaCastPageState extends State<DlnaCastPage> {
                     unawaited(_run(() => session.setMode(value)));
                   }
                 },
-        ),
-        const SizedBox(height: 12),
-        Center(
-          child: OutlinedButton.icon(
-            onPressed: () async {
-              await _run(DlnaCasting.instance.end);
-              if (context.mounted) Navigator.of(context).maybePop();
-            },
-            icon: const Icon(Icons.stop_rounded),
-            label: const Text('停止投屏'),
-          ),
         ),
         if (session.viaRelay) ...[
           const SizedBox(height: 16),

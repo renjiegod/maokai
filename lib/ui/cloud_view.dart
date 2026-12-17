@@ -14,6 +14,7 @@ import '../emby/emby.dart';
 import '../playback/playback_controller.dart';
 import '../playback/player_engine.dart';
 import 'app_controller.dart';
+import 'cast_controls.dart';
 import 'dlna_view.dart';
 import 'remote_catalog_view.dart';
 import 'remote_settings_view.dart';
@@ -45,27 +46,10 @@ IconData deviceIcon(String kind) => switch (kind) {
   _ => Icons.smartphone_rounded,
 };
 
-String _statusLabel(RemoteStatus status) => switch (status) {
-  RemoteStatus.idle => '空闲',
-  RemoteStatus.loading => '正在加载',
-  RemoteStatus.playing => '正在播放',
-  RemoteStatus.paused => '已暂停',
-  RemoteStatus.buffering => '缓冲中',
-  RemoteStatus.ended => '播放结束',
-  RemoteStatus.error => '播放出错',
-};
-
-String _clock(Duration value) {
-  final h = value.inHours;
-  final m = value.inMinutes.remainder(60).toString().padLeft(2, '0');
-  final s = value.inSeconds.remainder(60).toString().padLeft(2, '0');
-  return h > 0 ? '$h:$m:$s' : '$m:$s';
-}
-
 String _deviceSummary(CloudDevice device) {
   final state = device.state;
   if (state == null || !state.active) return '空闲';
-  return [_statusLabel(state.status), ?state.title].join(' · ');
+  return [castStatusLabel(state.status), ?state.title].join(' · ');
 }
 
 /// Text input that opens a dialog on television, where D-pad focus and IME
@@ -694,13 +678,12 @@ class RemoteControlPage extends ConsumerStatefulWidget {
 
 class _RemoteControlPageState extends ConsumerState<RemoteControlPage> {
   Timer? _tick;
-  double? _drag;
 
   @override
   void initState() {
     super.initState();
     _tick = Timer.periodic(const Duration(seconds: 1), (_) {
-      if (mounted && _drag == null) setState(() {});
+      if (mounted) setState(() {});
     });
   }
 
@@ -768,17 +751,17 @@ class _RemoteControlPageState extends ConsumerState<RemoteControlPage> {
         device.kind == 'tv' &&
         state.catalogVersion == remoteCatalogVersion;
     final active = state.active;
-    final duration = state.duration;
-    final position = state.positionAt(DateTime.now());
-    final max = duration.inMilliseconds.toDouble();
-    final value = (_drag ?? position.inMilliseconds.toDouble()).clamp(
-      0.0,
-      max > 0 ? max : 0.0,
-    );
-    final playing = state.status == RemoteStatus.playing;
-    return ListView(
-      padding: const EdgeInsets.fromLTRB(22, 28, 22, 28),
-      children: [
+    return CastControls(
+      key: ValueKey(device.id),
+      state: state,
+      onSeek: (target) => _send('seek', {'positionMs': target.inMilliseconds}),
+      onSkip: (seconds) => _send('seekBy', {'deltaMs': seconds * 1000}),
+      onToggle: active ? () => _send('toggle') : null,
+      onPrevious: () => _send('previous'),
+      onNext: () => _send('next'),
+      onVolume: (level) => _send('setVolume', {'volume': level}),
+      onStop: active ? () => _send('stop') : null,
+      actions: [
         if (canBrowse) ...[
           Center(
             child: FilledButton.tonalIcon(
@@ -807,91 +790,6 @@ class _RemoteControlPageState extends ConsumerState<RemoteControlPage> {
           ),
           const SizedBox(height: 24),
         ],
-        Text(
-          active ? state.title ?? '未知影片' : '没有在播放',
-          textAlign: TextAlign.center,
-          style: Theme.of(context).textTheme.headlineSmall,
-        ),
-        const SizedBox(height: 6),
-        Text(
-          [_statusLabel(state.status), if (active) ?state.subtitle].join(' · '),
-          textAlign: TextAlign.center,
-          style: const TextStyle(color: MaokaiColors.muted),
-        ),
-        const SizedBox(height: 28),
-        if (active && max > 0) ...[
-          Slider(
-            value: value,
-            max: max,
-            onChanged: (next) => setState(() => _drag = next),
-            onChangeEnd: (next) {
-              setState(() => _drag = null);
-              unawaited(_send('seek', {'positionMs': next.round()}));
-            },
-          ),
-          Padding(
-            padding: const EdgeInsets.symmetric(horizontal: 24),
-            child: Row(
-              mainAxisAlignment: MainAxisAlignment.spaceBetween,
-              children: [
-                Text(_clock(Duration(milliseconds: value.round()))),
-                Text(_clock(duration)),
-              ],
-            ),
-          ),
-          const SizedBox(height: 18),
-        ],
-        Row(
-          mainAxisAlignment: MainAxisAlignment.spaceEvenly,
-          children: [
-            IconButton(
-              tooltip: '上一集',
-              iconSize: 30,
-              onPressed: active && state.hasPrevious
-                  ? () => _send('previous')
-                  : null,
-              icon: const Icon(Icons.skip_previous_rounded),
-            ),
-            IconButton(
-              tooltip: '后退 10 秒',
-              iconSize: 30,
-              onPressed: active
-                  ? () => _send('seekBy', {'deltaMs': -10000})
-                  : null,
-              icon: const Icon(Icons.replay_10_rounded),
-            ),
-            IconButton.filled(
-              tooltip: playing ? '暂停' : '播放',
-              iconSize: 44,
-              onPressed: active ? () => _send('toggle') : null,
-              icon: Icon(
-                playing ? Icons.pause_rounded : Icons.play_arrow_rounded,
-              ),
-            ),
-            IconButton(
-              tooltip: '前进 30 秒',
-              iconSize: 30,
-              onPressed: active
-                  ? () => _send('seekBy', {'deltaMs': 30000})
-                  : null,
-              icon: const Icon(Icons.forward_30_rounded),
-            ),
-            IconButton(
-              tooltip: '下一集',
-              iconSize: 30,
-              onPressed: active && state.hasNext ? () => _send('next') : null,
-              icon: const Icon(Icons.skip_next_rounded),
-            ),
-          ],
-        ),
-        const SizedBox(height: 24),
-        Center(
-          child: OutlinedButton.icon(
-            onPressed: active ? () => _send('stop') : null,
-            icon: const Icon(Icons.stop_rounded),
-            label: const Text('停止播放'),
-          ),
-        ),
         if (!active && !canBrowse) ...[
           const SizedBox(height: 24),
           const Text(

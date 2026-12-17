@@ -251,6 +251,30 @@ class DlnaRendererClient {
     return int.tryParse(result['CurrentVolume']?.trim() ?? '');
   }
 
+  Future<bool?> muted() async {
+    final service = device.service(renderingControlType);
+    if (service == null) return null;
+    final result = await _invoke(service, 'GetMute', {
+      'InstanceID': '0',
+      'Channel': 'Master',
+    });
+    return switch (result['CurrentMute']?.trim().toLowerCase()) {
+      '1' || 'true' || 'yes' => true,
+      '0' || 'false' || 'no' => false,
+      _ => null,
+    };
+  }
+
+  Future<void> setMuted(bool value) async {
+    final service = device.service(renderingControlType);
+    if (service == null) return;
+    await _invoke(service, 'SetMute', {
+      'InstanceID': '0',
+      'Channel': 'Master',
+      'DesiredMute': value ? '1' : '0',
+    });
+  }
+
   Future<void> setVolume(int value) async {
     final service = device.service(renderingControlType);
     if (service == null) return;

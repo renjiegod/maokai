@@ -50,6 +50,7 @@ class PlaybackRemote implements RemotePlayable {
       duration: player.duration,
       hasPrevious: player.hasPrevious,
       hasNext: player.hasNext,
+      volume: (player.volume * 100).round(),
     );
   }
 
@@ -80,6 +81,9 @@ class PlaybackRemote implements RemotePlayable {
     if (!player.hasPrevious) throw const RemoteFailure('已经是第一集。');
     await player.moveEpisode(-1);
   }
+
+  @override
+  Future<void> setVolume(int value) => player.setVolume(value / 100);
 
   @override
   Future<void> stop() => close();

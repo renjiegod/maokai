@@ -199,6 +199,39 @@ void main() {
           (profile['TranscodingProfiles'] as List).single as Map;
       expect(transcoding['Protocol'], 'http');
       expect(transcoding['Container'], 'ts');
+      expect(transcoding['AudioCodec'], 'aac');
+      expect(transcoding['MaxAudioChannels'], '2');
+      expect(
+        (profile['DirectPlayProfiles'] as List).single['AudioCodec'],
+        'aac,mp3',
+      );
+      final receiver = dlnaDeviceProfile(maokaiReceiver: true);
+      expect(
+        (receiver['DirectPlayProfiles'] as List).single['AudioCodec'],
+        contains('eac3'),
+      );
+    });
+
+    test('local encoding uses the default embedded audio track', () {
+      const streams = [
+        EmbyMediaStream(index: 0, type: 'Video'),
+        EmbyMediaStream(index: 1, type: 'Audio'),
+        EmbyMediaStream(index: 2, type: 'Audio', isExternal: true),
+        EmbyMediaStream(index: 3, type: 'Subtitle'),
+        EmbyMediaStream(index: 4, type: 'Audio', isDefault: true),
+      ];
+      int? index(int? preferred) => castAudioTrack(
+        EmbyMediaSource(
+          id: 'source',
+          streams: streams,
+          defaultAudioStreamIndex: preferred,
+        ),
+      );
+      expect(index(1), 0);
+      expect(index(4), 1);
+      expect(index(2), 1);
+      expect(index(null), 1);
+      expect(castAudioTrack(const EmbyMediaSource(id: 'silent')), isNull);
     });
   });
 
@@ -253,6 +286,9 @@ void main() {
           duration: const Duration(minutes: 3),
         ),
       );
+      // SetURI immediately followed by Play must launch a single player,
+      // even while the first page is waiting for its frame.
+      await client.play();
       expect(launched.single.uri, uri);
       expect(launched.single.title, '测试视频');
 
@@ -272,11 +308,18 @@ void main() {
       await client.seek(const Duration(minutes: 1, seconds: 5));
       await client.setVolume(40);
       expect(await client.volume(), 40);
+      await client.setMuted(true);
+      expect(await client.muted(), isTrue);
+      expect(await client.volume(), 40);
+      await client.setMuted(false);
+      expect(await client.muted(), isFalse);
       await client.stop();
       expect(target.calls, [
         'volume 1.0',
         'pause',
         'seek 65',
+        'volume 0.4',
+        'volume 0.0',
         'volume 0.4',
         'stop',
       ]);
@@ -348,6 +391,9 @@ class _EmbyTransport implements EmbyTransport {
                 'Id': 'source',
                 'Container': 'mkv',
                 'SupportsDirectPlay': true,
+                'SupportsTranscoding': true,
+                'TranscodingUrl':
+                    '/Videos/movie/stream.ts?PlaySessionId=cast-session',
                 'RunTimeTicks': const Duration(minutes: 20).inMicroseconds * 10,
               },
             ],
@@ -702,6 +748,10 @@ void castSessionTests() {
       await store.close();
     });
 
+    final client = DlnaRendererClient(session.device);
+    addTearDown(client.close);
+    await client.setVolume(41);
+    await client.setMuted(true);
     await session.begin(start: const Duration(seconds: 30));
     expect(session.viaRelay, isFalse);
     final uri = cast!.uri;
@@ -713,6 +763,14 @@ void castSessionTests() {
     // The poll sees PLAYING, reports the start to Emby and seeks to resume.
     await Future<void>.delayed(const Duration(milliseconds: 2500));
     expect(session.phase, CastPhase.playing);
+    expect(session.volume, 41);
+    expect(session.remoteState.volume, 0);
+    expect(await client.muted(), isTrue);
+    await session.setVolume(56);
+    expect(await client.muted(), isFalse);
+    expect(await client.volume(), 56);
+    expect(session.remoteState.volume, 56);
+    expect(target.calls, contains('volume 0.56'));
     expect(target.calls, contains('seek 30'));
     expect(transport.requests, contains('POST /emby/Sessions/Playing'));
 
@@ -721,6 +779,12 @@ void castSessionTests() {
     expect(session.viaRelay, isTrue);
     expect(service.media?.uri.host, '127.0.0.1');
     expect(service.media?.uri.queryParameters, isEmpty);
+    await session.setMode(DlnaCastMode.serverCompatible);
+    expect(session.error, isNull);
+    expect(session.transcoding, isTrue);
+    expect(transport.playbackRequests.last['AllowAudioStreamCopy'], isFalse);
+    expect(transport.playbackRequests.last['EnableDirectPlay'], isFalse);
+    expect(service.media!.uri.path, endsWith('stream.ts'));
     await session.stop();
     expect(target.calls, containsAllInOrder(['pause', 'stop']));
     await Future<void>.delayed(const Duration(milliseconds: 200));

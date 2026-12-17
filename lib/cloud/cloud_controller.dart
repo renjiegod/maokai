@@ -722,6 +722,12 @@ class CloudController extends ChangeNotifier {
 
   // ---- remote-control link ----
 
+  /// A laptop can wake with the remote link still in reconnect backoff.
+  /// Refresh account devices together with the LAN search.
+  void refreshCastDevices() {
+    if (signedIn && _socket == null) unawaited(_connect());
+  }
+
   void _onResume() {
     if (!signedIn) return;
     diagnostics?.kick(immediate: true);

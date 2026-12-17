@@ -14,6 +14,7 @@ class RemoteState {
     this.duration = Duration.zero,
     this.hasPrevious = false,
     this.hasNext = false,
+    this.volume,
     this.catalogVersion,
     this.catalogReady = false,
     this.settingsVersion,
@@ -31,6 +32,9 @@ class RemoteState {
   final Duration duration;
   final bool hasPrevious;
   final bool hasNext;
+
+  /// Effective player volume (0–100). Older peers omit this capability.
+  final int? volume;
   final int? catalogVersion;
   final bool catalogReady;
   final int? settingsVersion;
@@ -63,6 +67,7 @@ class RemoteState {
     'durationMs': duration.inMilliseconds,
     'hasPrevious': hasPrevious,
     'hasNext': hasNext,
+    'volume': ?volume,
     'catalogVersion': ?catalogVersion,
     if (catalogVersion != null) 'catalogReady': catalogReady,
     'settingsVersion': ?settingsVersion,
@@ -95,6 +100,10 @@ class RemoteState {
       duration: ms('durationMs'),
       hasPrevious: value['hasPrevious'] == true,
       hasNext: value['hasNext'] == true,
+      volume: switch (value['volume']) {
+        final int level when level >= 0 && level <= 100 => level,
+        _ => null,
+      },
       catalogVersion: value['catalogVersion'] is int
           ? value['catalogVersion'] as int
           : null,
@@ -114,6 +123,7 @@ class RemoteState {
       itemId != other.itemId ||
       title != other.title ||
       hasNext != other.hasNext ||
+      volume != other.volume ||
       hasPrevious != other.hasPrevious ||
       (position - other.position).abs() > const Duration(seconds: 3);
 }
@@ -137,6 +147,7 @@ abstract interface class RemotePlayable {
   Future<void> seek(Duration position);
   Future<void> next();
   Future<void> previous();
+  Future<void> setVolume(int value);
   Future<void> stop();
 }
 
@@ -229,6 +240,15 @@ class RemotePlayback extends ChangeNotifier {
         await player.next();
       case 'previous':
         await player.previous();
+      case 'setVolume':
+        final value = args['volume'];
+        if (value is! int || value < 0 || value > 100) {
+          throw const RemoteFailure('音量无效。');
+        }
+        if (player.remoteState.volume == null) {
+          throw const RemoteFailure('当前设备不支持调整音量。');
+        }
+        await player.setVolume(value);
       case 'stop':
         await player.stop();
       default:

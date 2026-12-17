@@ -187,6 +187,18 @@ class DlnaRendererService extends ChangeNotifier {
     _setState(DlnaTransport.stopped, Duration.zero, _duration);
   }
 
+  /// Reflect a volume change made on the receiver without sending a
+  /// second command back to the player or losing the pre-mute level.
+  void reportVolume(DlnaPlaybackTarget target, double value) {
+    if (!identical(_target, target)) return;
+    final level = (value * 100).round().clamp(0, 100);
+    if (level == (_muted ? 0 : _volume)) return;
+    _volume = level;
+    _muted = false;
+    _event('RenderingControl', _renderState());
+    notifyListeners();
+  }
+
   /// Called by the player page whenever playback changes.
   void report(DlnaTransport transport, Duration position, Duration duration) {
     _position = position;
@@ -461,7 +473,11 @@ class DlnaRendererService extends ChangeNotifier {
         if (target != null) {
           await target.play();
         } else if (_media != null) {
-          await _launch(_media!);
+          // SetAVTransportURI already opened the page. Play often arrives
+          // before Flutter can attach it on the next frame.
+          if (_transport != DlnaTransport.transitioning) {
+            await _launch(_media!);
+          }
         } else {
           throw const UpnpFault(701, 'Transition not available');
         }

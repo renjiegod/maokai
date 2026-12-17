@@ -63,6 +63,9 @@ class DlnaReceiverSession extends ChangeNotifier implements DlnaPlaybackTarget {
   /// The cast media currently active on screen.
   DlnaMedia get media => _media;
 
+  double? get mutedVolume =>
+      _service.muted && _service.volume > 0 ? _service.volume / 100 : null;
+
   /// The player item representing [media].
   EmbyItem get currentItem => _currentItem;
 
@@ -141,6 +144,10 @@ class DlnaReceiverSession extends ChangeNotifier implements DlnaPlaybackTarget {
   void _onPlayerChanged() {
     final player = _player;
     if (player == null || _closed) return;
+    if (player.volume != _desiredVolume) {
+      _desiredVolume = player.volume;
+      _service.reportVolume(this, player.volume);
+    }
     final duration = player.duration > Duration.zero
         ? player.duration
         : (_media.item?.duration ?? Duration.zero);

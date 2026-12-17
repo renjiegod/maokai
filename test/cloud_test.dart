@@ -105,6 +105,8 @@ class FakePlayer extends ChangeNotifier implements RemotePlayable {
   @override
   Future<void> previous() async => calls.add('previous');
   @override
+  Future<void> setVolume(int value) async => calls.add('volume $value');
+  @override
   Future<void> stop() async => calls.add('stop');
 }
 
@@ -294,12 +296,21 @@ void main() {
         hasNext: true,
         catalogVersion: 1,
         catalogReady: true,
+        volume: 42,
       );
       final received = RemoteState.fromJson(
         jsonDecode(jsonEncode(sent.toJson())),
         at: at,
       )!;
       expect(received.title, '电影');
+      expect(received.volume, 42);
+      expect(RemoteState.fromJson({'volume': -1})!.volume, isNull);
+      expect(RemoteState.fromJson({})!.volume, isNull);
+      expect(
+        const RemoteState(volume: 0)
+            .differsMaterially(const RemoteState(volume: 1)),
+        isTrue,
+      );
       expect(received.hasNext, isTrue);
       expect(received.catalogVersion, 1);
       expect(received.catalogReady, isTrue);
@@ -322,6 +333,22 @@ void main() {
       );
       final player = FakePlayer();
       host.attach(player);
+      await expectLater(
+        host.execute('setVolume', {'volume': 32}),
+        throwsA(isA<RemoteFailure>()),
+      );
+      player.state = const RemoteState(
+        status: RemoteStatus.playing,
+        volume: 100,
+        position: Duration(seconds: 100),
+      );
+      for (final invalid in [null, -1, 101, 3.5, '80']) {
+        await expectLater(
+          host.execute('setVolume', {'volume': invalid}),
+          throwsA(isA<RemoteFailure>()),
+        );
+      }
+      await host.execute('setVolume', {'volume': 32});
       await host.execute('toggle', const {});
       await host.execute('seek', const {'positionMs': 5000});
       await host.execute('seekBy', const {'deltaMs': -200000});
@@ -329,6 +356,7 @@ void main() {
       await host.execute('next', const {});
       await host.execute('stop', const {});
       expect(player.calls, [
+        'volume 32',
         'toggle',
         'seek 5000',
         'seek 0',
@@ -456,12 +484,14 @@ void main() {
         'type': 'command',
         'id': 'c1',
         'to': tvInfo.id,
-        'command': 'seek',
-        'args': {'positionMs': 1000},
+        'command': 'setVolume',
+        'args': {'volume': 37},
       }),
     );
     final received = await command.timeout(const Duration(seconds: 5));
     expect(received['from'], phoneInfo.id);
+    expect(received['command'], 'setVolume');
+    expect(received['args'], {'volume': 37});
     final result = phoneFrames.firstWhere((m) => m['type'] == 'result');
     tvSocket.add(
       jsonEncode({
@@ -481,12 +511,14 @@ void main() {
           status: RemoteStatus.paused,
           title: '电影',
           rendererUdn: 'uuid:test-renderer',
+          volume: 37,
         ).toJson(),
       }),
     );
     final remote = RemoteState.fromJson((await state)['state'])!;
     expect(remote.status, RemoteStatus.paused);
     expect(remote.rendererUdn, 'uuid:test-renderer');
+    expect(remote.volume, 37);
 
     final me = await api.me(phone.token);
     expect(me.devices.map((d) => d.id), containsAll([phoneInfo.id, tvInfo.id]));

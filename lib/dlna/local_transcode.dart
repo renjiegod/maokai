@@ -34,12 +34,16 @@ class DlnaLocalTranscode {
     required this.executable,
     required this.input,
     required this.startAt,
+    this.audioTrack,
     required this.onFailure,
   });
 
   final String executable;
   final Uri input;
   final Duration startAt;
+
+  /// Zero-based position among embedded audio tracks, not all file streams.
+  final int? audioTrack;
   final void Function(EmbyException) onFailure;
   final _path = '/${const Uuid().v4()}/stream.ts';
   HttpServer? _server;
@@ -109,14 +113,18 @@ class DlnaLocalTranscode {
           'http,tcp',
           '-rw_timeout',
           '15000000',
-          '-ss',
-          (startAt.inMicroseconds / 1000000).toStringAsFixed(6),
+          // Even -ss 0 triggers a seek to the index on some Matroska files.
+          // A continuous HTTP stream cannot serve that range.
+          if (startAt > Duration.zero) ...[
+            '-ss',
+            (startAt.inMicroseconds / 1000000).toStringAsFixed(6),
+          ],
           '-i',
           input.toString(),
           '-map',
           '0:V:0',
           '-map',
-          '0:a:0?',
+          audioTrack == null ? '0:a:0?' : '0:a:$audioTrack',
           '-sn',
           '-dn',
           '-vf',

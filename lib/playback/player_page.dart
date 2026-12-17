@@ -169,6 +169,7 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
   late final _hideTimer = PlaybackControlsTimer(_hideControls);
   EngineState _lastEngineState = EngineState.idle;
   bool _controls = true;
+  double? _lastAudibleVolume;
   bool _fullscreen = false;
   bool _changingFullscreen = false;
   bool _dialogOpen = false;
@@ -211,8 +212,9 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
 
   bool get _hasEmbySession => _player.account.token.isNotEmpty;
 
-  /// Phones get double-tap, long-press and drag gestures on the video.
-  bool get _touchGestures => Platform.isAndroid && !_tv;
+  /// Phone-only features also use the Android brightness and fullscreen APIs.
+  bool get _androidPhone => Platform.isAndroid && !_tv;
+  bool get _videoGestures => _androidPhone || (Platform.isMacOS && !_tv);
 
   @override
   void initState() {
@@ -270,7 +272,7 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
       _remote = PlaybackRemote(_player, close: _closeFromRemote);
       RemotePlayback.instance.attach(_remote!);
     }
-    if (_touchGestures) _brightness.start();
+    if (_androidPhone) _brightness.start();
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (!mounted) return;
       unawaited(
@@ -358,6 +360,7 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
   void _recordActivity() => _updateHideTimer(restart: true);
 
   void _onPlayerChanged() {
+    if (_player.volume > 0) _lastAudibleVolume = _player.volume;
     if (_startAudio &&
         !_player.loading &&
         _player.snapshot.firstFrame &&
@@ -452,7 +455,7 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
   }
 
   Future<void> _toggleFullscreen() async {
-    if (_touchGestures) {
+    if (_androidPhone) {
       if (_changingFullscreen) return;
       _changingFullscreen = true;
       final enabled = !_fullscreen;
@@ -1144,7 +1147,7 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
                     Text(_time(Duration(milliseconds: current.round()))),
                     Expanded(child: _progress(current, max, canSeek)),
                     Text(_time(_player.duration)),
-                    if (_touchGestures)
+                    if (_videoGestures)
                       IconButton(
                         tooltip: _fullscreen ? '退出全屏' : '进入全屏',
                         onPressed: _toggleFullscreen,
@@ -1205,6 +1208,22 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
                   crossAxisAlignment: WrapCrossAlignment.center,
                   spacing: _tv ? 10 : 2,
                   children: [
+                    if (_desktop || widget.dlna != null || _player.volume == 0)
+                      IconButton(
+                        tooltip: _player.volume == 0 ? '取消静音' : '静音',
+                        icon: Icon(
+                          _player.volume == 0
+                              ? Icons.volume_off_rounded
+                              : Icons.volume_up_rounded,
+                        ),
+                        onPressed: () => _player.setVolume(
+                          _player.volume == 0
+                              ? widget.dlna?.mutedVolume ??
+                                    _lastAudibleVolume ??
+                                    0.3
+                              : 0,
+                        ),
+                      ),
                     IconButton(
                       tooltip: '音轨',
                       onPressed: _player.plan == null || _player.loading
@@ -1310,7 +1329,7 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
                       icon: const Icon(Icons.auto_awesome_outlined),
                       selectedIcon: const Icon(Icons.auto_awesome),
                     ),
-                    if (_desktop)
+                    if (_desktop && !_videoGestures)
                       IconButton(
                         tooltip: '切换全屏',
                         onPressed: _toggleFullscreen,
@@ -1376,7 +1395,8 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
         onKeyEvent: _keys,
         child: Listener(
           onPointerHover: (_) => _reveal(),
-          onPointerDown: (_) => _desktop ? _reveal() : _recordActivity(),
+          onPointerDown: (_) =>
+              _desktop && !_videoGestures ? _reveal() : _recordActivity(),
           onPointerMove: (_) => _recordActivity(),
           onPointerUp: (_) => _recordActivity(),
           onPointerSignal: (_) => _reveal(),
@@ -1448,7 +1468,7 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
                           ),
                         ),
                       ),
-                    if (_touchGestures)
+                    if (_videoGestures)
                       PlayerGestureLayer(
                         scrubPreview: (target) => SwipeSeekPreview(
                           thumbnails: _thumbnails,
@@ -1468,8 +1488,10 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
                             unawaited(_player.setBoost(active)),
                         onVolume: (value) =>
                             unawaited(_player.setVolume(value)),
-                        brightness: () => _brightness.value,
-                        onBrightness: _brightness.set,
+                        brightness: _androidPhone
+                            ? () => _brightness.value
+                            : null,
+                        onBrightness: _androidPhone ? _brightness.set : null,
                       )
                     else
                       GestureDetector(
@@ -1490,7 +1512,7 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
                               children: [
                                 IconButton(
                                   tooltip: '返回',
-                                  onPressed: _touchGestures && _fullscreen
+                                  onPressed: _androidPhone && _fullscreen
                                       ? _toggleFullscreen
                                       : () => Navigator.of(context).pop(),
                                   icon: const Icon(Icons.arrow_back_rounded),
@@ -1816,7 +1838,7 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
     _playFocus.dispose();
     _softwareRetryFocus.dispose();
     _seekFocus.dispose();
-    if (_touchGestures && (_fullscreen || _changingFullscreen)) {
+    if (_androidPhone && (_fullscreen || _changingFullscreen)) {
       unawaited(_setAndroidFullscreen(false));
     } else if (_fullscreen) {
       unawaited(windowManager.setFullScreen(false));

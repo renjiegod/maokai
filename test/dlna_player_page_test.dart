@@ -3,6 +3,7 @@ import 'dart:convert';
 import 'dart:io';
 import 'dart:typed_data';
 
+import 'package:flutter/gestures.dart' show PointerDeviceKind;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:maokai/danmaku/danmaku_settings.dart';
 import 'package:maokai/dlna/dlna_player_page.dart';
@@ -121,6 +122,30 @@ void main() {
         expect(find.byTooltip('画面比例'), findsOneWidget);
         expect(find.byTooltip('Anime4K 超分'), findsOneWidget);
         expect(find.byTooltip('播放内核'), findsOneWidget);
+
+        if (Platform.isMacOS) {
+          expect(find.byTooltip('进入全屏'), findsOneWidget);
+          const right = Offset(960, 320);
+          await tester.tapAt(right, kind: PointerDeviceKind.mouse);
+          await tester.pump(const Duration(milliseconds: 80));
+          await tester.tapAt(right, kind: PointerDeviceKind.mouse);
+          await tester.pump();
+          expect(engine.seeks.last, const Duration(seconds: 22));
+          await tester.dragFrom(
+            right,
+            const Offset(0, 120),
+            kind: PointerDeviceKind.mouse,
+          );
+          await tester.pump();
+          expect(engine.volumes.last, inExclusiveRange(0, 1));
+          await tester.dragFrom(
+            right,
+            const Offset(0, -170),
+            kind: PointerDeviceKind.mouse,
+          );
+          await tester.pump();
+          expect(engine.volumes.last, 1);
+        }
 
         // Speed menu works and reaches the engine.
         await tester.tap(find.text('1.0×'));
@@ -281,6 +306,20 @@ void main() {
 
         await tester.runAsync(() => client.setVolume(45));
         expect(engine.volumes.last, closeTo(0.45, 0.001));
+        await tester.runAsync(() => client.setMuted(true));
+        await tester.pump();
+        expect(engine.volumes.last, 0);
+        await tester.tap(find.byTooltip('取消静音'));
+        await tester.pump();
+        expect(engine.volumes.last, closeTo(0.45, 0.001));
+        expect(await tester.runAsync(client.muted), isFalse);
+        expect(await tester.runAsync(client.volume), 45);
+        await tester.tap(find.byTooltip('静音'));
+        await tester.pump();
+        expect(await tester.runAsync(client.volume), 0);
+        await tester.tap(find.byTooltip('取消静音'));
+        await tester.pump();
+        expect(await tester.runAsync(client.volume), 45);
 
         // Casting a new audio URI replaces playback in place and shows music icon.
         const audioMetadata =

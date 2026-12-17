@@ -21,6 +21,7 @@ import 'upnp.dart';
 Map<String, Object?> dlnaDeviceProfile({
   bool compatible = false,
   bool localTranscode = false,
+  bool maokaiReceiver = false,
   int? bitrate,
 }) => {
   'Name': 'Maokai DLNA',
@@ -43,9 +44,26 @@ Map<String, Object?> dlnaDeviceProfile({
             'VideoCodec': 'h264,hevc,mpeg2video,vp9,av1',
             'AudioCodec': localTranscode
                 ? 'aac,mp3,ac3,eac3,mp2,flac,opus,vorbis,pcm,dts,dca,truehd,alac'
-                : 'aac,mp3,ac3,eac3,mp2,flac,opus,vorbis,pcm',
+                : maokaiReceiver
+                ? 'aac,mp3,ac3,eac3,mp2,flac,opus,vorbis,pcm'
+                : 'aac,mp3',
           },
         ],
+  // Unknown renderers may decode the video but silently drop surround audio.
+  if (!localTranscode && (!maokaiReceiver || compatible))
+    'CodecProfiles': [
+      {
+        'Type': 'VideoAudio',
+        'Conditions': [
+          {
+            'Condition': 'LessThanEqual',
+            'Property': 'AudioChannels',
+            'Value': '2',
+            'IsRequired': false,
+          },
+        ],
+      },
+    ],
   'TranscodingProfiles': [
     {
       'Type': 'Video',
@@ -53,8 +71,8 @@ Map<String, Object?> dlnaDeviceProfile({
       'Protocol': 'http',
       'Container': 'ts',
       'VideoCodec': 'h264',
-      'AudioCodec': 'aac,ac3',
-      'MaxAudioChannels': '6',
+      'AudioCodec': 'aac',
+      'MaxAudioChannels': '2',
       'BreakOnNonKeyFrames': false,
     },
   ],
@@ -72,6 +90,21 @@ Map<String, Object?> dlnaDeviceProfile({
       {'Format': format, 'Method': localTranscode ? 'Embed' : 'Encode'},
   ],
 };
+
+/// Match the default track Emby would play, skipping sidecar tracks which
+/// are absent from the file passed to FFmpeg.
+int? castAudioTrack(EmbyMediaSource source) {
+  final tracks = source.streams
+      .where((stream) => stream.type == 'Audio' && !stream.isExternal)
+      .toList();
+  if (tracks.isEmpty) return null;
+  final preferred = tracks.indexWhere(
+    (track) => track.index == source.defaultAudioStreamIndex,
+  );
+  if (preferred >= 0) return preferred;
+  final fallback = tracks.indexWhere((track) => track.isDefault);
+  return fallback >= 0 ? fallback : 0;
+}
 
 enum CastPhase {
   connecting,
@@ -128,6 +161,12 @@ class DlnaCastSession extends ChangeNotifier implements RemotePlayable {
   Duration _rendererDuration = Duration.zero;
   Duration _offset = Duration.zero;
   int? volume;
+  bool _muted = false;
+  bool _readingVolume = false;
+  int _volumeRevision = 0;
+  DateTime? _volumeReadAt;
+
+  int? get effectiveVolume => _muted && volume != null ? 0 : volume;
   bool viaRelay = false;
   bool receiverOffered = false;
 
@@ -189,11 +228,23 @@ class DlnaCastSession extends ChangeNotifier implements RemotePlayable {
   }
 
   Future<void> _fetchVolume() async {
+    if (_readingVolume || _closed) return;
+    _readingVolume = true;
+    _volumeReadAt = DateTime.now();
+    final revision = _volumeRevision;
     try {
-      volume = await _client.volume();
+      final level = await _client.volume();
+      if (level == null || _closed || revision != _volumeRevision) return;
+      // Some TVs implement GetVolume but not GetMute.
+      final muted = await _client.muted().catchError((Object _) => null);
+      if (_closed || revision != _volumeRevision) return;
+      volume = level.clamp(0, 100);
+      _muted = muted ?? _muted;
       _update();
     } catch (_) {
       // Volume control is optional.
+    } finally {
+      _readingVolume = false;
     }
   }
 
@@ -231,17 +282,20 @@ class DlnaCastSession extends ChangeNotifier implements RemotePlayable {
       if (local && executable == null) {
         throw const EmbyException(EmbyErrorKind.server, '当前安装包缺少本机转码器。');
       }
+      final compatible = mode == DlnaCastMode.serverCompatible;
       final info = await api.playbackInfo(
         account,
         entry.id,
         deviceProfile: dlnaDeviceProfile(
-          compatible: mode == DlnaCastMode.serverCompatible,
+          compatible: compatible,
+          maokaiReceiver: device.isMaokai,
           localTranscode: local,
           bitrate: bitrate,
         ),
         positionTicks: anchored && !local ? toTicks(start) : 0,
         maxStreamingBitrate: local ? null : bitrate,
         directPlayOnly: local,
+        forceTranscode: compatible,
         diagnosticId: id,
       );
       if (_closed || generation != _generation) return;
@@ -253,6 +307,7 @@ class DlnaCastSession extends ChangeNotifier implements RemotePlayable {
         info: info,
         bitrate: local ? null : bitrate,
         originalOnly: local,
+        forceTranscode: compatible,
         subtitleFormats: const {},
       );
       plan = negotiated;
@@ -285,8 +340,7 @@ class DlnaCastSession extends ChangeNotifier implements RemotePlayable {
           mode == DlnaCastMode.automatic &&
           sealCast != null &&
           negotiated.mode == DeliveryMode.original &&
-          device.manufacturer == 'Maokai' &&
-          device.modelName == 'Maokai';
+          device.isMaokai;
       final relay =
           offerOriginal ||
           local ||
@@ -325,6 +379,7 @@ class DlnaCastSession extends ChangeNotifier implements RemotePlayable {
             executable: executable!,
             input: input,
             startAt: start,
+            audioTrack: castAudioTrack(negotiated.source),
             onFailure: (failure) {
               if (_closed || generation != _generation) return;
               _generation++;
@@ -476,6 +531,11 @@ class DlnaCastSession extends ChangeNotifier implements RemotePlayable {
       final info = await _client.positionInfo();
       if (_closed || generation != _generation) return;
       _failures = 0;
+      if (volume != null &&
+          DateTime.now().difference(_volumeReadAt!) >=
+              const Duration(seconds: 5)) {
+        unawaited(_fetchVolume());
+      }
       _rendererPosition = info.position;
       if (info.duration != null && info.duration! > Duration.zero) {
         _rendererDuration = info.duration!;
@@ -705,6 +765,7 @@ class DlnaCastSession extends ChangeNotifier implements RemotePlayable {
       duration: duration,
       hasPrevious: hasPrevious,
       hasNext: hasNext,
+      volume: effectiveVolume,
     );
   }
 
@@ -747,10 +808,23 @@ class DlnaCastSession extends ChangeNotifier implements RemotePlayable {
     _report('TimeUpdate');
   }
 
+  @override
   Future<void> setVolume(int value) async {
-    volume = value.clamp(0, 100);
+    final level = value.clamp(0, 100);
+    final revision = ++_volumeRevision;
+    await _command('DLNA 调整音量', () async {
+      await _client.setVolume(level);
+      // SetVolume and SetMute are independent on many TVs. Never unmute
+      // on connection, only after the user explicitly raises the volume.
+      if (_muted && level > 0 && !_closed && revision == _volumeRevision) {
+        await _client.setMuted(false);
+      }
+    });
+    if (_closed || revision != _volumeRevision) return;
+    _volumeRevision++;
+    volume = level;
+    _muted = false;
     _update();
-    await _command('DLNA 调整音量', () => _client.setVolume(volume!));
   }
 
   Future<void> retry() =>

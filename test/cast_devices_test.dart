@@ -9,6 +9,7 @@ import 'package:maokai/emby/emby.dart';
 import 'package:maokai/playback/playback_controller.dart';
 import 'package:maokai/playback/player_engine.dart';
 import 'package:maokai/ui/app_controller.dart';
+import 'package:maokai/ui/cast_controls.dart';
 import 'package:maokai/ui/cloud_view.dart';
 import 'package:maokai/ui/dlna_view.dart';
 import 'package:maokai/ui/theme.dart';
@@ -60,6 +61,7 @@ class _Cloud extends CloudController {
   }
   final commands = <Map<String, Object?>>[];
   bool reject = false;
+  void changed() => notifyListeners();
   @override
   bool get signedIn => true;
   @override
@@ -138,8 +140,12 @@ void main() {
     app.dispose();
   });
 
-  Future<void> showPicker(WidgetTester tester, {_Playback? playing}) async {
-    tester.view.physicalSize = const Size(360, 720);
+  Future<void> showPicker(
+    WidgetTester tester, {
+    _Playback? playing,
+    Size size = const Size(360, 720),
+  }) async {
+    tester.view.physicalSize = size;
     tester.view.devicePixelRatio = 1;
     addTearDown(tester.view.resetPhysicalSize);
     addTearDown(tester.view.resetDevicePixelRatio);
@@ -198,8 +204,68 @@ void main() {
       'itemId': 'film',
     });
     expect(find.byType(RemoteControlPage), findsOneWidget);
+    expect(find.byTooltip('静音'), findsNothing);
     await tester.pumpWidget(const SizedBox());
   });
+
+  for (final size in [const Size(360, 720), const Size(1440, 900)]) {
+    testWidgets('same cast controls and volume on $size', (tester) async {
+      void report(int level) {
+        cloud.peers = {
+          'tv': _peer.copyWith(
+            state: RemoteState(
+              status: RemoteStatus.playing,
+              title: '测试片',
+              rendererUdn: 'uuid:tv',
+              duration: const Duration(minutes: 3),
+              position: const Duration(seconds: 15),
+              volume: level,
+              hasNext: true,
+              hasPrevious: true,
+            ),
+          ),
+        };
+        cloud.changed();
+      }
+
+      report(46);
+      await showPicker(tester, size: size);
+      await tester.tap(find.text('客厅电视'));
+      await tester.pumpAndSettle();
+      expect(find.byType(CastControls), findsOneWidget);
+      expect(find.byType(Slider), findsNWidgets(2));
+      expect(
+        tester.getSize(find.byType(Slider).first).width,
+        lessThanOrEqualTo(560),
+      );
+      expect(find.text('46%'), findsOneWidget);
+      expect(find.text('00:15'), findsOneWidget);
+      for (final action in ['上一集', '后退 10 秒', '暂停', '前进 30 秒', '下一集', '静音']) {
+        await tester.tap(find.byTooltip(action));
+        await tester.pump();
+      }
+      expect(cloud.commands.map((c) => c['command']), [
+        'playItem',
+        'previous',
+        'seekBy',
+        'toggle',
+        'seekBy',
+        'next',
+        'setVolume',
+      ]);
+      expect(cloud.commands.last['volume'], 0);
+      report(0);
+      await tester.pump();
+      expect(find.text('已静音'), findsOneWidget);
+      await tester.tap(find.byTooltip('取消静音'));
+      await tester.pump();
+      expect(cloud.commands.last['volume'], 46);
+      await tester.tap(find.text('停止播放'));
+      await tester.pump();
+      expect(cloud.commands.last['command'], 'stop');
+      await tester.pumpWidget(const SizedBox());
+    });
+  }
 
   testWidgets('the player hands off the latest position', (tester) async {
     final playing = _Playback();

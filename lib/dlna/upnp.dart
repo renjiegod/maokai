@@ -183,6 +183,7 @@ class UpnpDevice {
   }
 
   bool get isRenderer => service(avTransportType) != null;
+  bool get isMaokai => manufacturer == 'Maokai' && modelName == 'Maokai';
 }
 
 String? _childText(XmlElement parent, String name) {
