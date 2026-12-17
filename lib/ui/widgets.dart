@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:collection';
 
 import 'package:dio/dio.dart';
 import 'package:flutter/foundation.dart' show mergeSort;
@@ -594,18 +595,57 @@ class EmbyArtwork extends StatefulWidget {
 }
 
 class _EmbyArtworkState extends State<EmbyArtwork> {
-  late Future<Uint8List?> _image;
+  Future<Uint8List?>? _image;
   CancelToken? _request;
+  bool _tv = false;
+
+  // Even a single visible shelf can request many full originals. Limit the
+  // responses crossing Android's platform channel at once. A cancelled card
+  // waiting for a slot never starts its request.
+  static const _tvLimit = 3;
+  static int _inFlight = 0;
+  static final _waiting = Queue<Completer<void>>();
+
+  Future<Uint8List?> _loadTv(CancelToken request) async {
+    if (_inFlight == _tvLimit) {
+      final ready = Completer<void>();
+      _waiting.addLast(ready);
+      await ready.future;
+    } else {
+      _inFlight++;
+    }
+    try {
+      if (request.isCancelled) return null;
+      return await _fetch(request);
+    } finally {
+      if (_waiting.isEmpty) {
+        _inFlight--;
+      } else {
+        _waiting.removeFirst().complete();
+      }
+    }
+  }
 
   @override
-  void initState() {
-    super.initState();
-    _load();
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    _tv = TvRailScope.maybeOf(context) != null;
+    // Release both the encoded bytes and decoded image when the TV shell
+    // disables a tab or a home shelf moves out of the viewport.
+    final active = !_tv || TickerMode.valuesOf(context).enabled;
+    if (active && _image == null) {
+      _load();
+    } else if (!active && _image != null) {
+      _request?.cancel();
+      _request = null;
+      _image = null;
+    }
   }
 
   @override
   void didUpdateWidget(covariant EmbyArtwork oldWidget) {
     super.didUpdateWidget(oldWidget);
+    if (_image == null) return;
     if (oldWidget.api != widget.api ||
         oldWidget.account != widget.account ||
         oldWidget.item.id != widget.item.id ||
@@ -625,14 +665,16 @@ class _EmbyArtworkState extends State<EmbyArtwork> {
     _request?.cancel();
     final request = CancelToken();
     _request = request;
-    _image = widget.api.image(
-      widget.account,
-      widget.item,
-      type: widget.type,
-      width: widget.width,
-      cancelToken: request,
-    );
+    _image = _tv ? _loadTv(request) : _fetch(request);
   }
+
+  Future<Uint8List?> _fetch(CancelToken request) => widget.api.image(
+    widget.account,
+    widget.item,
+    type: widget.type,
+    width: widget.width,
+    cancelToken: request,
+  );
 
   @override
   void dispose() {
@@ -654,14 +696,25 @@ class _EmbyArtworkState extends State<EmbyArtwork> {
             ),
           ),
         );
+    if (_image == null) return placeholder;
     return FutureBuilder<Uint8List?>(
       key: ObjectKey(_image),
       future: _image,
       builder: (context, snapshot) {
         final bytes = snapshot.data;
         if (bytes == null || bytes.isEmpty) return placeholder;
-        return Image.memory(
-          bytes,
+        final source = MemoryImage(bytes);
+        // Some image endpoints ignore MaxWidth and return the full original.
+        // Bound both dimensions without stretching posters or upscaling logos.
+        return Image(
+          image: _tv
+              ? ResizeImage(
+                  source,
+                  width: widget.width,
+                  height: (widget.width * 2).clamp(1, 1440),
+                  policy: ResizeImagePolicy.fit,
+                )
+              : source,
           width: double.infinity,
           height: double.infinity,
           fit: widget.fit,

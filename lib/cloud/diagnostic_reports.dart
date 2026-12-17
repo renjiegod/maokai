@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:convert';
 
 import 'package:flutter/foundation.dart';
+import 'package:flutter/services.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import '../diagnostics.dart';
@@ -90,6 +91,47 @@ class DiagnosticReporter extends ChangeNotifier {
     await _saveCursor(since, after, uploaded);
     _changed();
     kick();
+    if (appFlavor == 'tv' && !newSession) unawaited(checkPreviousExit());
+  }
+
+  /// Android may retain a foreground failure across an APK update. The event
+  /// version is the reporting version, so keep the previous exit distinct.
+  Future<void> checkPreviousExit() async {
+    if (!_canUpload) return;
+    const channel = MethodChannel('maokai/diagnostics');
+    const key = 'maokai_last_reported_exit';
+    final generation = _generation;
+    try {
+      final exit = await channel.invokeMapMethod<String, Object?>(
+        'previousExit',
+      );
+      if (exit case {
+        'timestamp': final int timestamp,
+        'reason': final String reason,
+        'status': final int status,
+      }) {
+        final last = await preferences.getInt(key) ?? 0;
+        final age = DateTime.now().millisecondsSinceEpoch - timestamp;
+        if (generation != _generation ||
+            !_canUpload ||
+            timestamp <= last ||
+            timestamp < _since.millisecondsSinceEpoch ||
+            age < 0 ||
+            age > const Duration(days: 1).inMilliseconds) {
+          return;
+        }
+        log.event(
+          operation: '上次电视前台异常退出',
+          code: 'android_previous_exit',
+          level: AppLogLevel.warning,
+          context: {'reason': reason, 'exitStatus': status, 'elapsedMs': age},
+        );
+        await log.flush();
+        await preferences.setInt(key, timestamp);
+      }
+    } on Exception {
+      // Exit history is optional. Never block normal diagnostic delivery.
+    }
   }
 
   void unbind() {

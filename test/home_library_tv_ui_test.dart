@@ -1,3 +1,6 @@
+import 'dart:async';
+
+import 'package:dio/dio.dart';
 import 'package:flutter/gestures.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -24,14 +27,23 @@ final _png = Uint8List.fromList(const [
 ]);
 
 class _RichApi extends LibraryApi {
+  final requests = <String, CancelToken>{};
+  Completer<void>? pause;
+  int calls = 0;
+
   @override
   Future<Uint8List?> image(
     EmbyAccount account,
     EmbyItem item, {
     String type = 'Primary',
     int width = 320,
-    dynamic cancelToken,
-  }) async => item.primaryImageTag != null ? _png : null;
+    CancelToken? cancelToken,
+  }) async {
+    calls++;
+    if (cancelToken != null) requests[item.id] = cancelToken;
+    if (pause != null) await pause!.future;
+    return item.primaryImageTag != null ? _png : null;
+  }
 }
 
 EmbyItem _richMovie(
@@ -70,6 +82,76 @@ Finder _navCard(String label) => find.ancestor(
 );
 
 void main() {
+  testWidgets('TV skips queued requests when a busy shelf is hidden', (
+    tester,
+  ) async {
+    final paused = Completer<void>();
+    final api = _RichApi()
+      ..pause = paused
+      ..latestByLibrary[null] = [
+        for (var i = 0; i < 12; i++) _richMovie('m$i', '影片$i', tag: 'art$i'),
+      ];
+    await _pumpTvApp(tester, api);
+    expect(find.byType(MediaCard).evaluate().length, greaterThan(3));
+    expect(api.calls, 3);
+    final started = api.requests.keys.toList();
+    expect(started, isNotEmpty);
+    await tester.tap(_navCard('媒体库'));
+    await tester.pumpAndSettle();
+    paused.complete();
+    await tester.pumpAndSettle();
+    expect(api.calls, 3);
+    expect(api.requests.keys, started);
+    expect(api.requests.values.every((token) => token.isCancelled), isTrue);
+    await tester.tap(_navCard('首页'));
+    await tester.pumpAndSettle();
+    expect(api.requests.length, greaterThan(3));
+  });
+
+  testWidgets(
+    'TV loads artwork near the viewport while preserving remote targets',
+    (tester) async {
+      final api = _RichApi();
+      api.libraries = [
+        for (var i = 0; i < 12; i++) fakeLibrary('lib$i', '库$i', 'movies'),
+      ];
+      for (var i = 0; i < 12; i++) {
+        api.latestByLibrary['lib$i'] = [
+          _richMovie('m$i', '影片$i', tag: 'art$i'),
+        ];
+      }
+      await _pumpTvApp(tester, api);
+
+      Finder poster(String title) => find.widgetWithText(MediaCard, title);
+      expect(poster('影片11'), findsOneWidget);
+      expect(api.requests, contains('m0'));
+      expect(api.requests, isNot(contains('m11')));
+      expect(api.requests.length, lessThan(6));
+      final first = api.requests['m0']!;
+      final image = tester.widget<Image>(
+        find.descendant(of: poster('影片0'), matching: find.byType(Image)),
+      );
+      final resize = image.image as ResizeImage;
+      expect(resize.policy, ResizeImagePolicy.fit);
+      expect(resize.width, 320);
+      expect(resize.height, 640);
+
+      await tester.ensureVisible(poster('影片11'));
+      await tester.pumpAndSettle();
+      expect(first.isCancelled, isTrue);
+      expect(api.requests, contains('m11'));
+      final last = api.requests['m11']!;
+      await tester.tap(_navCard('媒体库'));
+      await tester.pumpAndSettle();
+      expect(last.isCancelled, isTrue);
+      await tester.tap(_navCard('首页'));
+      await tester.pumpAndSettle();
+      expect(api.requests['m11'], isNot(same(last)));
+      expect(api.requests['m11']!.isCancelled, isFalse);
+      expect(api.requests['m0'], same(first));
+    },
+  );
+
   testWidgets(
     'TV hero carousel shows metadata, switches slides via remote and returns Left to active nav',
     (tester) async {

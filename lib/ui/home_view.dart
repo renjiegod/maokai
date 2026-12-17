@@ -321,7 +321,12 @@ class _HomeViewState extends State<HomeView> {
       final data = snapshot.data;
       final child = data == null ? null : builder(data);
       if (child == null) return const SizedBox.shrink();
-      return Padding(padding: const EdgeInsets.only(bottom: 26), child: child);
+      return Padding(
+        padding: const EdgeInsets.only(bottom: 26),
+        child: _scope.television && child is PosterShelf
+            ? _TvArtworkRegion(child: child)
+            : child,
+      );
     },
   );
 
@@ -529,17 +534,25 @@ class _HomeViewState extends State<HomeView> {
                     final administrators = _scope.controller.administrators;
                     return ListenableBuilder(
                       listenable: administrators,
-                      builder: (context, _) => HomeLibraryStrip(
-                        scope: _scope,
-                        libraries: views,
-                        onOpen: widget.onLibrary,
-                        onManage: _manage,
-                        manageFocus: _manageFocus,
-                        onMenu: administrators.allows(_account)
-                            ? (library) =>
-                                  showLibraryAdminMenu(context, _scope, library)
-                            : null,
-                      ),
+                      builder: (context, _) {
+                        final strip = HomeLibraryStrip(
+                          scope: _scope,
+                          libraries: views,
+                          onOpen: widget.onLibrary,
+                          onManage: _manage,
+                          manageFocus: _manageFocus,
+                          onMenu: administrators.allows(_account)
+                              ? (library) => showLibraryAdminMenu(
+                                  context,
+                                  _scope,
+                                  library,
+                                )
+                              : null,
+                        );
+                        return _scope.television
+                            ? _TvArtworkRegion(child: strip)
+                            : strip;
+                      },
                     );
                   },
                 ),
@@ -636,6 +649,74 @@ class _HomeViewState extends State<HomeView> {
           LibraryPage(scope: _scope, library: library, initialSort: addedSort),
     ),
   );
+}
+
+/// Keep TV remote targets laid out even when their artwork is far off screen.
+/// One check covers the entire row. The scaffold also forwards changes to
+/// scroll metrics when an earlier shelf finishes loading or disappears.
+class _TvArtworkRegion extends StatefulWidget {
+  const _TvArtworkRegion({required this.child});
+
+  final Widget child;
+
+  @override
+  State<_TvArtworkRegion> createState() => _TvArtworkRegionState();
+}
+
+class _TvArtworkRegionState extends State<_TvArtworkRegion> {
+  ScrollNotificationObserverState? _observer;
+  ScrollableState? _vertical;
+  bool _near = false;
+  bool _scheduled = false;
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    _vertical = Scrollable.maybeOf(context, axis: Axis.vertical);
+    final observer = ScrollNotificationObserver.maybeOf(context);
+    if (observer != _observer) {
+      _observer?.removeListener(_onScroll);
+      _observer = observer;
+      observer?.addListener(_onScroll);
+    }
+    _scheduleCheck();
+  }
+
+  void _onScroll(ScrollNotification notice) {
+    if (notice.metrics.axis == Axis.vertical) _scheduleCheck();
+  }
+
+  void _scheduleCheck() {
+    if (_scheduled) return;
+    _scheduled = true;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      _scheduled = false;
+      if (!mounted) return;
+      final viewport = _vertical?.context.findRenderObject();
+      final row = context.findRenderObject();
+      var near = true;
+      if (_observer != null &&
+          viewport is RenderBox &&
+          viewport.hasSize &&
+          row is RenderBox &&
+          row.hasSize) {
+        // Prefetch just beyond the visible area for the next D-pad move.
+        final top = row.localToGlobal(Offset.zero, ancestor: viewport).dy;
+        near = top < viewport.size.height + 120 && top + row.size.height > -120;
+      }
+      if (_near != near) setState(() => _near = near);
+    });
+  }
+
+  @override
+  void dispose() {
+    _observer?.removeListener(_onScroll);
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) =>
+      TickerMode(enabled: _near, child: widget.child);
 }
 
 class _MenuRow extends StatelessWidget {
@@ -1064,7 +1145,7 @@ class _MediaHero extends StatelessWidget {
             api: api,
             account: account,
             item: item,
-            width: wide ? 1920 : 960,
+            width: television ? 1280 : (wide ? 1920 : 960),
             type: hasArt ? 'Backdrop' : 'Primary',
             alignment: const Alignment(0, -.45),
             placeholder: const DecoratedBox(

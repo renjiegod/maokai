@@ -1,6 +1,7 @@
 import 'dart:io';
 import 'dart:ui';
 
+import 'package:flutter/services.dart' show appFlavor;
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:media_kit/media_kit.dart';
@@ -15,6 +16,13 @@ import 'ui/widgets.dart';
 
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
+  if (appFlavor == 'tv') {
+    // MemoryImage keys also retain encoded originals, which are not counted
+    // in Flutter's decoded byte budget.
+    PaintingBinding.instance.imageCache
+      ..maximumSize = 40
+      ..maximumSizeBytes = 32 * 1024 * 1024;
+  }
   final frameworkFailures = Expando<AppDiagnostic>();
   AppDiagnostic frameworkFailure(FlutterErrorDetails details) =>
       frameworkFailures[details] ??= recordFailure(

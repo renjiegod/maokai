@@ -2,6 +2,7 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'package:drift/native.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:maokai/cloud/cloud_api.dart';
@@ -17,6 +18,69 @@ import 'package:shared_preferences_platform_interface/in_memory_shared_preferenc
 import 'package:shared_preferences_platform_interface/shared_preferences_async_platform_interface.dart';
 
 void main() {
+  test(
+    'TV previous exit respects the reporting window and is sent once',
+    () async {
+      TestWidgetsFlutterBinding.ensureInitialized();
+      SharedPreferencesAsyncPlatform.instance =
+          InMemorySharedPreferencesAsync.empty();
+      final directory = await Directory.systemTemp.createTemp('maokai-exit-');
+      addTearDown(() => directory.delete(recursive: true));
+      final api = _DiagnosticApi()..unreachable = false;
+      addTearDown(api.close);
+      final log = DiagnosticLog(supportDirectory: () async => directory);
+      final preferences = SharedPreferencesAsync();
+      final reporter = DiagnosticReporter(api, preferences, log: log);
+      addTearDown(reporter.dispose);
+      const channel = MethodChannel('maokai/diagnostics');
+      final messenger =
+          TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+      var reads = 0;
+      var stamp = DateTime.now().subtract(const Duration(minutes: 10));
+      messenger.setMockMethodCallHandler(channel, (call) async {
+        expect(call.method, 'previousExit');
+        reads++;
+        return {
+          'reason': 'low_memory',
+          'status': 0,
+          'timestamp': stamp.millisecondsSinceEpoch,
+          'description': 'private system text',
+        };
+      });
+      addTearDown(() => messenger.setMockMethodCallHandler(channel, null));
+
+      await reporter.initialize();
+      await reporter.checkPreviousExit();
+      expect(reads, 0);
+      await reporter.bind(1, 'device-session');
+      await reporter.checkPreviousExit();
+      expect(await reporter.uploadNow(), 1);
+      final event = api.attempts.single.single;
+      expect(event['code'], 'android_previous_exit');
+      final details = event['context'] as Map;
+      expect(
+        details.keys,
+        unorderedEquals(['reason', 'exitStatus', 'elapsedMs']),
+      );
+      expect(details['reason'], 'low_memory');
+      expect(details['exitStatus'], 0);
+      expect(details['elapsedMs'], greaterThanOrEqualTo(600000));
+      expect(jsonEncode(event), isNot(contains('private system text')));
+      await reporter.checkPreviousExit();
+      expect(await reporter.uploadNow(), 0);
+      await reporter.setEnabled(false);
+      await reporter.checkPreviousExit();
+      expect(reads, 2);
+      stamp = DateTime.now().subtract(const Duration(minutes: 5));
+      await reporter.setEnabled(true);
+      await reporter.checkPreviousExit();
+      expect(await reporter.uploadNow(), 0);
+      await reporter.bind(2, 'other-session', newSession: true);
+      await reporter.checkPreviousExit();
+      expect(await reporter.uploadNow(), 0);
+    },
+  );
+
   test(
     'diagnostics retry persisted events with the same IDs and omit local data',
     () async {

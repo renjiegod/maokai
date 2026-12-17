@@ -1,14 +1,20 @@
 package io.github.renjiegod.maokai
 
+import android.app.ActivityManager
+import android.app.ApplicationExitInfo
 import android.content.Intent
 import android.content.res.Configuration
+import android.os.Build
 import android.view.KeyEvent
 import androidx.media3.common.util.UnstableApi
 import io.flutter.embedding.android.FlutterActivity
 import io.flutter.embedding.engine.FlutterEngine
+import io.flutter.plugin.common.MethodChannel
+import io.flutter.plugin.common.StandardMethodCodec
 
 @UnstableApi
 class MainActivity : FlutterActivity() {
+    private var diagnostics: MethodChannel? = null
     private var clients: RouteClientPool? = null
     private var network: NetworkBridge? = null
     private var player: PlayerBridge? = null
@@ -23,6 +29,19 @@ class MainActivity : FlutterActivity() {
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
         val messenger = flutterEngine.dartExecutor.binaryMessenger
+        if (BuildConfig.IS_TV) {
+            diagnostics = MethodChannel(
+                messenger, "maokai/diagnostics", StandardMethodCodec.INSTANCE, messenger.makeBackgroundTaskQueue(),
+            ).also { channel ->
+                channel.setMethodCallHandler { call, result ->
+                    if (call.method == "previousExit") {
+                        result.success(try { previousExit() } catch (_: RuntimeException) { null })
+                    } else {
+                        result.notImplemented()
+                    }
+                }
+            }
+        }
         val pool = RouteClientPool()
         clients = pool
         network = NetworkBridge(messenger, pool)
@@ -38,7 +57,31 @@ class MainActivity : FlutterActivity() {
         playerSystem = PlayerSystemBridge(this, messenger)
     }
 
+    // System kills do not run Dart exception handlers. Only inspect our own
+    // foreground process, skipping normal stops, upgrades and background eviction.
+    private fun previousExit(): Map<String, Any>? {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) return null
+        val manager = getSystemService(ActivityManager::class.java) ?: return null
+        for (exit in manager.getHistoricalProcessExitReasons(packageName, 0, 8)) {
+            if (exit.processName != packageName ||
+                exit.importance != ActivityManager.RunningAppProcessInfo.IMPORTANCE_FOREGROUND
+            ) continue
+            val reason = when (exit.reason) {
+                ApplicationExitInfo.REASON_LOW_MEMORY -> "low_memory"
+                ApplicationExitInfo.REASON_CRASH -> "crash"
+                ApplicationExitInfo.REASON_CRASH_NATIVE -> "native_crash"
+                ApplicationExitInfo.REASON_ANR -> "anr"
+                ApplicationExitInfo.REASON_SIGNALED -> "signal"
+                else -> continue
+            }
+            return mapOf("timestamp" to exit.timestamp, "reason" to reason, "status" to exit.status)
+        }
+        return null
+    }
+
     override fun cleanUpFlutterEngine(flutterEngine: FlutterEngine) {
+        diagnostics?.setMethodCallHandler(null)
+        diagnostics = null
         updates?.dispose()
         updates = null
         dlna?.dispose()

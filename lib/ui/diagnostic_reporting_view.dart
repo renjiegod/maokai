@@ -98,8 +98,10 @@ class _DiagnosticReportingPageState extends State<_DiagnosticReportingPage> {
                   autofocus: widget.television,
                   contentPadding: EdgeInsets.zero,
                   title: const Text('自动上报'),
-                  subtitle: const Text(
-                    '登录后自动发送错误码、播放阶段及内核日志。上报内容会移除密码、令牌、媒体地址和文件路径。',
+                  subtitle: Text(
+                    widget.television
+                        ? '登录后自动发送错误码、播放阶段、内核日志和系统记录的异常退出原因。上报内容会移除密码、令牌、媒体地址和文件路径。'
+                        : '登录后自动发送错误码、播放阶段及内核日志。上报内容会移除密码、令牌、媒体地址和文件路径。',
                   ),
                   value: reporter.enabled,
                   onChanged: reporter.ready && !_saving ? _toggle : null,
