@@ -96,11 +96,15 @@ class DesktopMediaSource {
       ..connectionTimeout = const Duration(seconds: 12);
   }
 
-  Future<({HttpClientResponse response, MediaTarget target})> _request(
-    MediaTarget target,
-    String method,
-    String? range,
-  ) async {
+  Future<
+    ({
+      HttpClientResponse response,
+      MediaTarget target,
+      int redirects,
+      bool uhdVideo,
+    })
+  >
+  _request(MediaTarget target, String method, String? range) async {
     final token = headers['X-Emby-Token'];
     var uhdVideo = false;
     for (var redirect = 0; redirect <= 5; redirect++) {
@@ -132,7 +136,12 @@ class DesktopMediaSource {
         target = next;
         continue;
       }
-      return (response: response, target: target);
+      return (
+        response: response,
+        target: target,
+        redirects: redirect,
+        uhdVideo: uhdVideo,
+      );
     }
     throw const MediaRedirectException('limit');
   }
@@ -170,6 +179,13 @@ class DesktopMediaSource {
           media,
           request.method,
           stage: 'upstream_response',
+          gatewayDetails: target.external && isUhdStream(media.target.uri)
+              ? {
+                  'redirects': result.redirects,
+                  'videoAuth': result.uhdVideo ? 'header' : 'anonymous',
+                  'gateway': uhdGatewayKind(media.target.uri, target.uri),
+                }
+              : const {},
           code: switch (upstream.statusCode) {
             401 || 403 when target.external => 'external_resource_auth',
             401 => 'http_401',
@@ -280,6 +296,7 @@ class DesktopMediaSource {
     required String code,
     required String message,
     int? statusCode,
+    Map<String, Object> gatewayDetails = const {},
     Object? cause,
     StackTrace? stack,
   }) {
@@ -299,7 +316,9 @@ class DesktopMediaSource {
     if (previous?.code == code &&
         previous?.statusCode == statusCode &&
         previous?.context['resource'] == resource &&
-        previous?.context['stage'] == stage) {
+        previous?.context['stage'] == stage &&
+        previous?.context['gateway'] == gatewayDetails['gateway'] &&
+        previous?.context['videoAuth'] == gatewayDetails['videoAuth']) {
       return;
     }
     _lastFailure = DiagnosticLog.shared.record(
@@ -315,6 +334,7 @@ class DesktopMediaSource {
         'method': method,
         'resource': resource,
         'stage': stage,
+        ...gatewayDetails,
         if (cause is MediaRedirectException) ...{
           'relayReason': cause.reason == 'limit'
               ? 'media_redirect_limit'

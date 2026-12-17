@@ -4,6 +4,7 @@ import 'dart:io';
 import 'package:dio/dio.dart';
 
 import '../emby/emby.dart';
+import '../emby/uhd.dart';
 import '../network/global_proxy.dart';
 import 'playback_plan.dart';
 
@@ -59,6 +60,7 @@ class PlaybackRoutes {
     required CancelToken token,
     required String itemId,
     required PlaybackPlan? plan,
+    bool uhdGatewayRejected = false,
   }) async {
     final seen = {..._failed, proxy.routeFor(account.route).key};
     final candidates = <({EmbyRoute route, Duration latency})>[];
@@ -81,7 +83,9 @@ class PlaybackRoutes {
       if (token.isCancelled) return;
       await Future.wait([
         for (final route in saved)
-          if (seen.add(proxy.routeFor(route).key)) measure(route),
+          if ((!uhdGatewayRejected || isUhdRoute(route.baseUri)) &&
+              seen.add(proxy.routeFor(route).key))
+            measure(route),
       ]);
     }
 
@@ -94,6 +98,16 @@ class PlaybackRoutes {
       if (token.isCancelled || candidates.isEmpty) return null;
       candidates.sort((a, b) => a.latency.compareTo(b.latency));
       final first = candidates.first.route;
+      if (uhdGatewayRejected) {
+        // Smart and v1.uhdnow.com can both point at the same VOD node.
+        // v1.uhdgo.com serves video itself. Use it only if saved and verified.
+        for (final candidate in candidates) {
+          if (candidate.route.baseUri.host == 'v1.uhdgo.com') {
+            return candidate.route;
+          }
+        }
+        return first;
+      }
       // Do not start extra transcodes or sample media when there's no choice.
       if (candidates.length == 1 ||
           plan == null ||

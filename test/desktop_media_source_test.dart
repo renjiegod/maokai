@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
@@ -83,6 +84,30 @@ void main() {
       request.response.statusCode = status;
       request.response.headers.set('location', location);
     }
+
+    test('closing the relay interrupts a stalled upstream request', () async {
+      final stalled = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+      addTearDown(() => stalled.close(force: true));
+      final waiting = Completer<void>();
+      stalled.listen((request) {
+        waiting.complete();
+      });
+      final base = Uri.parse('http://127.0.0.1:${stalled.port}/emby/');
+      final relay = DesktopMediaSource(
+        route: EmbyRoute(baseUri: base),
+        headers: const {},
+      );
+      await relay.start();
+      final request = await client.getUrl(relay.expose(base.resolve('video')));
+      final done = request
+          .close()
+          .then<void>((response) => response.drain<void>())
+          .onError<IOException>((_, _) {});
+      await waiting.future.timeout(const Duration(seconds: 2));
+      await relay.close().timeout(const Duration(seconds: 2));
+      await done.timeout(const Duration(seconds: 2));
+      expect(relay.recentFailure, isNull);
+    });
 
     test('GET ranges and HEAD follow signed redirects anonymously', () async {
       const signed = 'sig=a%2Bb+z&k=1&k=2&flag&encoded=%2F';

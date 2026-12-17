@@ -66,6 +66,22 @@ void main() {
     }
   });
 
+  test('UHD gateway diagnostics use fixed labels without URLs or tokens', () {
+    final origin = Uri.parse('https://smart.uhdnow.com/emby/Videos/42/stream');
+    for (final entry in {
+      'smart.uhdnow.com': 'same_host',
+      'v1-vod1.uhdnow.com': 'vod1',
+      'v1-vod2.uhdnow.com': 'vod2',
+      'china-vod7.uhdnow.online': 'regional',
+      'private.example': 'other',
+    }.entries) {
+      final uri = Uri.https(entry.key, '/play/video/private', {
+        'api_key': 'private',
+      });
+      expect(uhdGatewayKind(origin, uri), entry.value);
+    }
+  });
+
   test(
     'UHD image redirects stay on the same host and discard all credentials',
     () async {

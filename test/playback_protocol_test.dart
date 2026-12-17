@@ -74,7 +74,11 @@ void main() {
     late _RouteApi api;
     late PlaybackController player;
 
-    Future<void> start(WidgetTester tester, {DirectPlayback? direct}) async {
+    Future<void> start(
+      WidgetTester tester, {
+      DirectPlayback? direct,
+      EmbyRoute? initial,
+    }) async {
       engine = _Engine();
       store = _RouteStore([account.route, slow, invalid, alternateRoute]);
       api = _RouteApi()
@@ -83,7 +87,7 @@ void main() {
       player = PlaybackController(
         api: api,
         store: store,
-        account: account,
+        account: initial == null ? account : account.withRoute(initial),
         engine: engine,
         item: movie,
         queue: const [],
@@ -112,6 +116,8 @@ void main() {
       WidgetTester tester,
       EngineState state, {
       String? code,
+      int? status,
+      String? resource,
       Duration position = at,
     }) async {
       engine.events.add(
@@ -122,6 +128,8 @@ void main() {
           duration: const Duration(minutes: 10),
           firstFrame: code == null,
           errorCode: code,
+          errorStatus: status,
+          errorDetails: {'resource': ?resource},
         ),
       );
       await tester.pump();
@@ -194,6 +202,106 @@ void main() {
           api.measured.where((route) => route == alternateRoute),
           hasLength(1),
         );
+        await finish(tester);
+      },
+    );
+
+    final smart = EmbyRoute(
+      baseUri: Uri.parse('https://smart.uhdnow.com/emby/'),
+    );
+    final global = EmbyRoute(baseUri: Uri.parse('https://v1.uhdnow.com/emby/'));
+    final independent = EmbyRoute(
+      baseUri: Uri.parse('https://v1.uhdgo.com/emby/'),
+    );
+
+    testWidgets(
+      'UHD video 401 changes gateways once per verified route, retaining the seek',
+      (tester) async {
+        await start(tester, initial: smart);
+        store.savedRoutes.addAll([smart, global, independent]);
+        api.delays[independent] = const Duration(seconds: 1);
+        const resume = Duration(milliseconds: 128942);
+        await emit(tester, EngineState.playing, position: resume);
+        Future<void> rejected() => emit(
+          tester,
+          EngineState.error,
+          code: 'external_resource_auth',
+          status: 401,
+          resource: 'media',
+          position: Duration.zero,
+        );
+        for (final expected in [independent, global]) {
+          await rejected();
+          expect(player.error, isNull);
+          final opened = engine.opens.last;
+          expect(opened.route, same(expected));
+          expect(opened.position, resume);
+          expect(opened.url.queryParameters['MediaSourceId'], original.id);
+          expect(opened.diagnosticId, engine.opens.first.diagnosticId);
+          expect(opened.playWhenReady, isTrue);
+        }
+        await rejected();
+        expect(engine.opens, hasLength(3));
+        expect(api.measured, [global, independent, global]);
+        expect(player.error?.code, 'external_resource_auth');
+        expect(player.error?.statusCode, 401);
+        expect(store.selected, isNull);
+        await finish(tester);
+      },
+    );
+
+    testWidgets('UHD subtitle rejection does not switch the video route', (
+      tester,
+    ) async {
+      await start(tester, initial: smart);
+      store.savedRoutes.add(independent);
+      await emit(
+        tester,
+        EngineState.error,
+        code: 'external_resource_auth',
+        status: 401,
+        resource: 'subtitle',
+      );
+      expect(api.measured, isEmpty);
+      expect(engine.opens, hasLength(1));
+      await finish(tester);
+    });
+
+    for (final (code, status, automatic) in [
+      ('external_resource_auth', 401, false),
+      ('external_resource_auth', 403, true),
+      ('http_401', 401, true),
+    ]) {
+      testWidgets(
+        'UHD keeps the selected route for $code $status auto=$automatic',
+        (tester) async {
+          await start(tester, initial: smart);
+          store.savedRoutes.add(independent);
+          player.setAutoRoute(automatic);
+          await emit(tester, EngineState.error, code: code, status: status);
+          expect(api.measured, isEmpty);
+          expect(engine.opens, hasLength(1));
+          expect(player.error?.code, code);
+          await finish(tester);
+        },
+      );
+    }
+
+    testWidgets(
+      'UHD never sends playback to a saved route with a different server ID',
+      (tester) async {
+        await start(tester, initial: smart);
+        store.savedRoutes.add(independent);
+        api.wrong = independent;
+        await emit(
+          tester,
+          EngineState.error,
+          code: 'external_resource_auth',
+          status: 401,
+        );
+        expect(api.measured, [independent]);
+        expect(engine.opens, hasLength(1));
+        expect(player.error?.statusCode, 401);
         await finish(tester);
       },
     );
@@ -291,7 +399,12 @@ void main() {
     ]) {
       testWidgets('$code is not a route problem', (tester) async {
         await start(tester);
-        await emit(tester, EngineState.error, code: code);
+        await emit(
+          tester,
+          EngineState.error,
+          code: code,
+          status: code == 'external_resource_auth' ? 401 : null,
+        );
         expect(api.measured, isEmpty);
         expect(player.error?.code, code);
         expect(engine.opens, hasLength(1));

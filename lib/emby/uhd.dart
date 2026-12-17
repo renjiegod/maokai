@@ -15,11 +15,24 @@ final _regionalNode = RegExp(r'^[a-z0-9-]+\.uhdnow\.online$');
 final _stream = RegExp(r'^/emby/Videos/[A-Za-z0-9_-]+/stream$');
 final _video = RegExp(r'^/play/video/[A-Za-z0-9_-]+$');
 
+bool isUhdStream(Uri uri) => _uhdOrigin(uri) && _stream.hasMatch(uri.path);
+
+bool isUhdRoute(Uri base) =>
+    _uhdOrigin(base) && (base.path == '/emby/' || base.path == '/emby');
+
+/// Diagnostic labels only. Never log the destination URL or signed query.
+String uhdGatewayKind(Uri from, Uri to) => switch (to.host) {
+  final host when host == from.host => 'same_host',
+  'v1-vod1.uhdnow.com' => 'vod1',
+  'v1-vod2.uhdnow.com' => 'vod2',
+  final host when _regionalNode.hasMatch(host) => 'regional',
+  _ => 'other',
+};
+
 /// The server echoes the current token in Location. Send it in a header
 /// for this hop only, keeping it out of the media URL.
 bool isUhdVideoRedirect(Uri from, Uri to, String token) =>
-    _uhdOrigin(from) &&
-    _stream.hasMatch(from.path) &&
+    isUhdStream(from) &&
     to.scheme == 'https' &&
     to.port == 443 &&
     to.userInfo.isEmpty &&

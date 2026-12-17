@@ -400,7 +400,7 @@ class MediaKitPlayer extends PlayerEngine {
         generation: _generation,
       );
 
-  void _emit({String? failure, int? status}) {
+  void _emit({String? failure, int? status, Object? resource}) {
     if (!_active || _snapshots.isClosed) return;
     final state = _player.state;
     final videoReady =
@@ -445,6 +445,7 @@ class MediaKitPlayer extends PlayerEngine {
         speed: state.rate,
         errorCode: failure,
         errorStatus: status,
+        errorDetails: {'resource': ?resource},
         videoWidth: (state.width ?? 0) > 0 ? state.width : null,
         videoHeight: (state.height ?? 0) > 0 ? state.height : null,
         videoCodec: state.track.video.codec,
@@ -512,7 +513,11 @@ class MediaKitPlayer extends PlayerEngine {
             'unsupported_format',
           _ => 'playback',
         };
-    _emit(failure: code, status: relay?.statusCode);
+    _emit(
+      failure: code,
+      status: relay?.statusCode,
+      resource: relay?.context['resource'],
+    );
   }
 
   void _onLog(PlayerLog log) {
@@ -778,23 +783,23 @@ class MediaKitPlayer extends PlayerEngine {
     _droppedFrames = null;
     _external = null;
     _subtitles = const [];
+    // An in-flight relay read can keep mpv.stop waiting for the upstream
+    // timeout. Close both ends together before opening the next route.
     final source = _source;
     _source = null;
-    try {
-      if (wasActive) {
-        await _cleanup('stop', () async {
+    await Future.wait<void>([
+      ?source?.close(),
+      ?closingAudio,
+      if (wasActive)
+        _cleanup('stop', () async {
           _stopping = true;
           try {
             await _player.stop();
           } finally {
             _stopping = false;
           }
-        });
-      }
-    } finally {
-      await source?.close();
-      await closingAudio;
-    }
+        }),
+    ]);
   }
 
   @override

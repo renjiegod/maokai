@@ -7,6 +7,7 @@ import 'package:flutter/foundation.dart';
 
 import '../diagnostics.dart';
 import '../emby/emby.dart';
+import '../emby/uhd.dart';
 import '../network/global_proxy.dart';
 import 'decoder_recovery.dart';
 import 'direct_media.dart';
@@ -488,7 +489,20 @@ class PlaybackController extends ChangeNotifier {
     });
   }
 
+  bool _uhdVideoRejected(int? status, Object? resource) {
+    final active = plan;
+    return status == 401 &&
+        (resource == null || resource == 'media') &&
+        active != null &&
+        active.mode == DeliveryMode.original &&
+        isUhdStream(active.url);
+  }
+
   bool _routeFailure(AppDiagnostic failure) => switch (failure.code) {
+    'external_resource_auth' => _uhdVideoRejected(
+      failure.statusCode,
+      failure.context['resource'],
+    ),
     'network' ||
     'network_timeout' ||
     'timeout' ||
@@ -511,6 +525,7 @@ class PlaybackController extends ChangeNotifier {
     final route = await _routes.bestAlternative(
       itemId: item.id,
       plan: plan,
+      uhdGatewayRejected: reason == 'external_resource_auth',
       account: account,
       store: store,
       api: api,
@@ -1504,6 +1519,9 @@ class PlaybackController extends ChangeNotifier {
         'playback_stalled' => '播放进度长时间没有变化。可以切换播放器或重试。',
         'media_redirect_blocked' => '已阻止不安全或无效的媒体跳转。请切换线路或联系服务器管理员。',
         'media_redirect_limit' => '媒体跳转次数过多。请切换线路或联系服务器管理员。',
+        'external_resource_auth'
+            when _uhdVideoRejected(status, context['resource']) =>
+          'UHD 播放节点拒绝了视频请求。请切换线路或稍后重试。',
         'external_resource_auth' => '媒体资源要求独立授权。',
         _ => '播放失败。请重试或选择其他版本。',
       },
