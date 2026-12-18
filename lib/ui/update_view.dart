@@ -9,6 +9,14 @@ import 'global_proxy_view.dart';
 import 'theme.dart';
 import 'widgets.dart';
 
+Future<void> openUpdatePage(BuildContext context, bool television) =>
+    Navigator.of(context).push<void>(
+      MaterialPageRoute(
+        settings: const RouteSettings(name: 'updates:应用更新'),
+        builder: (_) => _UpdatePage(television: television),
+      ),
+    );
+
 class UpdateEntry extends ConsumerWidget {
   const UpdateEntry({
     super.key,

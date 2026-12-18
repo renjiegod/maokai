@@ -61,25 +61,48 @@ class ShelfHeader extends StatelessWidget {
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
               Row(
-                crossAxisAlignment: CrossAxisAlignment.baseline,
-                textBaseline: TextBaseline.alphabetic,
+                crossAxisAlignment: CrossAxisAlignment.center,
                 children: [
+                  if (television) ...[
+                    Container(
+                      width: 3.5,
+                      height: 18,
+                      margin: const EdgeInsets.only(right: 10),
+                      decoration: BoxDecoration(
+                        color: MaokaiColors.accent,
+                        borderRadius: BorderRadius.circular(2),
+                      ),
+                    ),
+                  ],
                   Flexible(
                     child: Text(
                       title,
                       maxLines: 1,
                       overflow: TextOverflow.ellipsis,
-                      style: Theme.of(context).textTheme.titleLarge
-                          ?.copyWith(fontWeight: FontWeight.w700),
+                      style: Theme.of(context).textTheme.titleLarge?.copyWith(
+                        fontWeight: FontWeight.w700,
+                        fontSize: television ? 21 : null,
+                      ),
                     ),
                   ),
                   if (count != null) ...[
                     const SizedBox(width: 10),
-                    Text(
-                      '$count 项',
-                      style: const TextStyle(
-                        color: MaokaiColors.muted,
-                        fontSize: 12,
+                    Container(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 7,
+                        vertical: 2,
+                      ),
+                      decoration: BoxDecoration(
+                        color: MaokaiColors.raised.withValues(alpha: 0.8),
+                        borderRadius: BorderRadius.circular(99),
+                      ),
+                      child: Text(
+                        '$count 项',
+                        style: const TextStyle(
+                          color: MaokaiColors.muted,
+                          fontSize: 11.5,
+                          fontWeight: FontWeight.w500,
+                        ),
                       ),
                     ),
                   ],
@@ -122,6 +145,7 @@ class PosterShelf extends StatefulWidget {
     this.onMore,
     this.landscape = false,
     this.onMenu,
+    this.onPlay,
     this.trailing,
     this.captionOf,
     this.autofocus = false,
@@ -139,6 +163,9 @@ class PosterShelf extends StatefulWidget {
 
   /// Secondary actions for one card, e.g. removing it from the row.
   final ItemAction? onMenu;
+
+  /// Quick play shortcut when pressing Play/Pause on a focused TV card.
+  final ItemAction? onPlay;
 
   /// Extra header action, such as 换一批.
   final Widget? trailing;
@@ -255,7 +282,7 @@ class _PosterShelfState extends State<PosterShelf> {
         scrollDirection: Axis.horizontal,
         clipBehavior: Clip.none,
         padding: const EdgeInsets.symmetric(vertical: 4),
-        scrollCacheExtent: const ScrollCacheExtent.pixels(450),
+        scrollCacheExtent: ScrollCacheExtent.pixels(television ? 260 : 450),
         itemCount: widget.items.length,
         findItemIndexCallback: (key) {
           if (key is! ValueKey<String>) return null;
@@ -286,6 +313,9 @@ class _PosterShelfState extends State<PosterShelf> {
                     onMenu: widget.onMenu == null
                         ? null
                         : () => widget.onMenu!(item),
+                    onPlay: widget.onPlay != null && item.isPlayable
+                        ? () => widget.onPlay!(item)
+                        : null,
                   )
                 : MediaCard(
                     api: widget.api,
@@ -297,6 +327,9 @@ class _PosterShelfState extends State<PosterShelf> {
                     onMenu: widget.onMenu == null
                         ? null
                         : () => widget.onMenu!(item),
+                    onPlay: widget.onPlay != null && item.isPlayable
+                        ? () => widget.onPlay!(item)
+                        : null,
                   ),
           );
           if (television && (index == 0 || index == widget.items.length - 1)) {
@@ -447,6 +480,7 @@ class LandscapeCard extends StatefulWidget {
     this.badge,
     this.artwork,
     this.onMenu,
+    this.onPlay,
   });
 
   final EmbyApi api;
@@ -456,6 +490,7 @@ class LandscapeCard extends StatefulWidget {
   final VoidCallback onTap;
   final bool autofocus;
   final VoidCallback? onMenu;
+  final VoidCallback? onPlay;
 
   /// Overrides the item name, e.g. with the series name for an episode.
   final String? title;
@@ -503,7 +538,7 @@ class _LandscapeCardState extends State<LandscapeCard> {
                   type: episode && item.primaryImageTag != null
                       ? 'Primary'
                       : artworkType(item),
-                  width: 520,
+                  width: television ? 440 : 520,
                 ),
             if (hasProgress || showPlayOverlay)
               const Positioned(
@@ -622,6 +657,7 @@ class _LandscapeCardState extends State<LandscapeCard> {
         },
         onTap: widget.onTap,
         onMenu: widget.onMenu,
+        onPlay: widget.onPlay,
         child: widget.compact
             ? Row(
                 children: [

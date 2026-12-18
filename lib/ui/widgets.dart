@@ -16,6 +16,28 @@ double pageGutter(BuildContext context, bool television) => television
     ? 34
     : 18;
 
+/// Propagates whether the app is running in TV mode across the whole
+/// [Navigator] tree, including pushed detail, library, person and stills pages.
+class TvDisplayScope extends InheritedWidget {
+  const TvDisplayScope({
+    super.key,
+    required this.television,
+    required super.child,
+  });
+
+  final bool television;
+
+  static bool isTelevision(BuildContext context) =>
+      context
+          .dependOnInheritedWidgetOfExactType<TvDisplayScope>()
+          ?.television ??
+      false;
+
+  @override
+  bool updateShouldNotify(TvDisplayScope oldWidget) =>
+      television != oldWidget.television;
+}
+
 /// Shares the TV shell's active navigation rail target with pages inside it,
 /// so pressing Left at a page's left edge returns to the selected section.
 class TvRailScope extends InheritedWidget {
@@ -49,6 +71,7 @@ class FocusCard extends StatefulWidget {
     this.radius = 13,
     this.label,
     this.onMenu,
+    this.onPlay,
     this.scaleOnFocus = true,
   });
 
@@ -63,6 +86,9 @@ class FocusCard extends StatefulWidget {
 
   /// Secondary actions: long-press, right-click, or the remote's menu key.
   final VoidCallback? onMenu;
+
+  /// Direct playback shortcut when pressing the remote's Play/Pause key.
+  final VoidCallback? onPlay;
 
   /// Slightly lifts the card on TV focus or desktop hover.
   final bool scaleOnFocus;
@@ -165,80 +191,100 @@ class _FocusCardState extends State<FocusCard> {
       (widget.radius - 2).clamp(0, widget.radius),
     );
     final menu = widget.onMenu;
+    final play = widget.onPlay;
+    final tv = widget.television;
     final scale = !widget.scaleOnFocus
         ? 1.0
-        : _focused && widget.television
-        ? 1.028
-        : _hovered && !widget.television
+        : _focused && tv
+        ? 1.035
+        : _hovered && !tv
         ? 1.015
         : 1.0;
     final borderColor = _focused
         ? MaokaiColors.accent
-        : _hovered && !widget.television
+        : _hovered && !tv
         ? MaokaiColors.accent.withValues(alpha: 0.45)
         : Colors.transparent;
-    Widget card = Semantics(
-      button: widget.onTap != null,
-      label: widget.label,
-      child: AnimatedScale(
-        scale: scale,
-        duration: const Duration(milliseconds: 130),
-        curve: Curves.easeOutCubic,
-        child: AnimatedContainer(
-          duration: const Duration(milliseconds: 120),
-          decoration: BoxDecoration(
-            border: Border.all(color: borderColor, width: 2),
-            borderRadius: radius,
-            boxShadow: _focused
-                ? [
-                    BoxShadow(
-                      color: MaokaiColors.accent.withValues(
-                        alpha: widget.television ? 0.28 : 0.14,
-                      ),
-                      blurRadius: widget.television ? 16 : 8,
-                      spreadRadius: widget.television ? 0.5 : 0,
-                    ),
-                  ]
-                : _hovered && !widget.television
-                ? [
-                    BoxShadow(
-                      color: Colors.black.withValues(alpha: 0.28),
-                      blurRadius: 12,
-                      offset: const Offset(0, 4),
-                    ),
-                  ]
-                : null,
-          ),
-          child: Material(
-            color: Colors.transparent,
-            borderRadius: innerRadius,
-            clipBehavior: Clip.antiAlias,
-            child: InkWell(
-              onTap: widget.onTap,
-              onLongPress: menu,
-              onSecondaryTap: menu,
-              onHover: (hovered) {
+    // On 32-bit TV GPUs, blurred BoxShadows force expensive offscreen passes
+    // on every focus move. A crisp 2.5px luminous ring + subtle tint is sharper
+    // on projectors and keeps D-pad navigation at 60fps.
+    final decoration = BoxDecoration(
+      color: _focused && tv
+          ? MaokaiColors.accent.withValues(alpha: 0.08)
+          : null,
+      border: Border.all(color: borderColor, width: _focused && tv ? 2.5 : 2),
+      borderRadius: radius,
+      boxShadow: !tv && _focused
+          ? [
+              BoxShadow(
+                color: MaokaiColors.accent.withValues(alpha: 0.16),
+                blurRadius: 8,
+              ),
+            ]
+          : !tv && _hovered
+          ? [
+              BoxShadow(
+                color: Colors.black.withValues(alpha: 0.28),
+                blurRadius: 12,
+                offset: const Offset(0, 4),
+              ),
+            ]
+          : null,
+    );
+    final inner = Material(
+      color: Colors.transparent,
+      borderRadius: innerRadius,
+      clipBehavior: Clip.antiAlias,
+      child: InkWell(
+        onTap: widget.onTap,
+        onLongPress: menu,
+        onSecondaryTap: menu,
+        onHover: tv
+            ? null
+            : (hovered) {
                 if (_hovered != hovered) setState(() => _hovered = hovered);
               },
-              focusNode: widget.focusNode,
-              onFocusChange: _onFocus,
-              autofocus: widget.autofocus,
-              borderRadius: innerRadius,
-              focusColor: MaokaiColors.accent.withValues(
-                alpha: widget.television ? 0.18 : 0.14,
-              ),
-              hoverColor: MaokaiColors.accent.withValues(alpha: 0.08),
-              child: widget.child,
-            ),
-          ),
+        focusNode: widget.focusNode,
+        onFocusChange: _onFocus,
+        autofocus: widget.autofocus,
+        borderRadius: innerRadius,
+        focusColor: MaokaiColors.accent.withValues(alpha: tv ? 0.16 : 0.14),
+        hoverColor: MaokaiColors.accent.withValues(alpha: 0.08),
+        child: widget.child,
+      ),
+    );
+    Widget card = RepaintBoundary(
+      child: Semantics(
+        button: widget.onTap != null,
+        label: widget.label,
+        child: AnimatedScale(
+          scale: scale,
+          duration: Duration(milliseconds: tv ? 105 : 130),
+          curve: Curves.easeOutCubic,
+          child: tv
+              ? DecoratedBox(
+                  decoration: decoration,
+                  child: Padding(
+                    padding: const EdgeInsets.all(2),
+                    child: inner,
+                  ),
+                )
+              : AnimatedContainer(
+                  duration: const Duration(milliseconds: 120),
+                  decoration: decoration,
+                  child: inner,
+                ),
         ),
       ),
     );
-    if (menu != null) {
+    if (menu != null || play != null) {
       card = CallbackShortcuts(
         bindings: {
-          const SingleActivator(LogicalKeyboardKey.contextMenu): menu,
-          const SingleActivator(LogicalKeyboardKey.gameButtonY): menu,
+          if (menu != null) ...{
+            const SingleActivator(LogicalKeyboardKey.contextMenu): menu,
+            const SingleActivator(LogicalKeyboardKey.gameButtonY): menu,
+          },
+          const SingleActivator(LogicalKeyboardKey.mediaPlayPause): ?play,
         },
         child: card,
       );
@@ -626,10 +672,21 @@ class _EmbyArtworkState extends State<EmbyArtwork> {
     }
   }
 
+  int get _effectiveWidth {
+    if (!_tv) return widget.width;
+    return switch (widget.type) {
+      'Backdrop' => widget.width.clamp(1, 960),
+      'Logo' => widget.width.clamp(1, 560),
+      _ => widget.width.clamp(1, 480),
+    };
+  }
+
   @override
   void didChangeDependencies() {
     super.didChangeDependencies();
-    _tv = TvRailScope.maybeOf(context) != null;
+    _tv =
+        TvDisplayScope.isTelevision(context) ||
+        TvRailScope.maybeOf(context) != null;
     // Release both the encoded bytes and decoded image when the TV shell
     // disables a tab or a home shelf moves out of the viewport.
     final active = !_tv || TickerMode.valuesOf(context).enabled;
@@ -672,7 +729,7 @@ class _EmbyArtworkState extends State<EmbyArtwork> {
     widget.account,
     widget.item,
     type: widget.type,
-    width: widget.width,
+    width: _effectiveWidth,
     cancelToken: request,
   );
 
@@ -703,6 +760,7 @@ class _EmbyArtworkState extends State<EmbyArtwork> {
       builder: (context, snapshot) {
         final bytes = snapshot.data;
         if (bytes == null || bytes.isEmpty) return placeholder;
+        final targetWidth = _effectiveWidth;
         final source = MemoryImage(bytes);
         // Some image endpoints ignore MaxWidth and return the full original.
         // Bound both dimensions without stretching posters or upscaling logos.
@@ -710,8 +768,8 @@ class _EmbyArtworkState extends State<EmbyArtwork> {
           image: _tv
               ? ResizeImage(
                   source,
-                  width: widget.width,
-                  height: (widget.width * 2).clamp(1, 1440),
+                  width: targetWidth,
+                  height: (targetWidth * 2).clamp(1, 1080),
                   policy: ResizeImagePolicy.fit,
                 )
               : source,
@@ -719,22 +777,28 @@ class _EmbyArtworkState extends State<EmbyArtwork> {
           height: double.infinity,
           fit: widget.fit,
           alignment: widget.alignment,
-          filterQuality: FilterQuality.medium,
-          frameBuilder: (context, child, frame, wasSynchronouslyLoaded) {
-            if (wasSynchronouslyLoaded) return child;
-            return Stack(
-              fit: StackFit.expand,
-              children: [
-                if (frame == null) placeholder,
-                AnimatedOpacity(
-                  opacity: frame == null ? 0 : 1,
-                  duration: const Duration(milliseconds: 160),
-                  curve: Curves.easeOut,
-                  child: child,
-                ),
-              ],
-            );
-          },
+          filterQuality: _tv ? FilterQuality.low : FilterQuality.medium,
+          gaplessPlayback: _tv,
+          frameBuilder: _tv
+              ? (context, child, frame, wasSynchronouslyLoaded) =>
+                    wasSynchronouslyLoaded || frame != null
+                    ? child
+                    : placeholder
+              : (context, child, frame, wasSynchronouslyLoaded) {
+                  if (wasSynchronouslyLoaded) return child;
+                  return Stack(
+                    fit: StackFit.expand,
+                    children: [
+                      if (frame == null) placeholder,
+                      AnimatedOpacity(
+                        opacity: frame == null ? 0 : 1,
+                        duration: const Duration(milliseconds: 160),
+                        curve: Curves.easeOut,
+                        child: child,
+                      ),
+                    ],
+                  );
+                },
           errorBuilder: (_, _, _) => placeholder,
         );
       },
@@ -754,6 +818,7 @@ class MediaCard extends StatelessWidget {
     this.autofocus = false,
     this.onFocus,
     this.onMenu,
+    this.onPlay,
     this.sourceLabel,
   });
 
@@ -766,6 +831,7 @@ class MediaCard extends StatelessWidget {
   final bool autofocus;
   final void Function(bool)? onFocus;
   final VoidCallback? onMenu;
+  final VoidCallback? onPlay;
   final String? sourceLabel;
 
   @override
@@ -787,6 +853,7 @@ class MediaCard extends StatelessWidget {
       onFocus: onFocus,
       onTap: onTap,
       onMenu: onMenu,
+      onPlay: onPlay,
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [

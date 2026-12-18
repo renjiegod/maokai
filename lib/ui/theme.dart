@@ -1,14 +1,16 @@
 import 'package:material_ui/material_ui.dart';
 
 abstract final class MaokaiColors {
-  static const canvas = Color(0xFF0C1318);
-  static const panel = Color(0xFF141E25);
-  static const raised = Color(0xFF1C2931);
-  static const border = Color(0xFF35464E);
-  static const foreground = Color(0xFFF2F5F3);
-  static const muted = Color(0xFFA8B7BC);
-  static const accent = Color(0xFF9CE6CA);
-  static const ink = Color(0xFF10271D);
+  static const canvas = Color(0xFF080D12);
+  static const surface = Color(0xFF0E161D);
+  static const panel = Color(0xFF121C24);
+  static const raised = Color(0xFF1A2731);
+  static const border = Color(0xFF2C3E49);
+  static const foreground = Color(0xFFF3F7F6);
+  static const muted = Color(0xFF9FB2BA);
+  static const accent = Color(0xFF8BE8C8);
+  static const gold = Color(0xFFFFD27D);
+  static const ink = Color(0xFF0D241A);
 }
 
 ThemeData maokaiTheme({required bool television}) {
@@ -56,17 +58,26 @@ ThemeData maokaiTheme({required bool television}) {
       color: MaokaiColors.border,
       thickness: 1,
     ),
+    dialogTheme: DialogThemeData(
+      backgroundColor: MaokaiColors.panel,
+      surfaceTintColor: Colors.transparent,
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(18),
+        side: const BorderSide(color: MaokaiColors.border),
+      ),
+    ),
     textTheme: base.textTheme.copyWith(
       displaySmall: base.textTheme.displaySmall?.copyWith(
         fontWeight: FontWeight.w700,
-        letterSpacing: -1.6,
+        letterSpacing: -1.4,
       ),
       headlineMedium: base.textTheme.headlineMedium?.copyWith(
         fontWeight: FontWeight.w700,
-        letterSpacing: -0.7,
+        letterSpacing: -0.6,
       ),
       titleLarge: base.textTheme.titleLarge?.copyWith(
-        fontWeight: FontWeight.w600,
+        fontWeight: FontWeight.w700,
+        letterSpacing: -0.2,
       ),
     ),
     filledButtonTheme: FilledButtonThemeData(

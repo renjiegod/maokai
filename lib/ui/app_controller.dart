@@ -1,6 +1,7 @@
 import 'dart:async';
 
 import 'package:flutter/foundation.dart';
+import 'package:flutter/services.dart' show appFlavor;
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
@@ -17,7 +18,13 @@ import 'admin_access.dart';
 import 'client_preferences.dart';
 
 final appControllerProvider = Provider<AppController>((ref) {
-  final controller = AppController(EmbyApi(), EmbyStore());
+  final isTv = appFlavor == 'tv';
+  final api = EmbyApi(
+    maxImageCacheBytes: isTv ? 10 * 1024 * 1024 : 32 * 1024 * 1024,
+    maxImageCacheEntries: isTv ? 64 : 192,
+    imageQuality: isTv ? 80 : 88,
+  );
+  final controller = AppController(api, EmbyStore());
   ref.onDispose(controller.dispose);
   unawaited(controller.load());
   controller.administrators.follow(controller, () => controller.account);

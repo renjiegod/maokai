@@ -2,6 +2,7 @@ package io.github.renjiegod.maokai
 
 import android.app.ActivityManager
 import android.app.ApplicationExitInfo
+import android.content.ComponentCallbacks2
 import android.content.Intent
 import android.content.res.Configuration
 import android.os.Build
@@ -25,6 +26,7 @@ class MainActivity : FlutterActivity() {
     private var smb: SmbBridge? = null
     private var homeWidgets: HomeWidgetBridge? = null
     private var playerSystem: PlayerSystemBridge? = null
+    private var remoteInput: RemoteInputBridge? = null
 
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
@@ -55,6 +57,7 @@ class MainActivity : FlutterActivity() {
         player = bridge
         flutterEngine.platformViewsController.registry.registerViewFactory("maokai/player", bridge.viewFactory)
         playerSystem = PlayerSystemBridge(this, messenger)
+        remoteInput = RemoteInputBridge(this, messenger)
     }
 
     // System kills do not run Dart exception handlers. Only inspect our own
@@ -98,6 +101,8 @@ class MainActivity : FlutterActivity() {
         player = null
         playerSystem?.dispose()
         playerSystem = null
+        remoteInput?.dispose()
+        remoteInput = null
         network?.dispose()
         network = null
         clients?.clear()
@@ -145,4 +150,16 @@ class MainActivity : FlutterActivity() {
 
     override fun dispatchKeyEvent(event: KeyEvent): Boolean =
         player?.handleMediaKey(event) == true || super.dispatchKeyEvent(event)
+
+    @Suppress("DEPRECATION")
+    override fun onTrimMemory(level: Int) {
+        super.onTrimMemory(level)
+        remoteInput?.notifyTrimMemory(level)
+    }
+
+    @Suppress("DEPRECATION")
+    override fun onLowMemory() {
+        super.onLowMemory()
+        remoteInput?.notifyTrimMemory(ComponentCallbacks2.TRIM_MEMORY_COMPLETE)
+    }
 }

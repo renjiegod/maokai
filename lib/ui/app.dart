@@ -8,6 +8,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../cloud/cloud_controller.dart';
 import '../cloud/remote.dart';
 import '../cloud/remote_catalog.dart';
+import '../cloud/tv_remote_host.dart';
 import '../dlna/dlna_player_page.dart';
 import '../dlna/receiver_settings.dart';
 import '../dlna/renderer_service.dart';
@@ -22,16 +23,21 @@ import 'app_controller.dart';
 import 'app_lock_view.dart';
 import 'cloud_view.dart';
 import 'dlna_view.dart';
+import 'downloads_view.dart';
 import 'favorites_view.dart';
 import 'home_view.dart';
 import 'library_views.dart';
 import 'media_detail.dart';
 import 'navigation.dart';
+import 'nearby_videos_view.dart';
+import 'network_storage_view.dart';
+import 'playlists_view.dart';
 import 'search_view.dart';
 import 'server_form.dart';
 import 'settings_view.dart';
 import 'theme.dart';
 import 'update_view.dart';
+import 'watch_history_page.dart';
 import 'widgets.dart';
 
 class MaokaiApp extends ConsumerStatefulWidget {
@@ -43,24 +49,47 @@ class MaokaiApp extends ConsumerStatefulWidget {
   ConsumerState<MaokaiApp> createState() => _MaokaiAppState();
 }
 
-class _MaokaiAppState extends ConsumerState<MaokaiApp> {
+class _MaokaiAppState extends ConsumerState<MaokaiApp>
+    with WidgetsBindingObserver {
+  static const _memoryChannel = MethodChannel('maokai/memory');
   AppLifecycleListener? _lifecycle;
   Timer? _updateTimer;
   VoidCallback? _restoreHighlights;
   final _navigator = GlobalKey<NavigatorState>();
+  CloudController? _cloud;
+  AppController? _app;
+  TvRemoteHost? _tvRemote;
 
   bool get _desktop => Platform.isMacOS || Platform.isWindows;
 
   @override
   void initState() {
     super.initState();
+    WidgetsBinding.instance.addObserver(this);
+    if (Platform.isAndroid) {
+      _memoryChannel.setMethodCallHandler((call) async {
+        if (call.method == 'trim') {
+          final severity = (call.arguments as Map?)?['severity'] as String?;
+          _evictCaches(critical: severity == 'critical' || severity == 'low');
+        }
+      });
+    }
     if (widget.television) _restoreHighlights = useTelevisionFocusHighlights();
     // Created before the navigator, so the lock sees back presses first.
     final lock = ref.read(appLockProvider);
     final app = ref.read(appControllerProvider);
+    _app = app;
     startHomeWidget(app, lock);
     // Signs in to maokai-server and keeps the remote-control link open.
     final cloud = ref.read(cloudControllerProvider);
+    _cloud = cloud;
+    if (widget.television) {
+      _tvRemote = TvRemoteHost(
+        navigatorKey: _navigator,
+        isLocked: () => lock.loading || lock.locked,
+      );
+      cloud.tvRemoteHost = _tvRemote;
+    }
     globalProxy.startMonitoring(
       () =>
           app.account?.route.baseUri.resolve('System/Info/Public') ??
@@ -88,8 +117,36 @@ class _MaokaiAppState extends ConsumerState<MaokaiApp> {
     });
   }
 
+  void _evictCaches({bool critical = true}) {
+    final cache = PaintingBinding.instance.imageCache;
+    cache.clear();
+    if (critical) cache.clearLiveImages();
+    final api = _app?.api;
+    if (api == null) return;
+    if (critical) {
+      api.clearImageCache();
+    } else {
+      api.trimImageCache(keepFraction: 0.25);
+    }
+  }
+
+  @override
+  void didHaveMemoryPressure() {
+    _evictCaches(critical: true);
+  }
+
   @override
   void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
+    if (Platform.isAndroid) _memoryChannel.setMethodCallHandler(null);
+    if (_tvRemote != null) {
+      final cloud = _cloud;
+      if (cloud != null && identical(cloud.tvRemoteHost, _tvRemote)) {
+        cloud.tvRemoteHost = null;
+      }
+      _tvRemote!.dispose();
+      _tvRemote = null;
+    }
     if (DlnaRendererService.instance.launcher == _playDlna) {
       DlnaRendererService.instance.launcher = null;
     }
@@ -130,9 +187,17 @@ class _MaokaiAppState extends ConsumerState<MaokaiApp> {
     final television = widget.television;
     return MaterialApp(
       navigatorKey: _navigator,
-      // Above the navigator, so the lock covers every page and the player.
-      builder: (context, child) =>
-          AppLockGate(controller: lock, television: television, child: child!),
+      navigatorObservers: [if (_tvRemote != null) _tvRemote!.routeObserver],
+      // Above the navigator, so every pushed route inherits TV display mode
+      // and the app lock covers every page and the player.
+      builder: (context, child) => TvDisplayScope(
+        television: television,
+        child: AppLockGate(
+          controller: lock,
+          television: television,
+          child: child!,
+        ),
+      ),
       title: 'Maokai',
       debugShowCheckedModeBanner: false,
       theme: maokaiTheme(television: television),
@@ -179,6 +244,7 @@ class _MaokaiAppState extends ConsumerState<MaokaiApp> {
             television: television,
             cloud: ref.read(cloudControllerProvider),
             lock: lock,
+            tvRemote: _tvRemote,
           );
         },
       ),
@@ -194,6 +260,7 @@ class _LibraryShell extends StatefulWidget {
     required this.television,
     required this.cloud,
     required this.lock,
+    this.tvRemote,
   });
 
   final AppController controller;
@@ -201,6 +268,7 @@ class _LibraryShell extends StatefulWidget {
   final bool television;
   final CloudController cloud;
   final AppLockController lock;
+  final TvRemoteHost? tvRemote;
 
   @override
   State<_LibraryShell> createState() => _LibraryShellState();
@@ -235,10 +303,12 @@ class _LibraryShellState extends State<_LibraryShell> {
   ];
   final _railFocus = FocusScopeNode(debugLabel: '侧边导航栏');
   final _contentFocus = FocusScopeNode(debugLabel: '主内容区');
+  final _remoteSearch = ValueNotifier<String?>(null);
   RemoteCatalogHost? _catalog;
   int _section = 0;
   int _revision = 0;
   bool _launching = false;
+  DateTime? _lastExitAttempt;
 
   AppController get _controller => widget.controller;
   EmbyAccount get _account => widget.account;
@@ -260,6 +330,10 @@ class _LibraryShellState extends State<_LibraryShell> {
       );
       widget.cloud.catalogHost = _catalog;
     }
+    if (widget.tvRemote case final remote?) {
+      remote.onNavigate = _handleRemoteNavigate;
+      remote.updateSection(_section);
+    }
     // Continues unfinished downloads and sends progress watched offline.
     unawaited(_controller.downloads.start());
     HomeWidgetLinks.instance.addListener(_openWidgetLink);
@@ -274,6 +348,10 @@ class _LibraryShellState extends State<_LibraryShell> {
     if (_catalog != null && identical(widget.cloud.catalogHost, _catalog)) {
       widget.cloud.catalogHost = null;
     }
+    if (widget.tvRemote?.onNavigate == _handleRemoteNavigate) {
+      widget.tvRemote!.onNavigate = null;
+    }
+    _remoteSearch.dispose();
     HomeWidgetLinks.instance.removeListener(_openWidgetLink);
     for (final node in _navNodes) {
       node.dispose();
@@ -323,7 +401,98 @@ class _LibraryShellState extends State<_LibraryShell> {
       });
       return;
     }
+    final now = DateTime.now();
+    if (_lastExitAttempt == null ||
+        now.difference(_lastExitAttempt!) > const Duration(milliseconds: 2500)) {
+      _lastExitAttempt = now;
+      showMessage(context, '再按一次返回退出 Maokai');
+      return;
+    }
     unawaited(SystemNavigator.pop());
+  }
+
+  Future<void> _handleRemoteNavigate(String target, {String? query}) async {
+    if (!mounted) throw const RemoteFailure('电视暂时无法切换页面。');
+    final navigator = Navigator.of(context);
+    final playing = RemotePlayback.instance.active;
+    if (playing is PlaybackRemote && target != 'refresh') {
+      await playing.stop();
+      if (!mounted) return;
+    }
+    navigator.popUntil((route) => route.isFirst);
+    switch (target) {
+      case 'home':
+        _select(0);
+      case 'libraries':
+        _select(1);
+      case 'search':
+        _select(2);
+        if (query != null && query.trim().isNotEmpty) {
+          _remoteSearch.value = null;
+          _remoteSearch.value = query.trim();
+        }
+      case 'favorites':
+        _select(3);
+      case 'settings':
+        _select(4);
+      case 'refresh':
+        _refreshActivity();
+      case 'downloads':
+        unawaited(
+          navigator.push<void>(
+            MaterialPageRoute(
+              settings: const RouteSettings(name: 'downloads:离线下载'),
+              builder: (_) => DownloadsPage(
+                controller: _controller,
+                account: _account,
+                television: _television,
+              ),
+            ),
+          ),
+        );
+      case 'storage':
+        unawaited(
+          openNetworkStorage(
+            context,
+            account: _account,
+            television: _television,
+          ),
+        );
+      case 'nearby':
+        unawaited(
+          navigator.push<void>(
+            MaterialPageRoute(
+              settings: const RouteSettings(name: 'nearby:附近视频'),
+              builder: (_) => NearbyVideosPage(
+                controller: _controller,
+                television: _television,
+              ),
+            ),
+          ),
+        );
+      case 'playlists':
+        unawaited(
+          navigator.push<void>(
+            MaterialPageRoute(
+              settings: const RouteSettings(name: 'playlists:播放列表'),
+              builder: (_) => PlaylistsPage(scope: _scope),
+            ),
+          ),
+        );
+      case 'history':
+        unawaited(
+          navigator.push<void>(
+            MaterialPageRoute(
+              settings: const RouteSettings(name: 'history:观看历史'),
+              builder: (_) => WatchHistoryPage(scope: _scope),
+            ),
+          ),
+        );
+      case 'updates':
+        unawaited(openUpdatePage(context, _television));
+      default:
+        throw const RemoteFailure('电视不支持该页面跳转目标。');
+    }
   }
 
   /// Opens a title tapped on the Android home-screen widget.
@@ -404,10 +573,16 @@ class _LibraryShellState extends State<_LibraryShell> {
 
   void _select(int index) {
     if (index == _section) return;
+    if (_television) {
+      // Release stale artwork from the departing tab on 32-bit TVs.
+      PaintingBinding.instance.imageCache.clearLiveImages();
+      _controller.api.trimImageCache(keepFraction: 0.5);
+    }
     setState(() {
       _opened.add(index);
       _section = index;
     });
+    widget.tvRemote?.updateSection(index);
   }
 
   void _refreshActivity() {
@@ -478,7 +653,11 @@ class _LibraryShellState extends State<_LibraryShell> {
       onLibrary: _openLibrary,
       scope: _scope,
     ),
-    2 => SearchView(scope: _scope, revision: _revision),
+    2 => SearchView(
+      scope: _scope,
+      revision: _revision,
+      remoteQuery: _remoteSearch,
+    ),
     3 => FavoritesView(scope: _scope, revision: _revision),
     _ => SettingsView(
       controller: _controller,
@@ -678,22 +857,54 @@ class _LibraryShellState extends State<_LibraryShell> {
   }
 
   Widget _navigation() => SizedBox(
-    width: 182,
-    child: ColoredBox(
-      color: MaokaiColors.panel,
+    width: 196,
+    child: DecoratedBox(
+      decoration: const BoxDecoration(
+        gradient: LinearGradient(
+          begin: Alignment.topCenter,
+          end: Alignment.bottomCenter,
+          colors: [MaokaiColors.surface, MaokaiColors.canvas],
+        ),
+      ),
       child: Padding(
-        padding: const EdgeInsets.fromLTRB(14, 23, 14, 20),
+        padding: const EdgeInsets.fromLTRB(14, 24, 14, 18),
         child: FocusScope(
           node: _railFocus,
           child: FocusTraversalGroup(
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                const Padding(
-                  padding: EdgeInsets.symmetric(horizontal: 6),
-                  child: MaokaiMark(),
+                Padding(
+                  padding: const EdgeInsets.symmetric(horizontal: 6),
+                  child: Row(
+                    children: [
+                      const Expanded(child: MaokaiMark()),
+                      Container(
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 6,
+                          vertical: 2,
+                        ),
+                        decoration: BoxDecoration(
+                          color: MaokaiColors.accent.withValues(alpha: 0.14),
+                          borderRadius: BorderRadius.circular(6),
+                          border: Border.all(
+                            color: MaokaiColors.accent.withValues(alpha: 0.35),
+                          ),
+                        ),
+                        child: const Text(
+                          'TV',
+                          style: TextStyle(
+                            color: MaokaiColors.accent,
+                            fontSize: 10.5,
+                            fontWeight: FontWeight.w700,
+                            letterSpacing: 0.8,
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
                 ),
-                const SizedBox(height: 29),
+                const SizedBox(height: 26),
                 Expanded(
                   child: ListView.separated(
                     padding: EdgeInsets.zero,
@@ -708,23 +919,23 @@ class _LibraryShellState extends State<_LibraryShell> {
                         scaleOnFocus: false,
                         focusNode: _navNodes[index],
                         onTap: () => _select(index),
-                        radius: 11,
+                        radius: 12,
                         child: Container(
-                          constraints: const BoxConstraints(minHeight: 46),
+                          constraints: const BoxConstraints(minHeight: 48),
                           padding: const EdgeInsets.symmetric(horizontal: 10),
                           decoration: BoxDecoration(
                             color: selected
                                 ? MaokaiColors.raised
                                 : Colors.transparent,
-                            borderRadius: BorderRadius.circular(9),
+                            borderRadius: BorderRadius.circular(10),
                           ),
                           child: Row(
                             children: [
                               AnimatedContainer(
                                 duration: const Duration(milliseconds: 160),
                                 width: 3.5,
-                                height: selected ? 20 : 0,
-                                margin: const EdgeInsets.only(right: 8),
+                                height: selected ? 22 : 0,
+                                margin: const EdgeInsets.only(right: 9),
                                 decoration: BoxDecoration(
                                   color: selected
                                       ? MaokaiColors.accent
@@ -739,7 +950,7 @@ class _LibraryShellState extends State<_LibraryShell> {
                                     : MaokaiColors.muted,
                                 size: 22,
                               ),
-                              const SizedBox(width: 10),
+                              const SizedBox(width: 11),
                               Expanded(
                                 child: Text(
                                   section.label,
@@ -749,9 +960,9 @@ class _LibraryShellState extends State<_LibraryShell> {
                                         ? MaokaiColors.foreground
                                         : MaokaiColors.muted,
                                     fontWeight: selected
-                                        ? FontWeight.w600
+                                        ? FontWeight.w700
                                         : FontWeight.w400,
-                                    fontSize: 15,
+                                    fontSize: 15.5,
                                   ),
                                 ),
                               ),
@@ -797,7 +1008,53 @@ class _LibraryShellState extends State<_LibraryShell> {
                     },
                   ),
                 ),
-
+                ListenableBuilder(
+                  listenable: widget.cloud,
+                  builder: (context, _) {
+                    final remoteReady =
+                        widget.cloud.signedIn &&
+                        widget.cloud.connection == CloudConnection.online &&
+                        widget.cloud.otherDevices.isNotEmpty;
+                    if (!remoteReady) return const SizedBox.shrink();
+                    final peers = widget.cloud.otherDevices.length;
+                    return Container(
+                      margin: const EdgeInsets.only(bottom: 10),
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 10,
+                        vertical: 7,
+                      ),
+                      decoration: BoxDecoration(
+                        color: MaokaiColors.accent.withValues(alpha: 0.11),
+                        borderRadius: BorderRadius.circular(10),
+                        border: Border.all(
+                          color: MaokaiColors.accent.withValues(alpha: 0.28),
+                        ),
+                      ),
+                      child: Row(
+                        children: [
+                          const Icon(
+                            Icons.phonelink_rounded,
+                            size: 15,
+                            color: MaokaiColors.accent,
+                          ),
+                          const SizedBox(width: 7),
+                          Expanded(
+                            child: Text(
+                              '$peers 台设备可遥控',
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: const TextStyle(
+                                fontSize: 12,
+                                color: MaokaiColors.accent,
+                                fontWeight: FontWeight.w600,
+                              ),
+                            ),
+                          ),
+                        ],
+                      ),
+                    );
+                  },
+                ),
                 const UpdateEntry(noticeOnly: true),
                 const Divider(),
                 const SizedBox(height: 8),

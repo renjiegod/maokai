@@ -41,6 +41,7 @@ Future<void> openPlayer(
   final settings = controller.playback;
   await Navigator.of(context).push<void>(
     MaterialPageRoute(
+      settings: RouteSettings(name: 'player:正在播放 · ${item.name}'),
       builder: (_) => PlayerPage(
         controller: controller,
         account: account,
@@ -808,15 +809,21 @@ class _MediaDetailPageState extends State<MediaDetailPage> {
       douban: douban,
       imdb: imdb,
     );
-    final poster = ClipRRect(
-      borderRadius: BorderRadius.circular(15),
+    final poster = Container(
+      decoration: BoxDecoration(
+        borderRadius: BorderRadius.circular(16),
+        border: Border.all(color: MaokaiColors.border.withValues(alpha: 0.55)),
+      ),
+      clipBehavior: Clip.antiAlias,
       child: AspectRatio(
         aspectRatio: episode ? 16 / 9 : 2 / 3,
         child: EmbyArtwork(
           api: _api,
           account: _account,
           item: item,
-          width: episode ? 640 : 480,
+          width: widget.television
+              ? (episode ? 440 : 320)
+              : (episode ? 640 : 480),
         ),
       ),
     );
@@ -828,13 +835,13 @@ class _MediaDetailPageState extends State<MediaDetailPage> {
         children: [
           if (backdropType != null)
             Positioned.fill(
-              left: width * 0.28,
+              left: width * 0.24,
               child: EmbyArtwork(
                 api: _api,
                 account: _account,
                 item: item,
                 type: backdropType,
-                width: 1280,
+                width: widget.television ? 960 : 1280,
                 alignment: Alignment.topCenter,
                 placeholder: const SizedBox.shrink(),
               ),
@@ -846,10 +853,10 @@ class _MediaDetailPageState extends State<MediaDetailPage> {
                   colors: [
                     MaokaiColors.canvas,
                     MaokaiColors.canvas,
-                    Color(0xD90C1318),
-                    Color(0x260C1318),
+                    Color(0xE0080D12),
+                    Color(0x30080D12),
                   ],
-                  stops: [0, 0.3, 0.55, 1],
+                  stops: [0, 0.28, 0.56, 1],
                 ),
               ),
             ),
@@ -860,8 +867,8 @@ class _MediaDetailPageState extends State<MediaDetailPage> {
                 gradient: LinearGradient(
                   begin: Alignment.topCenter,
                   end: Alignment.bottomCenter,
-                  colors: [Color(0x000C1318), MaokaiColors.canvas],
-                  stops: [0.62, 1],
+                  colors: [Color(0x00080D12), MaokaiColors.canvas],
+                  stops: [0.58, 1],
                 ),
               ),
             ),
@@ -1167,7 +1174,7 @@ class _MediaDetailPageState extends State<MediaDetailPage> {
           account: _account,
           item: item,
           type: 'Logo',
-          width: 800,
+          width: widget.television ? 540 : 800,
           fit: BoxFit.contain,
           alignment: Alignment.centerLeft,
           placeholder: Align(alignment: Alignment.centerLeft, child: text),

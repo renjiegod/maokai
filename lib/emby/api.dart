@@ -21,14 +21,40 @@ const _apiPrefix = 'emby';
 const _maxRedirects = 4;
 
 class EmbyApi {
-  EmbyApi({EmbyTransport? transport, DiagnosticLog? diagnostics})
-    : _transport = transport ?? DioEmbyTransport(),
-      _diagnostics = diagnostics ?? DiagnosticLog.shared;
+  EmbyApi({
+    EmbyTransport? transport,
+    DiagnosticLog? diagnostics,
+    this.maxImageCacheBytes = 32 * 1024 * 1024,
+    this.maxImageCacheEntries = 192,
+    this.imageQuality = 88,
+  }) : _transport = transport ?? DioEmbyTransport(),
+       _diagnostics = diagnostics ?? DiagnosticLog.shared;
 
   final EmbyTransport _transport;
   final DiagnosticLog _diagnostics;
+  final int maxImageCacheBytes;
+  final int maxImageCacheEntries;
+  final int imageQuality;
   final _images = <String, Uint8List>{};
   int _imageBytes = 0;
+
+  int get imageCacheBytes => _imageBytes;
+  int get imageCacheCount => _images.length;
+
+  /// Releases all cached raw image bytes, e.g. under Android memory pressure.
+  void clearImageCache() {
+    _images.clear();
+    _imageBytes = 0;
+  }
+
+  /// Evicts oldest cached artwork until at most [keepFraction] of the byte
+  /// budget remains.
+  void trimImageCache({double keepFraction = 0.5}) {
+    final target = (maxImageCacheBytes * keepFraction.clamp(0.0, 1.0)).round();
+    while (_imageBytes > target && _images.isNotEmpty) {
+      _imageBytes -= _images.remove(_images.keys.first)!.length;
+    }
+  }
 
   Future<EmbyServer> probe(
     String url, {
@@ -1092,16 +1118,17 @@ class EmbyApi {
           return response.body;
         },
         endpoint: 'Items/{itemId}/Images/{type}',
-        query: {'MaxWidth': width, 'Quality': 88, 'Tag': tag},
+        query: {'MaxWidth': width, 'Quality': imageQuality, 'Tag': tag},
         accept: 'image/*',
         ignoreNotFound: true,
         cancelToken: cancelToken,
       );
-      const maxCacheBytes = 32 * 1024 * 1024;
-      if (tag != null && bytes.isNotEmpty && bytes.length < maxCacheBytes) {
+      if (tag != null &&
+          bytes.isNotEmpty &&
+          bytes.length < maxImageCacheBytes) {
         _imageBytes -= _images.remove(key)?.length ?? 0;
-        while (_imageBytes + bytes.length > maxCacheBytes ||
-            _images.length >= 192) {
+        while (_imageBytes + bytes.length > maxImageCacheBytes ||
+            _images.length >= maxImageCacheEntries) {
           _imageBytes -= _images.remove(_images.keys.first)!.length;
         }
         _images[key] = bytes;

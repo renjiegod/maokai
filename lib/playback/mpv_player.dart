@@ -66,19 +66,22 @@ MediaKitSetup androidMpvSetup({
     // The video output gets its Android surface once the video size is known.
     androidAttachSurfaceAfterVideoParameters: true,
   ),
-  properties: () async => {
-    // AudioTrack keeps audio in sync better than OpenSL ES, which stays as
-    // the fallback.
-    'ao': 'audiotrack,opensles',
-    // On devices, try zero-copy MediaCodec before the copy-back decoder.
-    'hwdec':
-        decoding.hwdec ??
-        ((await _deviceFacts())['isEmulator'] == true
-            ? 'no'
-            : 'mediacodec,mediacodec-copy'),
-    // The bundled Android libmpv exposes this under the vd-lavc name.
-    if (decoding == MpvDecoding.compatible) 'vd-lavc-software-fallback': 'no',
-    ...?await subtitleFont?.mpvProperties(),
+  properties: () async {
+    final device = await _deviceFacts();
+    return {
+      // AudioTrack keeps audio in sync better than OpenSL ES, which stays as
+      // the fallback.
+      'ao': 'audiotrack,opensles',
+      // On devices, try zero-copy MediaCodec before the copy-back decoder.
+      'hwdec':
+          decoding.hwdec ??
+          (device['isEmulator'] == true ? 'no' : 'mediacodec,mediacodec-copy'),
+      // The bundled Android libmpv exposes this under the vd-lavc name.
+      if (decoding == MpvDecoding.compatible)
+        'vd-lavc-software-fallback': 'no',
+      ...mpvMemoryProperties(device),
+      ...?await subtitleFont?.mpvProperties(),
+    };
   },
   // media_kit reports every decoder error. These ones only mean that mpv
   // moves on to the next decoder, or skips a damaged frame.
@@ -96,6 +99,32 @@ Future<Map<String, Object?>> _deviceFacts() async =>
     await const MethodChannel('maokai/player')
         .invokeMapMethod<String, Object?>('capabilities') ??
     const {};
+
+/// Bounds libmpv's demuxer cache on 32-bit (armeabi-v7a) and <= 3.5 GiB RAM
+/// TVs so 4K remux playback does not exhaust native virtual address space.
+Map<String, String> mpvMemoryProperties(Map<String, Object?> device) {
+  final is64Bit = device['is64Bit'] != false;
+  final totalRamMb = device['totalRamMb'];
+  final lowRam =
+      device['isLowRam'] == true ||
+      (totalRamMb is num && totalRamMb > 0 && totalRamMb <= 3584);
+  final tv = device['isTelevision'] == true;
+  if (!is64Bit || lowRam || tv) {
+    return const {
+      'cache': 'yes',
+      'demuxer-max-bytes': '24MiB',
+      'demuxer-max-back-bytes': '8MiB',
+      'demuxer-readahead-secs': '15',
+      'vd-lavc-threads': '4',
+      'cache-pause-wait': '1',
+    };
+  }
+  return const {
+    'cache': 'yes',
+    'demuxer-max-bytes': '64MiB',
+    'demuxer-max-back-bytes': '16MiB',
+  };
+}
 
 /// What mpv plays on Android, given the device facts the ExoPlayer bridge
 /// reports. FFmpeg decodes in software what MediaCodec lacks; the hardware

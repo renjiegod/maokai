@@ -1,5 +1,6 @@
 package io.github.renjiegod.maokai
 
+import android.app.ActivityManager
 import android.app.UiModeManager
 import android.content.Context
 import android.content.pm.PackageManager
@@ -11,6 +12,7 @@ import android.media.AudioTrack
 import android.media.MediaCodecInfo
 import android.media.MediaCodecList
 import android.os.Build
+import android.os.Process
 import android.view.Display
 import android.view.WindowManager
 import androidx.media3.common.MimeTypes
@@ -61,10 +63,19 @@ internal fun playbackCapabilities(context: Context): Map<String, Any> {
     val windowManager = context.getSystemService(WindowManager::class.java)
     val displayHdr = runCatching { windowManager?.defaultDisplay?.hdrCapabilities?.supportedHdrTypes }
         .getOrNull() ?: intArrayOf()
+    val activityManager = context.getSystemService(ActivityManager::class.java)
+    val memInfo = ActivityManager.MemoryInfo()
+    val totalRamMb = runCatching {
+        activityManager?.getMemoryInfo(memInfo)
+        memInfo.totalMem / (1024L * 1024L)
+    }.getOrDefault(0L)
 
     return mapOf(
         "isTelevision" to isTelevision(context),
         "isEmulator" to isEmulator(Build.HARDWARE, Build.MANUFACTURER),
+        "is64Bit" to Process.is64Bit(),
+        "totalRamMb" to totalRamMb,
+        "isLowRam" to (activityManager?.isLowRamDevice == true),
         "supportsPip" to supportsPlaybackPip(context),
         "hasH264" to avc.isNotEmpty(),
         "hasHevc" to hevc.isNotEmpty(),

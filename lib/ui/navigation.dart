@@ -54,9 +54,22 @@ class BrowseScope {
 
 /// Opens the page that suits [item]: details, a person, a genre, a library
 /// or a folder.
-Future<void> openItem(BuildContext context, BrowseScope scope, EmbyItem item) =>
-    Navigator.of(context)
-        .push<void>(MaterialPageRoute(builder: (_) => pageFor(scope, item)));
+Future<void> openItem(BuildContext context, BrowseScope scope, EmbyItem item) {
+  final routeName = switch (item.type) {
+    'Person' => 'person:演员 · ${item.name}',
+    'Genre' => 'genre:类型 · ${item.name}',
+    'CollectionFolder' || 'UserView' => 'library:媒体库 · ${item.name}',
+    'Folder' => 'folder:文件夹 · ${item.name}',
+    'Playlist' => 'playlist:播放列表 · ${item.name}',
+    _ => 'detail:影片详情 · ${item.name}',
+  };
+  return Navigator.of(context).push<void>(
+    MaterialPageRoute(
+      settings: RouteSettings(name: routeName),
+      builder: (_) => pageFor(scope, item),
+    ),
+  );
+}
 
 Widget pageFor(BrowseScope scope, EmbyItem item) => switch (item.type) {
   'Person' => PersonPage(scope: scope, person: item),

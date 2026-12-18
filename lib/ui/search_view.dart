@@ -1,6 +1,7 @@
 import 'dart:async';
 
 import 'package:dio/dio.dart';
+import 'package:flutter/foundation.dart' show ValueListenable;
 import 'package:material_ui/material_ui.dart';
 
 import '../emby/emby.dart';
@@ -30,10 +31,18 @@ enum SearchKind {
 
 /// Search all signed-in accounts by default, with per-account history.
 class SearchView extends StatefulWidget {
-  const SearchView({super.key, required this.scope, required this.revision});
+  const SearchView({
+    super.key,
+    required this.scope,
+    required this.revision,
+    this.remoteQuery,
+  });
 
   final BrowseScope scope;
   final int revision;
+
+  /// Optional external query triggered from the phone remote control.
+  final ValueListenable<String?>? remoteQuery;
 
   @override
   State<SearchView> createState() => _SearchViewState();
@@ -64,10 +73,34 @@ class _SearchViewState extends State<SearchView> {
   void initState() {
     super.initState();
     unawaited(_loadHistory());
+    widget.remoteQuery?.addListener(_onRemoteQuery);
+    final initial = widget.remoteQuery?.value;
+    if (initial != null && initial.trim().isNotEmpty) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) _searchFor(initial.trim());
+      });
+    }
+  }
+
+  @override
+  void didUpdateWidget(covariant SearchView oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.remoteQuery != widget.remoteQuery) {
+      oldWidget.remoteQuery?.removeListener(_onRemoteQuery);
+      widget.remoteQuery?.addListener(_onRemoteQuery);
+    }
+  }
+
+  void _onRemoteQuery() {
+    final term = widget.remoteQuery?.value?.trim();
+    if (term != null && term.isNotEmpty && mounted) {
+      _searchFor(term);
+    }
   }
 
   @override
   void dispose() {
+    widget.remoteQuery?.removeListener(_onRemoteQuery);
     _timer?.cancel();
     _field.dispose();
     super.dispose();

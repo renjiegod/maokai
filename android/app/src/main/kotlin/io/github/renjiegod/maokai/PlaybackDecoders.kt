@@ -4,6 +4,7 @@ import android.app.ActivityManager
 import android.content.Context
 import android.net.ConnectivityManager
 import android.os.Handler
+import android.os.Process
 import androidx.media3.common.C
 import androidx.media3.common.Format
 import androidx.media3.common.MimeTypes
@@ -137,8 +138,24 @@ internal class PlaybackRenderers(
     }
 }
 
-internal fun streamingBufferMiB(heapMiB: Int, lowRam: Boolean, metered: Boolean): Int {
-    val limit = if (lowRam) 32 else if (metered) 64 else 192
+internal fun isConstrainedRamDevice(is64Bit: Boolean, totalRamMiB: Long, lowRam: Boolean): Boolean =
+    lowRam || !is64Bit || (totalRamMiB in 1L..3584L)
+
+internal fun streamingBufferMiB(
+    heapMiB: Int,
+    lowRam: Boolean,
+    metered: Boolean,
+    is64Bit: Boolean = true,
+    totalRamMiB: Long = 0L,
+): Int {
+    val constrained32 = !is64Bit || (totalRamMiB in 1L..3584L)
+    val limit = when {
+        lowRam && constrained32 -> 20
+        constrained32 -> 28
+        lowRam -> 32
+        metered -> 64
+        else -> 192
+    }
     return (heapMiB / 3).coerceIn(8, limit)
 }
 
@@ -148,9 +165,29 @@ internal fun streamingLoadControl(context: Context): DefaultLoadControl {
     val metered = runCatching {
         context.getSystemService(ConnectivityManager::class.java).isActiveNetworkMetered
     }.getOrDefault(true)
-    val target = streamingBufferMiB(memory.memoryClass, memory.isLowRamDevice, metered)
+    val info = ActivityManager.MemoryInfo()
+    val totalRamMiB = runCatching {
+        memory.getMemoryInfo(info)
+        info.totalMem / (1024L * 1024L)
+    }.getOrDefault(0L)
+    val is64Bit = Process.is64Bit()
+    val constrained = isConstrainedRamDevice(is64Bit, totalRamMiB, memory.isLowRamDevice)
+    val target = streamingBufferMiB(
+        memory.memoryClass,
+        memory.isLowRamDevice,
+        metered,
+        is64Bit = is64Bit,
+        totalRamMiB = totalRamMiB,
+    )
+    val minBufferMs = if (constrained) 15_000 else 30_000
+    val maxBufferMs = when {
+        constrained -> 35_000
+        metered -> 50_000
+        else -> 90_000
+    }
+    val rebufferMs = if (constrained) 2_500 else 3_000
     return DefaultLoadControl.Builder()
-        .setBufferDurationsMsForStreaming(30_000, if (metered) 50_000 else 90_000, 1_000, 3_000)
+        .setBufferDurationsMsForStreaming(minBufferMs, maxBufferMs, 1_000, rebufferMs)
         .setTargetBufferBytes(target * 1024 * 1024)
         .setPrioritizeTimeOverSizeThresholds(false)
         .build()

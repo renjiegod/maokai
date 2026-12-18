@@ -220,6 +220,12 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
+    if (_tv) {
+      // Free browsing artwork textures and trim raw poster bytes before
+      // ExoPlayer or libmpv allocates video decoder buffers on 32-bit TVs.
+      PaintingBinding.instance.imageCache.clear();
+      widget.controller.api.trimImageCache(keepFraction: 0.25);
+    }
     final softwareDecode =
         _preferredKernel == PlayerKernel.mpv && widget.softwareDecode;
     final engine =
@@ -269,7 +275,32 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
     if (widget.dlna case final DlnaReceiverSession dlna) {
       dlna.attachPlayer(_player, close: _closeFromRemote);
     } else {
-      _remote = PlaybackRemote(_player, close: _closeFromRemote);
+      _remote = PlaybackRemote(
+        _player,
+        close: _closeFromRemote,
+        danmaku: _danmaku,
+        onToggleControls: () {
+          if (!mounted) return;
+          if (_controls) {
+            _hideControls();
+          } else {
+            _reveal(focus: _tv);
+          }
+        },
+        kernelLabel: () => switch (_kernel) {
+          PlayerKernel.exoplayer => 'ExoPlayer',
+          PlayerKernel.mpv => 'mpv',
+          null => null,
+        },
+        canSwitchKernel: _engines.android,
+        onSwitchKernel: (kernel) {
+          if (mounted && _kernel != kernel) _switchKernel(kernel);
+        },
+        qualityLabelOf: () {
+          final plan = _player.plan;
+          return plan == null ? null : _playbackInfoBadge(plan);
+        },
+      );
       RemotePlayback.instance.attach(_remote!);
     }
     if (_androidPhone) _brightness.start();

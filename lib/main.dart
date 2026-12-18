@@ -17,11 +17,11 @@ import 'ui/widgets.dart';
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
   if (appFlavor == 'tv') {
-    // MemoryImage keys also retain encoded originals, which are not counted
-    // in Flutter's decoded byte budget.
+    // Keep decoded textures and MemoryImage encoded keys bounded for 32-bit
+    // armeabi-v7a TVs with 3 GiB RAM (e.g. Dangbei X7 Ultra).
     PaintingBinding.instance.imageCache
-      ..maximumSize = 40
-      ..maximumSizeBytes = 32 * 1024 * 1024;
+      ..maximumSize = 36
+      ..maximumSizeBytes = 24 * 1024 * 1024;
   }
   final frameworkFailures = Expando<AppDiagnostic>();
   AppDiagnostic frameworkFailure(FlutterErrorDetails details) =>

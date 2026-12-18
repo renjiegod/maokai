@@ -8,6 +8,7 @@ import 'remote.dart';
 const remoteCatalogVersion = 1;
 
 enum RemoteCatalogCommand {
+  catalogHome,
   catalogList,
   catalogDetail,
   catalogOpen,
@@ -18,7 +19,13 @@ enum RemoteCatalogCommand {
 
 const _invalidReply = RemoteFailure('电视返回了无法识别的媒体资料。');
 const _titleTypes = ['Movie', 'Series', 'Video'];
-const _catalogTypes = [..._titleTypes, 'Season', 'Episode'];
+const _catalogTypes = [
+  ..._titleTypes,
+  'Season',
+  'Episode',
+  'CollectionFolder',
+  'UserView',
+];
 
 EmbyItem readRemoteCatalogItem(Object? value) {
   if (value is! Map<String, Object?>) throw _invalidReply;
@@ -88,9 +95,10 @@ class RemoteCatalogHost {
   ) async {
     final requestedScope = args['scope'];
     final newList =
-        command == RemoteCatalogCommand.catalogList &&
-        !args.containsKey('parentId') &&
-        (args['start'] ?? 0) == 0;
+        command == RemoteCatalogCommand.catalogHome ||
+        (command == RemoteCatalogCommand.catalogList &&
+            !args.containsKey('parentId') &&
+            (args['start'] ?? 0) == 0);
     if (requestedScope != _scope && !(requestedScope == null && newList)) {
       throw _expired;
     }
@@ -104,6 +112,11 @@ class RemoteCatalogHost {
     }
 
     try {
+      if (command == RemoteCatalogCommand.catalogHome) {
+        final home = await _home(account);
+        checkReady();
+        return _bounded(home);
+      }
       if (command == RemoteCatalogCommand.catalogList) {
         final page = await _list(account, args);
         checkReady();
@@ -129,6 +142,32 @@ class RemoteCatalogHost {
     }
   }
 
+  Future<Map<String, Object?>> _home(EmbyAccount account) async {
+    final results = await Future.wait([
+      api.views(account).catchError((Object _) => const <EmbyItem>[]),
+      api.resume(account, limit: 8).catchError((Object _) => const <EmbyItem>[]),
+      api.nextUp(account, limit: 8).catchError((Object _) => const <EmbyItem>[]),
+      api.latest(account, limit: 12).catchError((Object _) => const <EmbyItem>[]),
+    ]);
+    List<Map<String, Object?>> encode(List<EmbyItem> items, {int limit = 12}) => [
+      for (final item in items.take(limit))
+        if (item.id.isNotEmpty && item.id.length <= 128) _summary(item),
+    ];
+    return {
+      'scope': _scope,
+      'serverName': _limit(account.serverName, 64),
+      'libraries': encode(results[0], limit: 20),
+      'resume': encode(results[1].where((i) => i.isPlayable).toList(), limit: 8),
+      'nextUp': encode(results[2], limit: 8),
+      'latest': encode(
+        results[3]
+            .where((i) => i.type == 'Movie' || i.type == 'Series')
+            .toList(),
+        limit: 12,
+      ),
+    };
+  }
+
   Future<Map<String, Object?>> _list(
     EmbyAccount account,
     Map<String, Object?> args,
@@ -137,12 +176,14 @@ class RemoteCatalogHost {
     final start = args['start'] ?? 0;
     final parentId = args['parentId'];
     final parentType = args['parentType'];
+    final libraryId = args['libraryId'];
     if (rawTerm is! String ||
         rawTerm.length > 512 ||
         start is! int ||
         start < 0 ||
         start > 0x7fffffff ||
-        (parentId == null) != (parentType == null)) {
+        (parentId == null) != (parentType == null) ||
+        (libraryId != null && parentId != null)) {
       throw _invalidRequest;
     }
     final term = rawTerm.trim();
@@ -152,10 +193,15 @@ class RemoteCatalogHost {
       'Season' => const ['Episode'],
       _ => throw _invalidRequest,
     };
+    final effectiveParent = parentId != null
+        ? _itemId(parentId)
+        : libraryId != null
+        ? _itemId(libraryId)
+        : null;
     final page = await api.browse(
       account,
       EmbyQuery(
-        parentId: parentId == null ? null : _itemId(parentId),
+        parentId: effectiveParent,
         includeTypes: types,
         recursive: parentId == null,
         searchTerm: term,
@@ -207,6 +253,7 @@ Map<String, Object?> _summary(EmbyItem item) => {
   'Id': item.id,
   'Name': _limit(item.name, 128),
   'Type': item.type,
+  'CollectionType': ?item.collectionType,
   'ProductionYear': ?item.productionYear,
   'SeriesName': ?_limit(item.seriesName, 96),
   if (item.type == 'Season') 'IndexNumber': ?item.seasonNumber,

@@ -22,5 +22,18 @@ class PlaybackDecodersTest {
         assertEquals(64, streamingBufferMiB(512, false, true))
         assertEquals(192, streamingBufferMiB(1024, false, false))
         assertEquals(42, streamingBufferMiB(128, false, false))
+        // 32-bit armeabi-v7a / 3 GB RAM TV (e.g. Dangbei X7 Ultra) caps buffer tightly.
+        assertEquals(28, streamingBufferMiB(256, false, false, is64Bit = false, totalRamMiB = 3072L))
+        assertEquals(28, streamingBufferMiB(512, false, false, is64Bit = true, totalRamMiB = 3072L))
+        assertEquals(20, streamingBufferMiB(256, true, false, is64Bit = false, totalRamMiB = 2048L))
+    }
+
+    @Test
+    fun mapsRemoteInputKeyNames() {
+        assertEquals(android.view.KeyEvent.KEYCODE_DPAD_UP, remoteAndroidKeyCode("up"))
+        assertEquals(android.view.KeyEvent.KEYCODE_DPAD_CENTER, remoteAndroidKeyCode("select"))
+        assertEquals(android.view.KeyEvent.KEYCODE_BACK, remoteAndroidKeyCode("back"))
+        assertEquals(android.view.KeyEvent.KEYCODE_MENU, remoteAndroidKeyCode("menu"))
+        assertNull(remoteAndroidKeyCode("unknown"))
     }
 }

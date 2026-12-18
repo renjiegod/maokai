@@ -7,8 +7,6 @@ import '../cloud/cloud_api.dart';
 import '../cloud/cloud_controller.dart';
 import '../cloud/cloud_sync.dart';
 import '../cloud/remote.dart';
-import '../cloud/remote_catalog.dart' show remoteCatalogVersion;
-import '../cloud/remote_settings.dart' show remoteSettingsVersion;
 import '../dlna/cast_session.dart';
 import '../emby/emby.dart';
 import '../playback/playback_controller.dart';
@@ -16,8 +14,7 @@ import '../playback/player_engine.dart';
 import 'app_controller.dart';
 import 'cast_controls.dart';
 import 'dlna_view.dart';
-import 'remote_catalog_view.dart';
-import 'remote_settings_view.dart';
+import 'remote_control_hub.dart';
 import 'theme.dart';
 import 'storage_prompts.dart' show DpadTextField;
 import 'widgets.dart';
@@ -667,50 +664,36 @@ class RemoteDevicesPage extends ConsumerWidget {
   }
 }
 
-class RemoteControlPage extends ConsumerStatefulWidget {
-  const RemoteControlPage({super.key, required this.deviceId});
+class RemoteControlPage extends ConsumerWidget {
+  const RemoteControlPage({
+    super.key,
+    required this.deviceId,
+    this.initialTab = 0,
+  });
 
   final String deviceId;
+  final int initialTab;
 
   @override
-  ConsumerState<RemoteControlPage> createState() => _RemoteControlPageState();
-}
-
-class _RemoteControlPageState extends ConsumerState<RemoteControlPage> {
-  Timer? _tick;
-
-  @override
-  void initState() {
-    super.initState();
-    _tick = Timer.periodic(const Duration(seconds: 1), (_) {
-      if (mounted) setState(() {});
-    });
-  }
-
-  @override
-  void dispose() {
-    _tick?.cancel();
-    super.dispose();
-  }
-
-  Future<void> _send(String command, [Map<String, Object?> args = const {}]) =>
-      _guard(
-        context,
-        '发送遥控指令',
-        () => ref
-            .read(cloudControllerProvider)
-            .sendCommand(widget.deviceId, command, args),
-      );
-
-  @override
-  Widget build(BuildContext context) {
+  Widget build(BuildContext context, WidgetRef ref) {
     final cloud = ref.watch(cloudControllerProvider);
     return ListenableBuilder(
       listenable: cloud,
       builder: (context, _) {
-        final device = cloud.peers[widget.deviceId];
+        final device = cloud.peers[deviceId];
+        final others = cloud.otherDevices;
         return Scaffold(
-          appBar: AppBar(title: Text(device?.name ?? '遥控')),
+          appBar: AppBar(
+            title: Text(device?.name ?? '遥控'),
+            actions: [
+              if (others.length > 1)
+                IconButton(
+                  tooltip: '切换遥控设备',
+                  icon: const Icon(Icons.devices_rounded),
+                  onPressed: () => openRemoteDevices(context, false),
+                ),
+            ],
+          ),
           body: SafeArea(
             child: device == null
                 ? const PageMessage(
@@ -718,87 +701,14 @@ class _RemoteControlPageState extends ConsumerState<RemoteControlPage> {
                     title: '设备已离线',
                     description: '等它重新连上 Maokai 服务器后再试。',
                   )
-                : _panel(context, cloud, device),
+                : RemoteControlHub(
+                    cloud: cloud,
+                    device: device,
+                    initialTab: initialTab,
+                  ),
           ),
         );
       },
-    );
-  }
-
-  void _openCatalog(BuildContext context, CloudController cloud) {
-    final navigator = Navigator.of(context);
-    final controls = ModalRoute.of(context);
-    navigator.push<void>(
-      MaterialPageRoute(
-        builder: (_) => RemoteCatalogView(
-          cloud: cloud,
-          deviceId: widget.deviceId,
-          showControls: () =>
-              navigator.popUntil((route) => route == controls || route.isFirst),
-        ),
-      ),
-    );
-  }
-
-  Widget _panel(
-    BuildContext context,
-    CloudController cloud,
-    CloudDevice device,
-  ) {
-    final state = device.state ?? const RemoteState();
-    final canBrowse =
-        cloud.kind != 'tv' &&
-        device.kind == 'tv' &&
-        state.catalogVersion == remoteCatalogVersion;
-    final active = state.active;
-    return CastControls(
-      key: ValueKey(device.id),
-      state: state,
-      onSeek: (target) => _send('seek', {'positionMs': target.inMilliseconds}),
-      onSkip: (seconds) => _send('seekBy', {'deltaMs': seconds * 1000}),
-      onToggle: active ? () => _send('toggle') : null,
-      onPrevious: () => _send('previous'),
-      onNext: () => _send('next'),
-      onVolume: (level) => _send('setVolume', {'volume': level}),
-      onStop: active ? () => _send('stop') : null,
-      actions: [
-        if (canBrowse) ...[
-          Center(
-            child: FilledButton.tonalIcon(
-              onPressed: () => _openCatalog(context, cloud),
-              icon: const Icon(Icons.video_library_outlined),
-              label: const Text('浏览电视媒体库'),
-            ),
-          ),
-          const SizedBox(height: 24),
-        ],
-        if (state.settingsVersion == remoteSettingsVersion) ...[
-          Center(
-            child: FilledButton.tonalIcon(
-              onPressed: () => Navigator.of(context).push<void>(
-                MaterialPageRoute(
-                  builder: (_) => RemoteSettingsPage(
-                    cloud: cloud,
-                    deviceId: device.id,
-                    deviceName: device.name,
-                  ),
-                ),
-              ),
-              icon: const Icon(Icons.settings_outlined),
-              label: const Text('远程设置'),
-            ),
-          ),
-          const SizedBox(height: 24),
-        ],
-        if (!active && !canBrowse) ...[
-          const SizedBox(height: 24),
-          const Text(
-            '在影片详情页点击「投放」，即可在这台设备上播放。',
-            textAlign: TextAlign.center,
-            style: TextStyle(color: MaokaiColors.muted),
-          ),
-        ],
-      ],
     );
   }
 }
@@ -871,7 +781,7 @@ Future<void> choosePlaybackDevice(
       if (!context.mounted || route?.isCurrent == false) return;
       sent = true;
       final controls = MaterialPageRoute<void>(
-        builder: (_) => RemoteControlPage(deviceId: peer.id),
+        builder: (_) => RemoteControlPage(deviceId: peer.id, initialTab: 1),
       );
       if (player != null) {
         unawaited(navigator.pushReplacement<void, void>(controls));
@@ -944,22 +854,40 @@ class RemoteShortcut extends ConsumerWidget {
     return ListenableBuilder(
       listenable: cloud,
       builder: (context, _) {
-        final count = cloud.signedIn ? cloud.otherDevices.length : 0;
-        if (count == 0) return const SizedBox.shrink();
+        final devices = cloud.signedIn ? cloud.otherDevices : const <CloudDevice>[];
+        if (devices.isEmpty) return const SizedBox.shrink();
+        void open() {
+          if (devices.length == 1) {
+            Navigator.of(context).push<void>(
+              MaterialPageRoute(
+                builder: (_) => RemoteControlPage(deviceId: devices.single.id),
+              ),
+            );
+          } else {
+            openRemoteDevices(context, false);
+          }
+        }
+
         if (floating) {
           return FloatingActionButton.small(
             heroTag: 'maokai-remote',
-            tooltip: '遥控设备',
-            onPressed: () => openRemoteDevices(context, false),
+            tooltip: devices.length == 1
+                ? '遥控 ${devices.single.name}'
+                : '遥控设备',
+            onPressed: open,
             child: const Icon(Icons.settings_remote_rounded),
           );
         }
         return Padding(
           padding: const EdgeInsets.only(bottom: 8),
           child: OutlinedButton.icon(
-            onPressed: () => openRemoteDevices(context, false),
+            onPressed: open,
             icon: const Icon(Icons.settings_remote_rounded),
-            label: Text('遥控设备 · $count'),
+            label: Text(
+              devices.length == 1
+                  ? '遥控 ${devices.single.name}'
+                  : '遥控设备 · ${devices.length}',
+            ),
           ),
         );
       },

@@ -467,6 +467,7 @@ class _HomeViewState extends State<HomeView> {
                           captionOf: _remaining,
                           onOpen: (item) => widget.onPlay(item),
                           onMenu: _resumeMenu,
+                          onPlay: widget.onPlay,
                         ),
                 ),
                 _row<List<EmbyItem>>(
@@ -488,6 +489,7 @@ class _HomeViewState extends State<HomeView> {
                           landscape: true,
                           onOpen: (item) => widget.onPlay(item),
                           onMenu: (item) => openItem(context, _scope, item),
+                          onPlay: widget.onPlay,
                         ),
                 ),
                 _row<List<EmbyItem>>(
@@ -522,6 +524,7 @@ class _HomeViewState extends State<HomeView> {
                             label: const Text('换一批'),
                           ),
                           onOpen: (item) => openItem(context, _scope, item),
+                          onPlay: widget.onPlay,
                         ),
                 ),
                 FutureBuilder<List<EmbyItem>>(
@@ -612,6 +615,7 @@ class _HomeViewState extends State<HomeView> {
                 television: _scope.television,
                 onMore: library == null ? null : () => _openLatest(library),
                 onOpen: (item) => openItem(context, _scope, item),
+                onPlay: widget.onPlay,
               ),
       );
     }
@@ -637,6 +641,7 @@ class _HomeViewState extends State<HomeView> {
                     television: _scope.television,
                     onMore: () => _openLatest(library),
                     onOpen: (item) => openItem(context, _scope, item),
+                    onPlay: widget.onPlay,
                   ),
           ),
       ],
@@ -916,9 +921,9 @@ class _HeroCarouselState extends State<_HeroCarousel> {
                 builder: (context, bounds) {
                   final wide = bounds.maxWidth >= 650;
                   final screen = MediaQuery.sizeOf(context);
-                  // Leave the first shelf in sight below the navigation row.
+                  // Leave the first shelf peeking cleanly below the TV stage.
                   final height = television
-                      ? 320.0
+                      ? 368.0
                       : wide
                       ? (screen.height * .56).clamp(336.0, 620.0)
                       : (screen.height * .48).clamp(312.0, 468.0);
@@ -1145,7 +1150,7 @@ class _MediaHero extends StatelessWidget {
             api: api,
             account: account,
             item: item,
-            width: television ? 1280 : (wide ? 1920 : 960),
+            width: television ? 960 : (wide ? 1920 : 960),
             type: hasArt ? 'Backdrop' : 'Primary',
             alignment: const Alignment(0, -.45),
             placeholder: const DecoratedBox(
@@ -1153,7 +1158,7 @@ class _MediaHero extends StatelessWidget {
                 gradient: RadialGradient(
                   center: Alignment(.52, -.25),
                   radius: .85,
-                  colors: [Color(0xFF335553), MaokaiColors.canvas],
+                  colors: [Color(0xFF284745), MaokaiColors.canvas],
                 ),
               ),
             ),
@@ -1163,11 +1168,11 @@ class _MediaHero extends StatelessWidget {
               decoration: BoxDecoration(
                 gradient: LinearGradient(
                   colors: [
-                    Color(0xD60C1318),
-                    Color(0x710C1318),
+                    Color(0xEB080D12),
+                    Color(0x99080D12),
                     Colors.transparent,
                   ],
-                  stops: [0, .34, .74],
+                  stops: [0, .38, .78],
                 ),
               ),
             ),
@@ -1177,12 +1182,12 @@ class _MediaHero extends StatelessWidget {
                 begin: Alignment.topCenter,
                 end: Alignment.bottomCenter,
                 colors: const [
-                  Color(0x880C1318),
+                  Color(0x7A080D12),
                   Colors.transparent,
-                  Color(0xCC0C1318),
+                  Color(0xD9080D12),
                   MaokaiColors.canvas,
                 ],
-                stops: wide ? const [0, .24, .83, 1] : const [0, .27, .69, 1],
+                stops: wide ? const [0, .22, .80, 1] : const [0, .27, .69, 1],
               ),
             ),
           ),
@@ -1204,22 +1209,51 @@ class _MediaHero extends StatelessWidget {
                   children: [
                     Row(
                       children: [
-                        Text(
-                          resume ? '正在观看' : '首页推荐',
-                          style: const TextStyle(
-                            color: MaokaiColors.accent,
-                            letterSpacing: 2,
-                            fontWeight: FontWeight.w700,
-                            fontSize: 12,
+                        Container(
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 10,
+                            vertical: 4,
+                          ),
+                          decoration: BoxDecoration(
+                            color: MaokaiColors.accent.withValues(alpha: 0.16),
+                            borderRadius: BorderRadius.circular(99),
+                            border: Border.all(
+                              color: MaokaiColors.accent.withValues(
+                                alpha: 0.35,
+                              ),
+                            ),
+                          ),
+                          child: Row(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              Container(
+                                width: 6,
+                                height: 6,
+                                decoration: const BoxDecoration(
+                                  color: MaokaiColors.accent,
+                                  shape: BoxShape.circle,
+                                ),
+                              ),
+                              const SizedBox(width: 6),
+                              Text(
+                                resume ? '正在观看' : '首页推荐',
+                                style: const TextStyle(
+                                  color: MaokaiColors.accent,
+                                  letterSpacing: 1.5,
+                                  fontWeight: FontWeight.w700,
+                                  fontSize: 12,
+                                ),
+                              ),
+                            ],
                           ),
                         ),
                         if (count > 1)
                           Text(
-                            '    0${index + 1} / 0$count',
+                            '   0${index + 1} / 0$count',
                             style: const TextStyle(
                               color: Colors.white70,
                               fontSize: 12,
-                              fontWeight: FontWeight.w500,
+                              fontWeight: FontWeight.w600,
                             ),
                           ),
                       ],
@@ -1236,7 +1270,7 @@ class _MediaHero extends StatelessWidget {
                             account: account,
                             item: item,
                             type: 'Logo',
-                            width: 720,
+                            width: television ? 540 : 720,
                             fit: BoxFit.contain,
                             alignment: Alignment.bottomLeft,
                             placeholder: title,
@@ -1266,7 +1300,7 @@ class _MediaHero extends StatelessWidget {
                             const Icon(
                               Icons.star_rounded,
                               size: 17,
-                              color: Color(0xFFFFD483),
+                              color: MaokaiColors.gold,
                             ),
                             const SizedBox(width: 3),
                             Text(
@@ -1279,16 +1313,15 @@ class _MediaHero extends StatelessWidget {
                         ],
                       ),
                     ],
-                    if (wide &&
-                        !television &&
-                        item.overview?.isNotEmpty == true) ...[
+                    if (wide && item.overview?.isNotEmpty == true) ...[
                       const SizedBox(height: 10),
                       Text(
                         item.overview!,
                         maxLines: 2,
                         overflow: TextOverflow.ellipsis,
-                        style: const TextStyle(
-                          color: Color(0xFFD5DFDF),
+                        style: TextStyle(
+                          color: const Color(0xFFD5DFDF),
+                          fontSize: television ? 15 : 14,
                           height: 1.45,
                         ),
                       ),

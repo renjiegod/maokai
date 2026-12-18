@@ -688,7 +688,9 @@ class _CatalogViewState extends State<CatalogView> {
         };
         return CustomScrollView(
           controller: _scroll,
-          scrollCacheExtent: const ScrollCacheExtent.pixels(380),
+          scrollCacheExtent: ScrollCacheExtent.pixels(
+            widget.television ? 240 : 380,
+          ),
           slivers: [
             if (widget.title != null)
               SliverPadding(

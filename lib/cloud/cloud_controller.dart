@@ -23,6 +23,7 @@ import 'library_sync.dart';
 import 'remote.dart';
 import 'remote_catalog.dart';
 import 'remote_settings.dart';
+import 'tv_remote_host.dart';
 
 final cloudControllerProvider = Provider<CloudController>((ref) {
   final updates = ref.read(updateControllerProvider);
@@ -71,6 +72,7 @@ class CloudController extends ChangeNotifier {
   final AppController app;
   final RemotePlayback playback;
   RemoteCatalogHost? _catalogHost;
+  TvRemoteHost? _tvRemoteHost;
   final Future<String?> Function()? appVersion;
   final bool diagnosticsAvailable;
   final CredentialStore _secrets;
@@ -138,6 +140,21 @@ class CloudController extends ChangeNotifier {
   set catalogHost(RemoteCatalogHost? host) {
     if (identical(_catalogHost, host)) return;
     _catalogHost = host;
+    _sendState();
+  }
+
+  TvRemoteHost? get tvRemoteHost => _tvRemoteHost;
+
+  set tvRemoteHost(TvRemoteHost? host) {
+    if (identical(_tvRemoteHost, host)) return;
+    _tvRemoteHost?.removeListener(_onTvScreenChanged);
+    _tvRemoteHost = host;
+    host?.addListener(_onTvScreenChanged);
+    _sendState();
+  }
+
+  void _onTvScreenChanged() {
+    if (_socket == null) return;
     _sendState();
   }
 
@@ -994,10 +1011,15 @@ class CloudController extends ChangeNotifier {
     try {
       try {
         final catalogCommand = RemoteCatalogCommand.byName[command];
+        final tvCommand = TvRemoteCommand.byName[command];
         if (settingsCommand != null) {
           data = await _deviceSettings.execute(settingsCommand, args);
+        } else if (tvCommand != null) {
+          final host = tvRemoteHost;
+          if (host == null) throw const RemoteFailure('目标设备不支持远程界面操控。');
+          data = await host.execute(tvCommand, args);
         } else if (catalogCommand == null) {
-          await playback.execute(command, args);
+          data = await playback.execute(command, args);
         } else {
           final host = catalogHost;
           if (host == null) throw const RemoteFailure('目标设备尚未打开 Emby 媒体库。');
@@ -1057,6 +1079,51 @@ class CloudController extends ChangeNotifier {
     final data = await _request(target, command.name, args);
     if (data is Map<String, Object?>) return data;
     throw const RemoteFailure('遥控服务器未返回设备设置。');
+  }
+
+  Future<Map<String, Object?>?> requestCommand(
+    String target,
+    String command, [
+    Map<String, Object?> args = const {},
+  ]) async {
+    final data = await _request(target, command, args);
+    return data is Map<String, Object?> ? data : null;
+  }
+
+  Future<void> sendTvKey(String target, String key) =>
+      sendCommand(target, TvRemoteCommand.tvKey.name, {'key': key});
+
+  Future<Map<String, Object?>?> sendTvText(
+    String target,
+    String text, {
+    bool replace = true,
+    bool submit = false,
+    bool searchIfIdle = false,
+  }) => requestCommand(target, TvRemoteCommand.tvText.name, {
+    'text': text,
+    'replace': replace,
+    'submit': submit,
+    'searchIfIdle': searchIfIdle,
+  });
+
+  Future<void> sendTvTextAction(String target, String action) =>
+      sendCommand(target, TvRemoteCommand.tvTextAction.name, {
+        'action': action,
+      });
+
+  Future<void> sendTvNavigate(
+    String target,
+    String destination, {
+    String? query,
+  }) => sendCommand(target, TvRemoteCommand.tvNavigate.name, {
+    'target': destination,
+    if (query != null && query.isNotEmpty) 'query': query,
+  });
+
+  Future<Map<String, Object?>> requestPlayerOptions(String target) async {
+    final data = await _request(target, 'getPlayerOptions', const {});
+    if (data is Map<String, Object?>) return data;
+    throw const RemoteFailure('目标设备未返回播放选项。');
   }
 
   Future<Object?> _request(
@@ -1134,9 +1201,11 @@ class CloudController extends ChangeNotifier {
         'rendererUdn': ?_advertisedUdn,
         'settingsVersion': remoteSettingsVersion,
         'proxyConnection': globalProxy.connection.value.name,
-        if (kind == 'tv') ...{
+        if (kind == 'tv' || _tvRemoteHost != null) ...{
           'catalogVersion': remoteCatalogVersion,
           'catalogReady': catalogHost != null,
+          'controlVersion': remoteControlVersion,
+          if (_tvRemoteHost != null) 'screen': _tvRemoteHost!.screen.toJson(),
         },
       },
     });
@@ -1150,6 +1219,7 @@ class CloudController extends ChangeNotifier {
     globalProxy.connection.removeListener(_onProxyConnectionChanged);
     app.removeListener(_scheduleLocalCheck);
     playback.removeListener(_onPlaybackChanged);
+    _tvRemoteHost?.removeListener(_onTvScreenChanged);
     _lifecycle?.dispose();
     _localCheck?.cancel();
     _reconnect?.cancel();

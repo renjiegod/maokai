@@ -18,6 +18,8 @@ class RemoteCatalogView extends StatelessWidget {
     required this.showControls,
     this.parent,
     this.scope,
+    this.libraryId,
+    this.libraryName,
   });
 
   final CloudController cloud;
@@ -25,12 +27,14 @@ class RemoteCatalogView extends StatelessWidget {
   final VoidCallback showControls;
   final EmbyItem? parent;
   final String? scope;
+  final String? libraryId;
+  final String? libraryName;
 
   @override
   Widget build(BuildContext context) => _CatalogScaffold(
     cloud: cloud,
     deviceId: deviceId,
-    title: parent?.name ?? '电视媒体库',
+    title: parent?.name ?? libraryName ?? '电视媒体库',
     child: _CatalogList(view: this),
   );
 }
@@ -149,6 +153,8 @@ class _CatalogListState extends State<_CatalogList> {
           if (start > 0) 'start': start,
           if (parent != null) 'parentId': parent.id,
           if (parent != null) 'parentType': parent.type,
+          if (parent == null && view.libraryId != null)
+            'libraryId': view.libraryId,
         },
       );
       final page = RemoteCatalogPage.fromJson(reply);

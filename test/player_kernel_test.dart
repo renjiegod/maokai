@@ -252,6 +252,9 @@ void main() {
         expect(await setup.properties(), {
           'ao': 'audiotrack,opensles',
           'hwdec': 'mediacodec,mediacodec-copy',
+          'cache': 'yes',
+          'demuxer-max-bytes': '64MiB',
+          'demuxer-max-back-bytes': '16MiB',
         });
         emulator = true;
         expect((await setup.properties())['hwdec'], 'no');
@@ -277,6 +280,9 @@ void main() {
           'ao': 'audiotrack,opensles',
           'hwdec': 'mediacodec-copy',
           'vd-lavc-software-fallback': 'no',
+          'cache': 'yes',
+          'demuxer-max-bytes': '64MiB',
+          'demuxer-max-back-bytes': '16MiB',
         });
       },
     );
