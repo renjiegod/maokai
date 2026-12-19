@@ -9,6 +9,7 @@ import '../emby/emby.dart';
 import '../ui/detail_widgets.dart';
 import '../ui/episode_pages.dart';
 import '../ui/media_widgets.dart' show episodeLabel;
+import '../ui/tv_controls.dart';
 import '../ui/widgets.dart';
 
 import 'dart:io';
@@ -741,26 +742,29 @@ class _SubtitleTimelinePanelState extends State<SubtitleTimelinePanel> {
             ),
           Padding(
             padding: const EdgeInsets.fromLTRB(12, 6, 12, 6),
-            child: TextField(
-              controller: _search,
-              textInputAction: TextInputAction.search,
-              onChanged: (value) => setState(() => _query = value.trim()),
-              decoration: InputDecoration(
-                isDense: true,
-                hintText: '搜索台词',
-                prefixIcon: const Icon(Icons.search_rounded),
-                suffixIcon: _query.isEmpty
-                    ? null
-                    : IconButton(
-                        tooltip: '清空搜索',
-                        onPressed: () {
-                          _search.clear();
-                          setState(() => _query = '');
-                        },
-                        icon: const Icon(Icons.close_rounded),
-                      ),
-                border: OutlineInputBorder(
-                  borderRadius: BorderRadius.circular(12),
+            child: DpadTextField.tv(
+              enabled: widget.television,
+              child: TextField(
+                controller: _search,
+                textInputAction: TextInputAction.search,
+                onChanged: (value) => setState(() => _query = value.trim()),
+                decoration: InputDecoration(
+                  isDense: true,
+                  hintText: '搜索台词',
+                  prefixIcon: const Icon(Icons.search_rounded),
+                  suffixIcon: _query.isEmpty
+                      ? null
+                      : IconButton(
+                          tooltip: '清空搜索',
+                          onPressed: () {
+                            _search.clear();
+                            setState(() => _query = '');
+                          },
+                          icon: const Icon(Icons.close_rounded),
+                        ),
+                  border: OutlineInputBorder(
+                    borderRadius: BorderRadius.circular(12),
+                  ),
                 ),
               ),
             ),

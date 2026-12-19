@@ -1,15 +1,23 @@
 import 'package:material_ui/material_ui.dart';
 
 import 'theme.dart';
+import 'tv_controls.dart';
 import 'widgets.dart';
 
 /// Text clipped to [maxLines] with a 展开/收起 toggle when it overflows.
 /// The toggle is a button, so a TV remote can reach it.
 class ExpandableText extends StatefulWidget {
-  const ExpandableText(this.text, {super.key, this.maxLines = 4, this.style});
+  const ExpandableText(
+    this.text, {
+    super.key,
+    this.maxLines = 4,
+    this.style,
+    this.television = false,
+  });
 
   final String text;
   final int maxLines;
+  final bool television;
   final TextStyle? style;
 
   @override
@@ -18,6 +26,39 @@ class ExpandableText extends StatefulWidget {
 
 class _ExpandableTextState extends State<ExpandableText> {
   bool _expanded = false;
+
+  void _toggle() {
+    if (!widget.television) {
+      setState(() => _expanded = !_expanded);
+      return;
+    }
+    showDialog<void>(
+      context: context,
+      builder: (context) => Dialog(
+        child: ConstrainedBox(
+          constraints: const BoxConstraints(maxWidth: 740),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Flexible(
+                child: TvReadingPane(
+                  dialog: true,
+                  child: Padding(
+                    padding: const EdgeInsets.all(22),
+                    child: Text(widget.text, style: widget.style),
+                  ),
+                ),
+              ),
+              TextButton(
+                onPressed: () => Navigator.pop(context),
+                child: const Text('上下滚动 · 确认收起'),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
 
   @override
   Widget build(BuildContext context) => LayoutBuilder(
@@ -51,7 +92,7 @@ class _ExpandableTextState extends State<ExpandableText> {
                 padding: const EdgeInsets.symmetric(horizontal: 6),
                 minimumSize: const Size(48, 36),
               ),
-              onPressed: () => setState(() => _expanded = !_expanded),
+              onPressed: _toggle,
               icon: Icon(
                 _expanded
                     ? Icons.keyboard_arrow_up_rounded

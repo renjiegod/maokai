@@ -5,6 +5,8 @@ import 'package:material_ui/material_ui.dart';
 import '../playback/player_extras.dart';
 import '../subtitles/subtitle_settings_page.dart';
 import '../subtitles/subtitle_style_page.dart';
+import '../ui/tv_controls.dart';
+import '../ui/widgets.dart' show TvDisplayScope;
 import 'dandanplay_client.dart';
 import 'danmaku_comment.dart';
 import 'danmaku_panel.dart';
@@ -135,33 +137,36 @@ class _DanmakuSettingsPageState extends State<DanmakuSettingsPage> {
     int lines = 1,
   }) => Padding(
     padding: const EdgeInsets.fromLTRB(16, 8, 16, 8),
-    child: TextField(
-      controller: controller,
-      obscureText: secret,
-      autocorrect: !secret && controller != _server,
-      enableSuggestions: !secret && controller != _server,
-      onChanged: controller == _server ? (_) => setState(() {}) : null,
-      minLines: lines,
-      maxLines: secret ? 1 : lines,
-      onSubmitted: (_) => unawaited(_saveTexts()),
-      onTapOutside: (_) => unawaited(_saveTexts()),
-      decoration: InputDecoration(
-        labelText: label,
-        hintText: controller == _server ? defaultDanmakuServer : null,
-        errorText: controller != _server
-            ? null
-            : uhdDanmakuError(controller.text) ??
-                  (_store.serverSaveFailed ? '无法保存 UHD 地址，请检查本机凭据存储。' : null),
-        suffixIcon: controller == _server && controller.text.isNotEmpty
-            ? IconButton(
-                tooltip: '清空弹幕服务器地址',
-                icon: const Icon(Icons.clear),
-                onPressed: () => setState(controller.clear),
-              )
-            : null,
-        helperText: helper,
-        helperMaxLines: 3,
-        border: const OutlineInputBorder(),
+    child: DpadTextField.tv(
+      enabled: TvDisplayScope.isTelevision(context),
+      child: TextField(
+        controller: controller,
+        obscureText: secret,
+        autocorrect: !secret && controller != _server,
+        enableSuggestions: !secret && controller != _server,
+        onChanged: controller == _server ? (_) => setState(() {}) : null,
+        minLines: lines,
+        maxLines: secret ? 1 : lines,
+        onSubmitted: (_) => unawaited(_saveTexts()),
+        onTapOutside: (_) => unawaited(_saveTexts()),
+        decoration: InputDecoration(
+          labelText: label,
+          hintText: controller == _server ? defaultDanmakuServer : null,
+          errorText: controller != _server
+              ? null
+              : uhdDanmakuError(controller.text) ??
+                    (_store.serverSaveFailed ? '无法保存 UHD 地址，请检查本机凭据存储。' : null),
+          suffixIcon: controller == _server && controller.text.isNotEmpty
+              ? IconButton(
+                  tooltip: '清空弹幕服务器地址',
+                  icon: const Icon(Icons.clear),
+                  onPressed: () => setState(controller.clear),
+                )
+              : null,
+          helperText: helper,
+          helperMaxLines: 3,
+          border: const OutlineInputBorder(),
+        ),
       ),
     ),
   );
@@ -180,12 +185,15 @@ class _DanmakuSettingsPageState extends State<DanmakuSettingsPage> {
         padding: const EdgeInsets.fromLTRB(16, 8, 16, 0),
         child: Text(label),
       ),
-      Slider(
-        value: value,
-        min: min,
-        max: max,
-        divisions: divisions,
-        onChanged: changed,
+      directionalSlider(
+        TvDisplayScope.isTelevision(context),
+        Slider(
+          value: value,
+          min: min,
+          max: max,
+          divisions: divisions,
+          onChanged: changed,
+        ),
       ),
     ],
   );

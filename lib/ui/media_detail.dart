@@ -1039,6 +1039,7 @@ class _MediaDetailPageState extends State<MediaDetailPage> {
           const SizedBox(height: 10),
           ExpandableText(
             item.overview!,
+            television: widget.television,
             maxLines: wide ? 4 : 5,
             style: TextStyle(
               fontSize: wide ? 15.5 : 14,
@@ -1061,6 +1062,7 @@ class _MediaDetailPageState extends State<MediaDetailPage> {
                   padding: const EdgeInsets.only(top: 10),
                   child: ExpandableText(
                     intro,
+                    television: widget.television,
                     maxLines: wide ? 4 : 5,
                     style: TextStyle(
                       fontSize: wide ? 15.5 : 14,
@@ -1340,6 +1342,7 @@ class _MediaDetailPageState extends State<MediaDetailPage> {
     final target = seriesTarget(episodes, nextUp)?.episode;
     final wide = MediaQuery.sizeOf(context).width >= 760 || widget.television;
     return FocusTraversalGroup(
+      policy: widget.television ? LineTraversalPolicy() : null,
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [

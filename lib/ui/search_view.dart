@@ -10,6 +10,7 @@ import 'library_views.dart';
 import 'media_widgets.dart';
 import 'navigation.dart';
 import 'theme.dart';
+import 'tv_controls.dart';
 import 'widgets.dart';
 
 export 'account_results.dart'
@@ -218,26 +219,29 @@ class _SearchViewState extends State<SearchView> {
                   ],
                   ConstrainedBox(
                     constraints: const BoxConstraints(maxWidth: 560),
-                    child: TextField(
-                      controller: _field,
-                      textInputAction: TextInputAction.search,
-                      onChanged: _change,
-                      onSubmitted: (value) =>
-                          _submit(value, focusResults: true),
-                      decoration: InputDecoration(
-                        labelText: '电影、剧集或演员',
-                        prefixIcon: const Icon(Icons.search_rounded),
-                        suffixIcon: _field.text.isEmpty
-                            ? null
-                            : IconButton(
-                                tooltip: '清空搜索',
-                                onPressed: () {
-                                  _field.clear();
-                                  _submit('', remember: false);
-                                  setState(() {});
-                                },
-                                icon: const Icon(Icons.close_rounded),
-                              ),
+                    child: DpadTextField.tv(
+                      enabled: _scope.television,
+                      child: TextField(
+                        controller: _field,
+                        textInputAction: TextInputAction.search,
+                        onChanged: _change,
+                        onSubmitted: (value) =>
+                            _submit(value, focusResults: true),
+                        decoration: InputDecoration(
+                          labelText: '电影、剧集或演员',
+                          prefixIcon: const Icon(Icons.search_rounded),
+                          suffixIcon: _field.text.isEmpty
+                              ? null
+                              : IconButton(
+                                  tooltip: '清空搜索',
+                                  onPressed: () {
+                                    _field.clear();
+                                    _submit('', remember: false);
+                                    setState(() {});
+                                  },
+                                  icon: const Icon(Icons.close_rounded),
+                                ),
+                        ),
                       ),
                     ),
                   ),

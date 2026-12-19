@@ -411,7 +411,9 @@ class _PosterShelfState extends State<PosterShelf> {
       );
     }
     return FocusTraversalGroup(
-      policy: television ? LineTraversalPolicy() : null,
+      policy: television
+          ? LineTraversalPolicy(requestFocusCallback: requestTvFocus)
+          : null,
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [

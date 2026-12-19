@@ -14,6 +14,7 @@ import 'cast_controls.dart';
 import 'remote_catalog_view.dart';
 import 'remote_settings_view.dart';
 import 'theme.dart';
+import 'tv_controls.dart';
 import 'widgets.dart';
 
 /// Full-featured mobile-to-TV remote control center with three tabs:
@@ -61,6 +62,7 @@ class _RemoteControlHubState extends State<RemoteControlHub> {
   CloudController get _cloud => widget.cloud;
   CloudDevice get _device => widget.device;
   RemoteState get _state => _device.state ?? const RemoteState();
+  bool get _tv => _cloud.kind == 'tv' || TvDisplayScope.isTelevision(context);
   bool get _canBrowse =>
       _cloud.kind != 'tv' &&
       _device.kind == 'tv' &&
@@ -548,7 +550,15 @@ class _RemoteControlHubState extends State<RemoteControlHub> {
           ),
         Expanded(
           child: switch (currentTab) {
-            0 => _remotePadTab(),
+            0 =>
+              _tv
+                  ? FocusTraversalGroup(
+                      policy: LineTraversalPolicy(
+                        requestFocusCallback: requestTvFocus,
+                      ),
+                      child: _remotePadTab(),
+                    )
+                  : _remotePadTab(),
             2 => _browseAndToolsTab(),
             _ => _playbackTab(),
           },
@@ -585,24 +595,30 @@ class _RemoteControlHubState extends State<RemoteControlHub> {
                   ),
                 ),
                 const Spacer(),
-                SegmentedButton<bool>(
-                  showSelectedIcon: false,
-                  style: const ButtonStyle(
-                    visualDensity: VisualDensity.compact,
-                    tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                if (!_tv)
+                  SegmentedButton<bool>(
+                    showSelectedIcon: false,
+                    style: const ButtonStyle(
+                      visualDensity: VisualDensity.compact,
+                      tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                    ),
+                    segments: const [
+                      ButtonSegment(value: false, label: Text('方向键')),
+                      ButtonSegment(value: true, label: Text('触控板')),
+                    ],
+                    selected: {_touchpadMode},
+                    onSelectionChanged: (value) =>
+                        setState(() => _touchpadMode = value.first),
                   ),
-                  segments: const [
-                    ButtonSegment(value: false, label: Text('方向键')),
-                    ButtonSegment(value: true, label: Text('触控板')),
-                  ],
-                  selected: {_touchpadMode},
-                  onSelectionChanged: (value) =>
-                      setState(() => _touchpadMode = value.first),
-                ),
               ],
             ),
             const SizedBox(height: 12),
-            if (_touchpadMode) _touchpadSurface() else _dpadCluster(),
+            if (_tv)
+              ControlRow(child: _dpadCluster())
+            else if (_touchpadMode)
+              _touchpadSurface()
+            else
+              _dpadCluster(),
             const SizedBox(height: 14),
             Row(
               children: [
@@ -883,24 +899,27 @@ class _RemoteControlHubState extends State<RemoteControlHub> {
     child: Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        TextField(
-          controller: _keyboard,
-          textInputAction: TextInputAction.send,
-          onSubmitted: (_) => _sendKeyboard(submit: true),
-          decoration: InputDecoration(
-            isDense: true,
-            hintText: screen.textInput
-                ? '输入文字直接填入电视「${screen.textHint ?? '输入框'}」'
-                : '输入片名在电视搜索，或向电视输入框打字…',
-            prefixIcon: const Icon(Icons.keyboard_rounded, size: 20),
-            suffixIcon: IconButton(
-              tooltip: '发送到电视',
-              icon: const Icon(
-                Icons.send_rounded,
-                color: MaokaiColors.accent,
-                size: 20,
+        DpadTextField.tv(
+          enabled: _tv,
+          child: TextField(
+            controller: _keyboard,
+            textInputAction: TextInputAction.send,
+            onSubmitted: (_) => _sendKeyboard(submit: true),
+            decoration: InputDecoration(
+              isDense: true,
+              hintText: screen.textInput
+                  ? '输入文字直接填入电视「${screen.textHint ?? '输入框'}」'
+                  : '输入片名在电视搜索，或向电视输入框打字…',
+              prefixIcon: const Icon(Icons.keyboard_rounded, size: 20),
+              suffixIcon: IconButton(
+                tooltip: '发送到电视',
+                icon: const Icon(
+                  Icons.send_rounded,
+                  color: MaokaiColors.accent,
+                  size: 20,
+                ),
+                onPressed: () => _sendKeyboard(submit: true),
               ),
-              onPressed: () => _sendKeyboard(submit: true),
             ),
           ),
         ),
@@ -976,6 +995,7 @@ class _RemoteControlHubState extends State<RemoteControlHub> {
             child: _DpadDirectionButton(
               icon: Icons.keyboard_arrow_up_rounded,
               tooltip: '上',
+              onPressed: _tv ? () => _sendKey('up') : null,
               onDown: () => _startRepeat('up'),
               onUp: _stopRepeat,
             ),
@@ -985,6 +1005,7 @@ class _RemoteControlHubState extends State<RemoteControlHub> {
             child: _DpadDirectionButton(
               icon: Icons.keyboard_arrow_down_rounded,
               tooltip: '下',
+              onPressed: _tv ? () => _sendKey('down') : null,
               onDown: () => _startRepeat('down'),
               onUp: _stopRepeat,
             ),
@@ -994,6 +1015,7 @@ class _RemoteControlHubState extends State<RemoteControlHub> {
             child: _DpadDirectionButton(
               icon: Icons.keyboard_arrow_left_rounded,
               tooltip: '左',
+              onPressed: _tv ? () => _sendKey('left') : null,
               onDown: () => _startRepeat('left'),
               onUp: _stopRepeat,
             ),
@@ -1003,6 +1025,7 @@ class _RemoteControlHubState extends State<RemoteControlHub> {
             child: _DpadDirectionButton(
               icon: Icons.keyboard_arrow_right_rounded,
               tooltip: '右',
+              onPressed: _tv ? () => _sendKey('right') : null,
               onDown: () => _startRepeat('right'),
               onUp: _stopRepeat,
             ),
@@ -1470,32 +1493,41 @@ class _DpadDirectionButton extends StatelessWidget {
   const _DpadDirectionButton({
     required this.icon,
     required this.tooltip,
+    required this.onPressed,
     required this.onDown,
     required this.onUp,
   });
 
   final IconData icon;
   final String tooltip;
+  final VoidCallback? onPressed;
   final VoidCallback onDown;
   final VoidCallback onUp;
 
   @override
   Widget build(BuildContext context) => Tooltip(
     message: tooltip,
-    child: GestureDetector(
-      onTapDown: (_) => onDown(),
-      onTapUp: (_) => onUp(),
-      onTapCancel: onUp,
-      child: Material(
-        color: Colors.transparent,
-        shape: const CircleBorder(),
-        child: SizedBox(
-          width: 68,
-          height: 68,
-          child: Icon(icon, size: 36, color: MaokaiColors.foreground),
-        ),
-      ),
-    ),
+    child: onPressed != null
+        ? IconButton(
+            iconSize: 36,
+            constraints: const BoxConstraints.tightFor(width: 68, height: 68),
+            icon: Icon(icon),
+            onPressed: onPressed,
+          )
+        : GestureDetector(
+            onTapDown: (_) => onDown(),
+            onTapUp: (_) => onUp(),
+            onTapCancel: onUp,
+            child: Material(
+              color: Colors.transparent,
+              shape: const CircleBorder(),
+              child: SizedBox(
+                width: 68,
+                height: 68,
+                child: Icon(icon, size: 36, color: MaokaiColors.foreground),
+              ),
+            ),
+          ),
   );
 }
 

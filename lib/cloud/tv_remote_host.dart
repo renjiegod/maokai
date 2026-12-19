@@ -345,9 +345,12 @@ class TvRemoteHost extends ChangeNotifier {
       SelectionChangedCause.keyboard,
     );
     if (submit) {
-      editable.widget.onSubmitted?.call(nextText);
+      _submit(editable);
     }
-    return {'applied': 'input', 'text': editable.widget.obscureText ? '' : nextText};
+    return {
+      'applied': 'input',
+      'text': editable.widget.obscureText ? '' : nextText,
+    };
   }
 
   Future<void> _applyTextAction(String action) async {
@@ -392,10 +395,17 @@ class TvRemoteHost extends ChangeNotifier {
           SelectionChangedCause.keyboard,
         );
       case 'submit':
-        editable.widget.onSubmitted?.call(current.text);
+        _submit(editable);
       default:
         throw const RemoteFailure('不支持的输入操作。');
     }
+  }
+
+  // Use the same editing-complete, unfocus and submit sequence as the IME.
+  static void _submit(EditableTextState editable) {
+    editable.performAction(
+      editable.widget.textInputAction ?? TextInputAction.done,
+    );
   }
 
   static EditableTextState? _focusedEditable() {

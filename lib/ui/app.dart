@@ -303,6 +303,7 @@ class _LibraryShellState extends State<_LibraryShell> {
   ];
   final _railFocus = FocusScopeNode(debugLabel: '侧边导航栏');
   final _contentFocus = FocusScopeNode(debugLabel: '主内容区');
+  final _lastControl = <int, FocusNode>{};
   final _remoteSearch = ValueNotifier<String?>(null);
   RemoteCatalogHost? _catalog;
   int _section = 0;
@@ -366,26 +367,27 @@ class _LibraryShellState extends State<_LibraryShell> {
     _navNodes[_section].requestFocus();
   }
 
-  void _focusContent({bool preferPrevious = true}) {
+  void _focusContent() {
     if (!mounted) return;
-    if (preferPrevious) {
-      final focused = _contentFocus.focusedChild;
-      if (focused != null && focused.canRequestFocus) {
-        focused.requestFocus();
+    final remembered = _lastControl[_section];
+    final previous = _contentFocus.focusedChild;
+    for (final node in [previous, remembered]) {
+      if (node != null &&
+          node.context != null &&
+          node.ancestors.contains(_contentFocus) &&
+          tvControlVisible(node)) {
+        requestTvFocus(node);
         return;
       }
     }
-    final current = FocusManager.instance.primaryFocus;
-    if (current != null &&
-        current.focusInDirection(TraversalDirection.right) &&
-        _contentFocus.hasFocus) {
-      return;
-    }
-    _contentFocus.requestFocus();
-    if (!_contentFocus.nextFocus()) {
-      final first = _contentFocus.traversalDescendants.firstOrNull;
-      first?.requestFocus();
-    }
+    final nodes = _contentFocus.traversalDescendants.toList();
+    final visible = nodes.where(tvControlVisible).toList()
+      ..sort((a, b) {
+        final order = a.rect.top.compareTo(b.rect.top);
+        return order != 0 ? order : a.rect.left.compareTo(b.rect.left);
+      });
+    final first = visible.firstOrNull ?? nodes.firstOrNull;
+    if (first != null) requestTvFocus(first);
   }
 
   void _handleTvBack() {
@@ -582,6 +584,8 @@ class _LibraryShellState extends State<_LibraryShell> {
   void _select(int index) {
     if (index == _section) return;
     if (_television) {
+      final last = _contentFocus.focusedChild;
+      if (last != null) _lastControl[_section] = last;
       // Release stale artwork from the departing tab on 32-bit TVs.
       PaintingBinding.instance.imageCache.clearLiveImages();
       _controller.api.trimImageCache(keepFraction: 0.5);
@@ -994,7 +998,7 @@ class _LibraryShellState extends State<_LibraryShell> {
                                   _,
                                 ) {
                                   if (mounted) {
-                                    _focusContent(preferPrevious: false);
+                                    _focusContent();
                                   }
                                 });
                               } else {

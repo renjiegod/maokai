@@ -2,6 +2,7 @@ import 'package:material_ui/material_ui.dart';
 
 import '../emby/emby.dart';
 import 'theme.dart';
+import 'tv_controls.dart';
 import 'widgets.dart';
 
 /// Technical facts about one media version: container, size, bitrate and
@@ -37,7 +38,7 @@ class MediaInfoCard extends StatelessWidget {
       ?bitrateLabel(source.bitrate),
     ];
     final path = source.path;
-    return Material(
+    final card = Material(
       color: MaokaiColors.panel,
       shape: RoundedRectangleBorder(
         side: const BorderSide(color: MaokaiColors.border),
@@ -118,6 +119,7 @@ class MediaInfoCard extends StatelessWidget {
         ),
       ),
     );
+    return television ? TvReadingPane(child: card) : card;
   }
 }
 

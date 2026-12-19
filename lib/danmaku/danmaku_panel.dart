@@ -3,6 +3,7 @@ import 'dart:async';
 import 'package:material_ui/material_ui.dart';
 
 import '../playback/player_panels.dart';
+import '../ui/tv_controls.dart';
 import 'dandanplay_client.dart';
 import 'danmaku_session.dart';
 import 'danmaku_settings.dart';
@@ -132,14 +133,17 @@ class _DanmakuPanelState extends State<DanmakuPanel> {
         ),
         const SizedBox(height: 12),
         _heading(context, '时间偏移 · ${danmakuOffsetLabel(_session.offset)}'),
-        Slider(
-          min: -5,
-          max: 5,
-          divisions: 20,
-          label: danmakuOffsetLabel(_session.offset),
-          value: (_session.offset.inMilliseconds / 1000).clamp(-5.0, 5.0),
-          onChanged: (value) => _session.setOffset(
-            Duration(milliseconds: (value * 1000).round()),
+        directionalSlider(
+          widget.television,
+          Slider(
+            min: -5,
+            max: 5,
+            divisions: 20,
+            label: danmakuOffsetLabel(_session.offset),
+            value: (_session.offset.inMilliseconds / 1000).clamp(-5.0, 5.0),
+            onChanged: (value) => _session.setOffset(
+              Duration(milliseconds: (value * 1000).round()),
+            ),
           ),
         ),
         Padding(
@@ -163,28 +167,37 @@ class _DanmakuPanelState extends State<DanmakuPanel> {
         ),
         const Divider(height: 24),
         _heading(context, '不透明度 · ${(settings.opacity * 100).round()}%'),
-        Slider(
-          min: 0.1,
-          max: 1,
-          divisions: 9,
-          value: settings.opacity,
-          onChanged: (value) => _set(settings.copyWith(opacity: value)),
+        directionalSlider(
+          widget.television,
+          Slider(
+            min: 0.1,
+            max: 1,
+            divisions: 9,
+            value: settings.opacity,
+            onChanged: (value) => _set(settings.copyWith(opacity: value)),
+          ),
         ),
         _heading(context, '字号 · ${settings.fontScale.toStringAsFixed(1)}×'),
-        Slider(
-          min: 0.5,
-          max: 2,
-          divisions: 15,
-          value: settings.fontScale,
-          onChanged: (value) => _set(settings.copyWith(fontScale: value)),
+        directionalSlider(
+          widget.television,
+          Slider(
+            min: 0.5,
+            max: 2,
+            divisions: 15,
+            value: settings.fontScale,
+            onChanged: (value) => _set(settings.copyWith(fontScale: value)),
+          ),
         ),
         _heading(context, '速度 · ${settings.speed.toStringAsFixed(1)}×'),
-        Slider(
-          min: 0.5,
-          max: 2,
-          divisions: 15,
-          value: settings.speed,
-          onChanged: (value) => _set(settings.copyWith(speed: value)),
+        directionalSlider(
+          widget.television,
+          Slider(
+            min: 0.5,
+            max: 2,
+            divisions: 15,
+            value: settings.speed,
+            onChanged: (value) => _set(settings.copyWith(speed: value)),
+          ),
         ),
         _heading(context, '显示区域'),
         _chips([
@@ -299,16 +312,19 @@ class _DanmakuPanelState extends State<DanmakuPanel> {
     child: Row(
       children: [
         Expanded(
-          child: TextField(
-            controller: _keyword,
-            autofocus: !widget.television,
-            textInputAction: TextInputAction.search,
-            onSubmitted: (_) => _search(),
-            decoration: InputDecoration(
-              isDense: true,
-              hintText: '作品名称',
-              border: OutlineInputBorder(
-                borderRadius: BorderRadius.circular(12),
+          child: DpadTextField.tv(
+            enabled: widget.television,
+            child: TextField(
+              controller: _keyword,
+              autofocus: !widget.television,
+              textInputAction: TextInputAction.search,
+              onSubmitted: (_) => _search(),
+              decoration: InputDecoration(
+                isDense: true,
+                hintText: '作品名称',
+                border: OutlineInputBorder(
+                  borderRadius: BorderRadius.circular(12),
+                ),
               ),
             ),
           ),

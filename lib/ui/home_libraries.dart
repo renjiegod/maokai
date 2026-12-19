@@ -227,7 +227,11 @@ class _HomeLibrariesPageState extends State<HomeLibrariesPage> {
   Future<void> _update(HomeLibraries next) async {
     final previous = _arrangement;
     if (previous == null || next == previous) return;
+    final focused = widget.television
+        ? FocusManager.instance.primaryFocus
+        : null;
     setState(() => _arrangement = next);
+    revealAfterLayout(focused);
     try {
       await widget.controller.preferences.saveHomeLibraries(
         widget.account,
@@ -237,6 +241,7 @@ class _HomeLibrariesPageState extends State<HomeLibrariesPage> {
       final failure = recordFailure(error, stack, operation: '保存首页媒体库');
       if (!mounted) return;
       setState(() => _arrangement = previous);
+      revealAfterLayout(focused);
       showFailure(context, failure);
     }
   }

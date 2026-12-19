@@ -230,7 +230,9 @@ class _FavoritesViewState extends State<FavoritesView> {
         // can't push the catalog out of view. Keep TV controls in focus order.
         Widget controls(List<Widget> children, {bool scroll = false}) {
           final group = Wrap(spacing: 8, runSpacing: 8, children: children);
+          if (_scope.television && !scroll) return group;
           return FocusTraversalGroup(
+            policy: _scope.television ? LineTraversalPolicy() : null,
             child: scroll
                 ? SingleChildScrollView(
                     scrollDirection: Axis.horizontal,
@@ -243,26 +245,29 @@ class _FavoritesViewState extends State<FavoritesView> {
         return Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
-            Padding(
-              padding: EdgeInsets.fromLTRB(gutter, short ? 6 : 18, gutter, 4),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  _heading(context),
-                  SizedBox(height: short ? 4 : 12),
-                  if (short)
-                    controls([...buttons, ...filters], scroll: true)
-                  else ...[
-                    controls(buttons),
-                    if (filters.isNotEmpty) ...[
-                      const SizedBox(height: 8),
-                      controls(
-                        filters,
-                        scroll: bounds.maxWidth < 700 && !_scope.television,
-                      ),
+            FocusTraversalGroup(
+              policy: _scope.television ? LineTraversalPolicy() : null,
+              child: Padding(
+                padding: EdgeInsets.fromLTRB(gutter, short ? 6 : 18, gutter, 4),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    _heading(context),
+                    SizedBox(height: short ? 4 : 12),
+                    if (short)
+                      controls([...buttons, ...filters], scroll: true)
+                    else ...[
+                      controls(buttons),
+                      if (filters.isNotEmpty) ...[
+                        const SizedBox(height: 8),
+                        controls(
+                          filters,
+                          scroll: bounds.maxWidth < 700 && !_scope.television,
+                        ),
+                      ],
                     ],
                   ],
-                ],
+                ),
               ),
             ),
             Expanded(child: _body()),

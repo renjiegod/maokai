@@ -59,6 +59,88 @@ class TvRailScope extends InheritedWidget {
       activeNavFocus != oldWidget.activeNavFocus;
 }
 
+Rect? _bounds(BuildContext context) {
+  final box = context.findRenderObject();
+  if (box is! RenderBox || !box.attached || !box.hasSize) return null;
+  return box.localToGlobal(Offset.zero) & box.size;
+}
+
+/// A shelf's nearest viewport is horizontal, even when moving vertically.
+/// Measure the control against each scrollable separately. Passing the card
+/// to the outer position's ensureVisible would use the inner viewport's offset.
+void revealTvControl(BuildContext context) {
+  if (!context.mounted) return;
+  final box = _bounds(context);
+  if (box == null) return;
+  for (final axis in Axis.values) {
+    final list = Scrollable.maybeOf(context, axis: axis);
+    if (list == null || !list.position.hasContentDimensions) continue;
+    final view = _bounds(list.context);
+    if (view == null) continue;
+    final vertical = axis == Axis.vertical;
+    final start = vertical ? box.top - view.top : box.left - view.left;
+    final end = vertical ? box.bottom - view.bottom : box.right - view.right;
+    // Leave room for the enlarged focus outline. Never oscillate between
+    // the two edges of a control that is taller than its viewport.
+    final margin = (start - end).clamp(0.0, 16.0) / 2;
+    final delta = start < margin
+        ? start - margin
+        : end > -margin
+        ? end + margin
+        : 0.0;
+    if (delta.abs() < 0.5) continue;
+    final position = list.position;
+    final target =
+        (position.pixels +
+                (axisDirectionIsReversed(position.axisDirection)
+                    ? -delta
+                    : delta))
+            .clamp(position.minScrollExtent, position.maxScrollExtent);
+    if (target != position.pixels) position.jumpTo(target);
+  }
+}
+
+/// Skip cached controls outside the viewport when re-entering a tab.
+bool tvControlVisible(FocusNode node) {
+  final context = node.context;
+  if (context == null || !context.mounted || !node.canRequestFocus) {
+    return false;
+  }
+  final box = _bounds(context);
+  if (box == null || box.isEmpty) return false;
+  for (final axis in Axis.values) {
+    final list = Scrollable.maybeOf(context, axis: axis);
+    if (list != null && _bounds(list.context)?.contains(box.center) != true) {
+      return false;
+    }
+  }
+  return true;
+}
+
+void requestTvFocus(
+  FocusNode node, {
+  ScrollPositionAlignmentPolicy? alignmentPolicy,
+  double? alignment,
+  Duration? duration,
+  Curve? curve,
+}) {
+  node.requestFocus();
+  final context = node.context;
+  if (context != null) revealTvControl(context);
+}
+
+/// Recheck the same control after inserting status text or reordering rows.
+/// Do not pull the user back if they navigated away during an async update.
+void revealAfterLayout(FocusNode? node) {
+  if (node == null) return;
+  WidgetsBinding.instance.addPostFrameCallback((_) {
+    final context = node.context;
+    if (context != null && context.mounted && node.hasPrimaryFocus) {
+      revealTvControl(context);
+    }
+  });
+}
+
 class FocusCard extends StatefulWidget {
   const FocusCard({
     super.key,
@@ -100,87 +182,93 @@ class FocusCard extends StatefulWidget {
 class _FocusCardState extends State<FocusCard> {
   bool _focused = false;
   bool _hovered = false;
+  Timer? _hold;
+  bool _held = false;
+
+  @override
+  void dispose() {
+    _hold?.cancel();
+    super.dispose();
+  }
+
+  KeyEventResult _remoteKey(FocusNode node, KeyEvent event) {
+    final key = event.logicalKey;
+    if (widget.onMenu != null &&
+        (key == LogicalKeyboardKey.select ||
+            key == LogicalKeyboardKey.enter ||
+            key == LogicalKeyboardKey.gameButtonA)) {
+      // Delay activation until release so a long OK cannot also start playback.
+      if (event is KeyDownEvent) {
+        _hold?.cancel();
+        _held = false;
+        // Keep repeats on the card until key-up. Otherwise a held key can
+        // activate the first item of the newly opened dialog.
+        _hold = Timer(const Duration(milliseconds: 500), () => _held = true);
+      } else if (_hold != null && event is KeyRepeatEvent) {
+        _held = true;
+      } else if (_hold != null && event is KeyUpEvent) {
+        _hold!.cancel();
+        _hold = null;
+        if (!event.synthesized && _focused) {
+          (_held ? widget.onMenu : widget.onTap)?.call();
+        }
+      }
+      return KeyEventResult.handled;
+    }
+    if (event is KeyUpEvent) return KeyEventResult.ignored;
+    final page =
+        key == LogicalKeyboardKey.pageUp || key == LogicalKeyboardKey.pageDown;
+    final horizontal =
+        key == LogicalKeyboardKey.arrowLeft ||
+        key == LogicalKeyboardKey.arrowRight;
+    if (!page && !horizontal) return KeyEventResult.ignored;
+    final grid = context.findAncestorWidgetOfExactType<SliverGrid>();
+    if (grid == null) return KeyEventResult.ignored;
+    final forward =
+        key == LogicalKeyboardKey.pageDown ||
+        key == LogicalKeyboardKey.arrowRight;
+    final list = Scrollable.of(context, axis: Axis.vertical);
+    final from = node.rect.center;
+    final distance = page ? list.position.viewportDimension : 0.0;
+    FocusNode? best;
+    var score = double.infinity;
+    // Use only laid-out cells from this grid. A page moves the focus too,
+    // preferring the original column even across a partially filled last row.
+    for (final candidate in node.nearestScope!.traversalDescendants) {
+      if (candidate.context?.findAncestorWidgetOfExactType<SliverGrid>() !=
+          grid) {
+        continue;
+      }
+      final delta = candidate.rect.center - from;
+      final along = (page ? delta.dy : delta.dx) * (forward ? 1 : -1);
+      final across = (page ? delta.dx : delta.dy).abs();
+      if (along < 1 || (!page && across > 1)) continue;
+      final cost = (distance - along).abs() + across;
+      if (cost < score) {
+        score = cost;
+        best = candidate;
+      }
+    }
+    if (best != null) {
+      _forgetDirections(node);
+      requestTvFocus(best);
+    }
+    return KeyEventResult.handled;
+  }
 
   void _onFocus(bool focused) {
+    if (!focused) {
+      _hold?.cancel();
+      _hold = null;
+    }
     if (_focused != focused) setState(() => _focused = focused);
     widget.onFocus?.call(focused);
     if (focused && widget.television) {
       WidgetsBinding.instance.addPostFrameCallback((_) {
         if (mounted && _focused && ModalRoute.of(context)?.isCurrent != false) {
-          _ensureVisibleForTv(context);
+          revealTvControl(context);
         }
       });
-    }
-  }
-
-  /// Keeps the focused card comfortably in view in both its horizontal shelf
-  /// and the page's vertical scroll view without yanking the vertical position
-  /// while moving sideways within an already visible shelf.
-  static void _ensureVisibleForTv(BuildContext context) {
-    final renderObject = context.findRenderObject();
-    if (renderObject is! RenderBox || !renderObject.attached || !renderObject.hasSize) {
-      return;
-    }
-    const duration = Duration(milliseconds: 140);
-    final horizontal = Scrollable.maybeOf(context, axis: Axis.horizontal);
-    if (horizontal != null) {
-      final viewport = horizontal.context.findRenderObject();
-      if (viewport is RenderBox && viewport.hasSize) {
-        final boxRect =
-            renderObject.localToGlobal(Offset.zero) & renderObject.size;
-        final viewRect = viewport.localToGlobal(Offset.zero) & viewport.size;
-        if (boxRect.left < viewRect.left + 24) {
-          unawaited(
-            horizontal.position.ensureVisible(
-              renderObject,
-              alignment: 0.14,
-              duration: duration,
-              curve: Curves.easeOutCubic,
-              alignmentPolicy: ScrollPositionAlignmentPolicy.keepVisibleAtStart,
-            ),
-          );
-        } else if (boxRect.right > viewRect.right - 24) {
-          unawaited(
-            horizontal.position.ensureVisible(
-              renderObject,
-              alignment: 0.82,
-              duration: duration,
-              curve: Curves.easeOutCubic,
-              alignmentPolicy: ScrollPositionAlignmentPolicy.keepVisibleAtEnd,
-            ),
-          );
-        }
-      }
-    }
-    final vertical = Scrollable.maybeOf(context, axis: Axis.vertical);
-    if (vertical != null) {
-      final viewport = vertical.context.findRenderObject();
-      if (viewport is RenderBox && viewport.hasSize) {
-        final boxRect =
-            renderObject.localToGlobal(Offset.zero) & renderObject.size;
-        final viewRect = viewport.localToGlobal(Offset.zero) & viewport.size;
-        if (boxRect.top < viewRect.top + 28) {
-          unawaited(
-            vertical.position.ensureVisible(
-              renderObject,
-              alignment: 0.22,
-              duration: duration,
-              curve: Curves.easeOutCubic,
-              alignmentPolicy: ScrollPositionAlignmentPolicy.keepVisibleAtStart,
-            ),
-          );
-        } else if (boxRect.bottom > viewRect.bottom - 28) {
-          unawaited(
-            vertical.position.ensureVisible(
-              renderObject,
-              alignment: 0.72,
-              duration: duration,
-              curve: Curves.easeOutCubic,
-              alignmentPolicy: ScrollPositionAlignmentPolicy.keepVisibleAtEnd,
-            ),
-          );
-        }
-      }
     }
   }
 
@@ -289,7 +377,13 @@ class _FocusCardState extends State<FocusCard> {
         child: card,
       );
     }
-    return card;
+    if (!tv) return card;
+    return Focus(
+      canRequestFocus: false,
+      skipTraversal: true,
+      onKeyEvent: _remoteKey,
+      child: card,
+    );
   }
 }
 

@@ -133,6 +133,9 @@ class _ServerFormPageState extends State<ServerFormPage> {
 
   Future<void> _submit({required bool test}) async {
     if (_busy) return;
+    final focused = widget.television
+        ? FocusManager.instance.primaryFocus
+        : null;
     final address = _address.text.trim();
     final username = _username.text.trim();
     final password = _password.text;
@@ -141,6 +144,7 @@ class _ServerFormPageState extends State<ServerFormPage> {
       _notice = null;
       _failure = null;
     });
+    revealAfterLayout(focused);
     var operation = test ? '测试 Emby 连接' : '登录 Emby';
     try {
       if (address.isEmpty) {
@@ -194,7 +198,10 @@ class _ServerFormPageState extends State<ServerFormPage> {
         setState(() => _failure = failure);
       }
     } finally {
-      if (mounted && _busy) setState(() => _busy = false);
+      if (mounted && _busy) {
+        setState(() => _busy = false);
+        revealAfterLayout(focused);
+      }
     }
   }
 

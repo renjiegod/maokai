@@ -5,6 +5,9 @@ import 'package:material_ui/material_ui.dart';
 import '../storage/storage_client.dart';
 import '../storage/storage_models.dart';
 import 'theme.dart';
+import 'tv_controls.dart';
+
+export 'tv_controls.dart' show DpadTextField;
 
 /// Asks in dialogs over this page for what a share needs while it is
 /// browsed or played. The page must be in the navigator; a dialog shown
@@ -203,27 +206,4 @@ class _FolderPasswordDialogState extends State<FolderPasswordDialog> {
       ],
     );
   }
-}
-
-/// Lets the remote's up and down keys leave a one-line text field, so the
-/// buttons below it stay reachable on TV.
-class DpadTextField extends StatelessWidget {
-  const DpadTextField({super.key, required this.child});
-
-  final Widget child;
-
-  @override
-  Widget build(BuildContext context) => Shortcuts(
-    shortcuts: const {
-      SingleActivator(LogicalKeyboardKey.arrowUp): DirectionalFocusIntent(
-        TraversalDirection.up,
-        ignoreTextFields: false,
-      ),
-      SingleActivator(LogicalKeyboardKey.arrowDown): DirectionalFocusIntent(
-        TraversalDirection.down,
-        ignoreTextFields: false,
-      ),
-    },
-    child: child,
-  );
 }

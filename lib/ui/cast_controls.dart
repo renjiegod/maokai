@@ -2,6 +2,8 @@ import 'package:material_ui/material_ui.dart';
 
 import '../cloud/remote.dart';
 import 'theme.dart';
+import 'tv_controls.dart';
+import 'widgets.dart' show TvDisplayScope;
 
 String castStatusLabel(RemoteStatus status) => switch (status) {
   RemoteStatus.idle => '空闲',
@@ -111,18 +113,21 @@ class _CastControlsState extends State<CastControls> {
             ?widget.failure,
             const SizedBox(height: 24),
             if (active && max > 0) ...[
-              Slider(
-                value: value,
-                max: max,
-                onChanged: ready
-                    ? (next) => setState(() => _drag = next)
-                    : null,
-                onChangeEnd: ready
-                    ? (next) {
-                        setState(() => _drag = null);
-                        widget.onSeek(Duration(milliseconds: next.round()));
-                      }
-                    : null,
+              directionalSlider(
+                TvDisplayScope.isTelevision(context),
+                Slider(
+                  value: value,
+                  max: max,
+                  onChanged: ready
+                      ? (next) => setState(() => _drag = next)
+                      : null,
+                  onChangeEnd: ready
+                      ? (next) {
+                          setState(() => _drag = null);
+                          widget.onSeek(Duration(milliseconds: next.round()));
+                        }
+                      : null,
+                ),
               ),
               Padding(
                 padding: const EdgeInsets.symmetric(horizontal: 24),
@@ -211,16 +216,19 @@ class _CastControlsState extends State<CastControls> {
           onPressed: () => widget.onVolume(volume == 0 ? restore : 0),
         ),
         Expanded(
-          child: Slider(
-            value: level,
-            max: 100,
-            divisions: 100,
-            semanticFormatterCallback: (value) => '播放音量 ${value.round()}%',
-            onChanged: (next) => setState(() => _volume = next),
-            onChangeEnd: (next) {
-              setState(() => _volume = null);
-              widget.onVolume(next.round());
-            },
+          child: directionalSlider(
+            TvDisplayScope.isTelevision(context),
+            Slider(
+              value: level,
+              max: 100,
+              divisions: 100,
+              semanticFormatterCallback: (value) => '播放音量 ${value.round()}%',
+              onChanged: (next) => setState(() => _volume = next),
+              onChangeEnd: (next) {
+                setState(() => _volume = null);
+                widget.onVolume(next.round());
+              },
+            ),
           ),
         ),
         SizedBox(

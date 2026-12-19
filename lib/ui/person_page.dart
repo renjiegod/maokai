@@ -9,6 +9,7 @@ import 'favorite_button.dart';
 import 'library_views.dart';
 import 'navigation.dart';
 import 'theme.dart';
+import 'tv_controls.dart';
 import 'widgets.dart';
 
 /// An actor's or director's biography and filmography on this server.
@@ -195,24 +196,27 @@ class _PersonPageState extends State<PersonPage> {
       const SizedBox(height: 10),
       ConstrainedBox(
         constraints: const BoxConstraints(maxWidth: 420),
-        child: TextField(
-          controller: _filter,
-          textInputAction: TextInputAction.search,
-          onChanged: _changeFilter,
-          onSubmitted: _applyFilter,
-          decoration: InputDecoration(
-            labelText: '在作品中筛选',
-            prefixIcon: const Icon(Icons.search_rounded),
-            suffixIcon: _filter.text.isEmpty
-                ? null
-                : IconButton(
-                    tooltip: '清空筛选',
-                    onPressed: () {
-                      _filter.clear();
-                      _applyFilter('');
-                    },
-                    icon: const Icon(Icons.close_rounded),
-                  ),
+        child: DpadTextField.tv(
+          enabled: _scope.television,
+          child: TextField(
+            controller: _filter,
+            textInputAction: TextInputAction.search,
+            onChanged: _changeFilter,
+            onSubmitted: _applyFilter,
+            decoration: InputDecoration(
+              labelText: '在作品中筛选',
+              prefixIcon: const Icon(Icons.search_rounded),
+              suffixIcon: _filter.text.isEmpty
+                  ? null
+                  : IconButton(
+                      tooltip: '清空筛选',
+                      onPressed: () {
+                        _filter.clear();
+                        _applyFilter('');
+                      },
+                      icon: const Icon(Icons.close_rounded),
+                    ),
+            ),
           ),
         ),
       ),
@@ -282,6 +286,7 @@ class _PersonPageState extends State<PersonPage> {
                     const SizedBox(height: 10),
                     ExpandableText(
                       person.overview!,
+                      television: television,
                       maxLines: wide ? 5 : 4,
                       style: TextStyle(
                         height: 1.6,

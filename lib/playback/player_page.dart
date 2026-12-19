@@ -1076,8 +1076,10 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
           builder: (context, _) => AlertDialog(
             title: const Text('播放信息'),
             content: Text(_playbackInfoLines().join('\n')),
+            scrollable: true,
             actions: [
               TextButton(
+                autofocus: _tv,
                 onPressed: () => Navigator.pop(context),
                 child: const Text('关闭'),
               ),

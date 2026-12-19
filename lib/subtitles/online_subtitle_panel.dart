@@ -3,6 +3,7 @@ import 'dart:async';
 import 'package:material_ui/material_ui.dart';
 
 import '../playback/player_panels.dart';
+import '../ui/tv_controls.dart';
 import 'online_subtitle_session.dart';
 import 'online_subtitles.dart';
 import 'subtitle_library.dart';
@@ -73,16 +74,19 @@ class _OnlineSubtitlePanelState extends State<OnlineSubtitlePanel> {
               child: Row(
                 children: [
                   Expanded(
-                    child: TextField(
-                      controller: _keyword,
-                      textInputAction: TextInputAction.search,
-                      onChanged: _session.setKeyword,
-                      onSubmitted: (_) => _search(),
-                      decoration: InputDecoration(
-                        isDense: true,
-                        hintText: '搜索关键词',
-                        border: OutlineInputBorder(
-                          borderRadius: BorderRadius.circular(12),
+                    child: DpadTextField.tv(
+                      enabled: widget.television,
+                      child: TextField(
+                        controller: _keyword,
+                        textInputAction: TextInputAction.search,
+                        onChanged: _session.setKeyword,
+                        onSubmitted: (_) => _search(),
+                        decoration: InputDecoration(
+                          isDense: true,
+                          hintText: '搜索关键词',
+                          border: OutlineInputBorder(
+                            borderRadius: BorderRadius.circular(12),
+                          ),
                         ),
                       ),
                     ),
