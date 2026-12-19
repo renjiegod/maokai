@@ -174,7 +174,9 @@ class _ServerFormPageState extends State<ServerFormPage> {
       if (account != null) {
         operation = '保存并切换 Emby 线路';
         await widget.controller.store.saveRoute(account, server);
-        await widget.controller.select(account.withRoute(server.route));
+        await widget.controller.selectManualRoute(
+          account.withRoute(server.route),
+        );
       } else {
         await widget.controller.signIn(
           server,

@@ -13,6 +13,9 @@ import '../danmaku/danmaku_panel.dart';
 import '../danmaku/danmaku_session.dart';
 import '../dlna/dlna_receiver_session.dart';
 import '../emby/emby.dart';
+import '../emby/uhd_account.dart';
+import '../emby/uhd_usage.dart';
+import '../ui/uhd_usage_view.dart';
 import '../subtitles/online_subtitle_panel.dart';
 import '../subtitles/online_subtitle_session.dart';
 import '../subtitles/subtitle_style_panel.dart';
@@ -247,6 +250,8 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
       queue: widget.queue,
       autoplay: widget.autoplay,
       autoRoute: widget.autoRoute,
+      uhdRoutes: widget.controller.uhdRoutes,
+      checkUhdBudget: _checkBudget,
       nextDismissed: widget.nextDismissed,
       originalOnly: widget.originalOnly,
       bitrate: widget.bitrate,
@@ -315,6 +320,30 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
       );
       if (_tv) _playFocus.requestFocus();
     });
+  }
+
+  Future<bool> _checkBudget(
+    EmbyAccount account,
+    UhdEstimate estimate,
+    UhdQuota quota,
+    bool Function() current,
+  ) async {
+    if (!mounted || !current()) return false;
+    final proceed = await checkUhdUsage(
+      context,
+      widget.controller,
+      account,
+      estimate,
+      current: current,
+      preloaded: quota,
+    );
+    if (!proceed &&
+        mounted &&
+        current() &&
+        ModalRoute.of(context)?.isCurrent == true) {
+      Navigator.of(context).pop();
+    }
+    return proceed;
   }
 
   PlayerEngine _createDecoder(DecoderRecoveryMode? mode) => switch (mode) {
@@ -800,6 +829,24 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
       final item = _player.item.id;
       final target = await _external.choose(context);
       if (!mounted || target == null || item != _player.item.id) return;
+      if (supportsUhdAccount(_player.account.route.baseUri)) {
+        final estimate = UhdEstimate.media(
+          _player.item,
+          source: _player.plan?.source,
+          sourceId: _player.externalSourceId,
+          startTicks: toTicks(_player.position),
+        );
+        if (!await checkUhdUsage(
+              context,
+              widget.controller,
+              _player.account,
+              estimate,
+            ) ||
+            !mounted ||
+            item != _player.item.id) {
+          return;
+        }
+      }
       if (!await _player.openExternal(_external, target)) {
         message = '无法启动所选播放器。';
       }
@@ -914,7 +961,9 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
       final wasAutomatic = _player.autoRoute;
       _player.setAutoRoute(false);
       try {
-        await widget.controller.select(_player.account.withRoute(route));
+        await widget.controller.selectManualRoute(
+          _player.account.withRoute(route),
+        );
       } catch (_) {
         if (mounted) _player.setAutoRoute(wasAutomatic);
         rethrow;
@@ -1010,6 +1059,9 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
       if (plan?.reason case final String reason)
         if (RegExp(r'^[a-zA-Z0-9 _,]+$').hasMatch(reason)) '转码原因  $reason',
       if (_hasEmbySession) '线路  ${connectionRouteLabel(_player.account.route)}',
+      if (_player.direct == null &&
+          supportsUhdAccount(_player.account.route.baseUri))
+        'UHDNow  ${_player.account.route.baseUri.host}',
     ];
   }
 
@@ -1452,7 +1504,9 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
                           _player.originalMediaFailure,
                         );
               final next = _shownNext;
-              final progressMessage = _player.checkingRoutes
+              final progressMessage = _player.choosingInitial
+                  ? '正在选择 UHDNow 线路'
+                  : _player.checkingRoutes
                   ? '正在检测备用线路'
                   : _player.switchingAutomatically
                   ? '正在自动切换线路'
@@ -1618,6 +1672,21 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
                                     failure.message,
                                     textAlign: TextAlign.center,
                                   ),
+                                  if (_player.direct == null &&
+                                      supportsUhdAccount(
+                                        _player.account.route.baseUri,
+                                      ) &&
+                                      !const {
+                                        'decode',
+                                        'unsupported_format',
+                                        'engine_unresponsive',
+                                      }.contains(failure.code))
+                                    UhdFailureHint(
+                                      key: ObjectKey(failure),
+                                      controller: widget.controller,
+                                      account: _player.account,
+                                      failure: failure,
+                                    ),
                                   const SizedBox(height: 12),
                                   ControlRow(
                                     acrossLines: true,
@@ -1632,6 +1701,14 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
                                           onPressed: _player.retry,
                                           child: const Text('重试'),
                                         ),
+                                        if (_player.direct == null &&
+                                            supportsUhdAccount(
+                                              _player.account.route.baseUri,
+                                            ))
+                                          OutlinedButton(
+                                            onPressed: _chooseRoute,
+                                            child: const Text('切换线路'),
+                                          ),
                                         if (_softwareRetryOffered)
                                           OutlinedButton(
                                             focusNode: _softwareRetryFocus,

@@ -179,6 +179,15 @@ class _UhdApi extends FixtureApi {
 class _UhdStore extends FixtureStore {
   _UhdStore(EmbyRoute route) : super(savedRoutes: [route]);
 
+  bool enabled = false;
+  @override
+  Future<bool> uhdAutoRoute(EmbyAccount account) async => enabled;
+
+  @override
+  Future<void> setUhdAutoRoute(EmbyAccount account, bool value) async {
+    enabled = value;
+  }
+
   @override
   Future<void> saveRoute(EmbyAccount account, EmbyServer server) async {
     expect(server.id, account.serverId);
@@ -210,6 +219,8 @@ void main() {
         ),
       );
       await tester.pumpAndSettle();
+      expect(find.text('UHD 热榜'), findsOneWidget);
+      expect(find.text('追剧日历'), findsOneWidget);
       await tester.tap(find.text('设置'));
       await tester.pumpAndSettle();
       expect(find.text('UHDNow 流量与套餐'), findsOneWidget);
@@ -226,6 +237,12 @@ void main() {
       expect(api.testedAddress, 'https://v1.uhdgo.com/emby/');
       expect(api.testedProxy, same(route.proxy));
       expect(store.savedRoutes, hasLength(2));
+      final toggle = find.text('UHDNow 起播自动选线');
+      await tester.ensureVisible(toggle);
+      await tester.pumpAndSettle();
+      await tester.tap(toggle);
+      await tester.pumpAndSettle();
+      expect(store.enabled, isTrue);
       expect(controller.account, same(account));
       await tester.pump(const Duration(seconds: 6));
       await tester.pumpAndSettle();

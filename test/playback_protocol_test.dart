@@ -15,6 +15,7 @@ import 'package:maokai/playback/playback_plan.dart';
 import 'package:maokai/playback/player_engine.dart';
 import 'package:maokai/playback/player_page.dart';
 import 'package:maokai/playback/session_reporter.dart';
+import 'package:maokai/playback/uhd_routes.dart';
 import 'package:maokai/ui/app_controller.dart';
 import 'package:material_ui/material_ui.dart';
 
@@ -212,6 +213,123 @@ void main() {
     final global = EmbyRoute(baseUri: Uri.parse('https://v1.uhdnow.com/emby/'));
     final independent = EmbyRoute(
       baseUri: Uri.parse('https://v1.uhdgo.com/emby/'),
+    );
+
+    testWidgets(
+      'UHD startup chooses a verified fast route, learns failures and expires them',
+      (tester) async {
+        final who = account.withRoute(smart);
+        final policy = UhdRoutes(clock: tester.binding.clock.now);
+        api = _RouteApi()
+          ..wrong = independent
+          ..delays[smart] = const Duration(milliseconds: 450);
+        store = _RouteStore([
+          smart,
+          global,
+          independent,
+          alternateRoute,
+          global,
+        ]);
+        addTearDown(api.close);
+        Future<EmbyRoute?> pick() =>
+            policy.preferred(who, store, api, globalProxy, CancelToken());
+        expect(await pick(), isNull);
+        expect(api.measured, isEmpty);
+        store.automatic = true;
+        expect(await pick(), same(global));
+        expect(api.measured, [smart, global, independent]);
+        policy.record(who, global, firstFrameMs: 5200);
+        expect(await pick(), isNull);
+        policy.record(who, global, firstFrameMs: 400);
+        expect(await pick(), same(global));
+        policy.record(who, global);
+        expect(await pick(), isNull);
+        await tester.pump(const Duration(minutes: 16));
+        expect(await pick(), same(global));
+        api.delays[smart] = const Duration(milliseconds: 40);
+        expect(await pick(), isNull);
+        api.block = Completer<void>();
+        final pending = pick();
+        await tester.pump(const Duration(milliseconds: 1500));
+        expect(await pending, isNull);
+        expect(api.token!.isCancelled, isTrue);
+        api.block!.complete();
+      },
+    );
+
+    testWidgets(
+      'startup selection stays local, budget checks the negotiated source before opening',
+      (tester) async {
+        engine = _Engine();
+        store = _RouteStore([smart, global])..automatic = true;
+        api = _RouteApi()..delays[smart] = const Duration(milliseconds: 500);
+        final checked = <String>[];
+        player = PlaybackController(
+          api: api,
+          store: store,
+          account: account.withRoute(smart),
+          engine: engine,
+          item: movie,
+          queue: const [],
+          originalOnly: true,
+          bitrate: null,
+          uhdRoutes: UhdRoutes(),
+          checkUhdBudget: (who, estimate, quota, current) async {
+            expect(current(), isTrue);
+            expect(who.route, same(global));
+            expect(estimate.bytes, 3456);
+            expect(engine.opens, isEmpty);
+            checked.add(player.item.id);
+            return true;
+          },
+        );
+        addTearDown(() {
+          player.dispose();
+          api.close();
+        });
+        await player.begin(resume: false);
+        expect(checked, [movie.id]);
+        expect(engine.opens.single.route, same(global));
+        expect(store.selected, isNull);
+        await player.retry();
+        expect(checked, [movie.id]);
+        await finish(tester);
+      },
+    );
+
+    testWidgets(
+      'manual playback bypasses automatic probes and declined budget never opens media',
+      (tester) async {
+        engine = _Engine();
+        store = _RouteStore([smart, global])..automatic = true;
+        api = _RouteApi();
+        var checked = false;
+        player = PlaybackController(
+          api: api,
+          store: store,
+          account: account.withRoute(smart),
+          engine: engine,
+          item: movie,
+          queue: const [],
+          originalOnly: true,
+          bitrate: null,
+          autoRoute: false,
+          uhdRoutes: UhdRoutes(),
+          checkUhdBudget: (who, estimate, quota, current) async {
+            checked = true;
+            return false;
+          },
+        );
+        addTearDown(() {
+          player.dispose();
+          api.close();
+        });
+        await player.begin(resume: false);
+        expect(api.measured, isEmpty);
+        expect(checked, isTrue);
+        expect(engine.opens, isEmpty);
+        await finish(tester);
+      },
     );
 
     testWidgets(
@@ -1049,7 +1167,7 @@ class _Transport implements EmbyTransport {
             jsonEncode({
               'PlaySessionId': 'fixture-session',
               'MediaSources': [
-                {'Id': original.id, 'SupportsDirectPlay': true},
+                {'Id': original.id, 'SupportsDirectPlay': true, 'Size': 3456},
               ],
             }),
           ),
@@ -1079,6 +1197,11 @@ class _RealHttpOverrides extends HttpOverrides {}
 
 class _RouteStore extends Fake implements EmbyStore {
   _RouteStore(this.savedRoutes);
+  bool automatic = false;
+  @override
+  Future<String?> uhdToken(EmbyAccount account) async => null;
+  @override
+  Future<bool> uhdAutoRoute(EmbyAccount account) async => automatic;
 
   final List<EmbyRoute> savedRoutes;
   EmbyAccount? selected;

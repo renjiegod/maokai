@@ -4,6 +4,7 @@ import 'package:url_launcher/url_launcher.dart';
 
 import '../emby/emby.dart';
 import '../emby/uhd_account.dart';
+import '../emby/uhd_usage.dart';
 import 'theme.dart';
 import 'tv_field_editor.dart';
 import 'widgets.dart';
@@ -179,7 +180,7 @@ class _UhdAccountPageState extends State<UhdAccountPage> {
                   const Text('在 UHDNow 官网用当前账号登录，在「设备」中点「登录码」，生成后 3 分钟内输入。'),
                   const SizedBox(height: 12),
                   const Text(
-                    '这里显示登录码所属账号的用量。授权可能占用一个登录设备名额，凭据只保存在本机，不影响 Emby 登录。',
+                    '授权后可查看热榜和日历，播放、下载和排障时也会查询该账号的用量。凭据只保存在本机，可能占用一个登录设备名额。',
                     style: TextStyle(color: MaokaiColors.muted),
                   ),
                   const SizedBox(height: 18),
@@ -221,11 +222,6 @@ class _UhdAccountPageState extends State<UhdAccountPage> {
       ),
     );
   }
-}
-
-String _gb(int bytes) {
-  if (bytes > 0 && bytes < 0.005 * (1 << 30)) return '< 0.01 GB';
-  return '${(bytes / (1 << 30)).toStringAsFixed(2)} GB';
 }
 
 String _time(DateTime value) => value.toString().substring(0, 16);
@@ -275,7 +271,7 @@ class _Overview extends StatelessWidget {
                   ? '不限流量'
                   : remaining == null
                   ? '剩余流量暂不可用'
-                  : '剩余 ${_gb(remaining)}',
+                  : '剩余 ${uhdBytes(remaining)}',
               style: Theme.of(context).textTheme.headlineMedium
                   ?.copyWith(color: accent),
             ),
@@ -295,10 +291,12 @@ class _Overview extends StatelessWidget {
               spacing: 16,
               runSpacing: 6,
               children: [
-                if (traffic?.used case final used?) Text('已用 ${_gb(used)}'),
-                if (snapshot.limit case final total?) Text('总量 ${_gb(total)}'),
+                if (traffic?.used case final used?)
+                  Text('已用 ${uhdBytes(used)}'),
+                if (snapshot.limit case final total?)
+                  Text('总量 ${uhdBytes(total)}'),
                 if (!snapshot.unlimited && (traffic?.extra ?? 0) > 0)
-                  Text('含额外流量 ${_gb(traffic!.extra!)}'),
+                  Text('含额外流量 ${uhdBytes(traffic!.extra!)}'),
               ],
             ),
             if (low) ...[

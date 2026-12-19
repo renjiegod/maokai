@@ -438,6 +438,45 @@ void main() {
     await harness.close(tester);
   });
 
+  testWidgets(
+    'UHD season budget counts only missing episodes and waits for confirmation',
+    (tester) async {
+      final harness = _Harness(_Transport());
+      await harness.save([_task(_episode(1, '第一集'))]);
+      final uhd = _home.withRoute(
+        EmbyRoute(baseUri: Uri.parse('https://smart.uhdnow.com/emby/')),
+      );
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: SeasonDownloadButton(
+              controller: harness.controller,
+              account: uhd,
+              episodes: [
+                for (int i = 1; i <= 3; i++)
+                  EmbyItem.fromJson(_episode(i, '第$i集')),
+              ],
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('下载本季'));
+      await tester.pumpAndSettle();
+      expect(find.text('下载本季 · 2 集'), findsOneWidget);
+      expect(find.text('预计约 2.00 GB'), findsOneWidget);
+      await tester.tap(find.text('取消'));
+      await tester.pumpAndSettle();
+      expect(harness.repository.rows, hasLength(1));
+      await tester.tap(find.text('下载本季'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('继续下载'));
+      await tester.pumpAndSettle();
+      expect(harness.repository.rows, hasLength(3));
+      await harness.close(tester);
+    },
+  );
+
   testWidgets('a series page downloads the episodes of the season', (
     tester,
   ) async {
@@ -570,6 +609,8 @@ class _Transport implements EmbyTransport {
 }
 
 class _Store extends Fake implements EmbyStore {
+  @override
+  Future<String?> uhdToken(EmbyAccount account) async => null;
   @override
   Future<int?> resumePoint(EmbyAccount account, String itemId) async => null;
 

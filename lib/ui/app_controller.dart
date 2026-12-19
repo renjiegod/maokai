@@ -10,10 +10,12 @@ import '../diagnostics.dart';
 import '../downloads/download_manager.dart';
 import '../downloads/download_repository.dart';
 import '../emby/emby.dart';
+import '../emby/uhd_account.dart';
 import '../metadata/ratings.dart';
 import '../network/global_proxy.dart';
 import '../playback/decoder_recovery.dart';
 import '../playback/engine_factory.dart';
+import '../playback/uhd_routes.dart';
 import 'admin_access.dart';
 import 'client_preferences.dart';
 
@@ -58,6 +60,7 @@ class AppController extends ChangeNotifier {
 
   final EmbyApi api;
   final EmbyStore store;
+  final uhdRoutes = UhdRoutes();
 
   /// Search history and library sort choices kept on this device.
   final ClientPreferences preferences;
@@ -161,6 +164,13 @@ class AppController extends ChangeNotifier {
     await _activate(authenticated);
   }
 
+  Future<void> selectManualRoute(EmbyAccount selected) async {
+    if (supportsUhdAccount(selected.route.baseUri)) {
+      await store.setUhdAutoRoute(selected, false);
+    }
+    await select(selected);
+  }
+
   Future<void> select(EmbyAccount selected, {String? expectedRoute}) async {
     if (expectedRoute == null) {
       await store.setActive(selected);
@@ -202,6 +212,7 @@ class AppController extends ChangeNotifier {
       }
     }
     await store.removeAccount(selected);
+    uhdRoutes.forget(selected);
     accounts = await store.accounts();
     account = await store.activeAccount();
     if (account == null && accounts.isNotEmpty) {

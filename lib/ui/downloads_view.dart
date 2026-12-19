@@ -8,11 +8,14 @@ import '../downloads/download_manager.dart';
 import '../downloads/download_models.dart';
 import '../downloads/offline_playback.dart';
 import '../emby/emby.dart';
+import '../emby/uhd_account.dart';
+import '../emby/uhd_usage.dart';
 import 'app_controller.dart';
 import 'episode_pages.dart';
 import 'media_detail.dart' show openPlayer;
 import 'media_widgets.dart' show episodeLabel;
 import 'theme.dart';
+import 'uhd_usage_view.dart';
 import 'widgets.dart';
 
 String formatBytes(num bytes) {
@@ -161,9 +164,7 @@ class _DownloadsEntryState extends ConsumerState<DownloadsEntry> {
         return LibraryShortcutCard(
           icon: Icons.download_for_offline_rounded,
           title: '已下载',
-          subtitle: summary.isEmpty
-              ? '下载影片后，没有网络也能观看'
-              : summary.join(' · '),
+          subtitle: summary.isEmpty ? '下载影片后，没有网络也能观看' : summary.join(' · '),
           television: widget.television,
           onTap: () => Navigator.of(context).push<void>(
             MaterialPageRoute(
@@ -880,15 +881,24 @@ class _DownloadButtonState extends State<DownloadButton> {
     if (_busy) return;
     if (task == null) {
       setState(() => _busy = true);
-      await _attempt(
-        context,
-        '添加下载',
-        () => _downloads.enqueue(
-          widget.account,
-          widget.item,
-          mediaSourceId: widget.mediaSourceId,
-        ),
-      );
+      await _attempt(context, '添加下载', () async {
+        final account = widget.account;
+        final item = widget.item;
+        final sourceId = widget.mediaSourceId;
+        if (supportsUhdAccount(account.route.baseUri) &&
+            !await checkUhdUsage(
+              context,
+              widget.controller,
+              account,
+              UhdEstimate.media(item, sourceId: sourceId),
+              download: true,
+            )) {
+          return;
+        }
+        if (mounted) {
+          await _downloads.enqueue(account, item, mediaSourceId: sourceId);
+        }
+      });
       if (mounted) setState(() => _busy = false);
       return;
     }
@@ -1023,10 +1033,28 @@ class _SeasonDownloadButtonState extends State<SeasonDownloadButton> {
   Future<void> _download() async {
     setState(() => _busy = true);
     await _attempt(context, '下载本季', () async {
-      final added = await _downloads.enqueueAll(
-        widget.account,
-        widget.episodes,
-      );
+      final account = widget.account;
+      final episodes = widget.episodes;
+      if (supportsUhdAccount(account.route.baseUri)) {
+        await _downloads.load();
+        if (!mounted) return;
+        final estimate = UhdEstimate.season(
+          episodes,
+          (id) => _downloads.task(account.key, id) != null,
+        );
+        if (!await checkUhdUsage(
+              context,
+              widget.controller,
+              account,
+              estimate,
+              download: true,
+              season: true,
+            ) ||
+            !mounted) {
+          return;
+        }
+      }
+      final added = await _downloads.enqueueAll(account, episodes);
       if (mounted) showMessage(context, '已将 $added 集加入下载');
     });
     if (mounted) setState(() => _busy = false);

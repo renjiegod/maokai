@@ -6,6 +6,7 @@ import '../network/global_proxy.dart';
 import 'models.dart';
 import 'transport.dart';
 import 'uhd.dart';
+import 'uhd_library.dart';
 
 bool supportsUhdAccount(Uri base) =>
     isUhdRoute(base) && !base.hasQuery && !base.hasFragment;
@@ -103,6 +104,7 @@ class UhdAccountClient {
     String? token,
     String? code,
     bool logout = false,
+    Map<String, String>? query,
   }) async {
     if (!supportsUhdAccount(route.baseUri)) {
       throw const UhdFailure('请先选择 UHDNow 官方线路。');
@@ -112,7 +114,7 @@ class UhdAccountClient {
     try {
       final response = await _transport.send(
         globalProxy.routeFor(target),
-        base.resolve(path),
+        base.resolve(path).replace(queryParameters: query),
         method: code != null || logout ? 'POST' : 'GET',
         headers: {
           'Accept': 'application/json',
@@ -166,6 +168,60 @@ class UhdAccountClient {
 
   Future<void> logout(EmbyRoute route, String token) async {
     await _request(route, 'logout', token: token, logout: true);
+  }
+
+  /// Use the same anonymous image origin as Emby artwork. No Stream
+  /// session, Emby headers or redirect following for catalog images.
+  Future<Uint8List?> poster(EmbyRoute route, String address) async {
+    if (!supportsUhdAccount(route.baseUri)) return null;
+    final parsed = Uri.tryParse(address);
+    if (parsed == null) return null;
+    final uri = route.baseUri.resolveUri(parsed);
+    if (!isUhdArtworkRedirect(route.baseUri, uri)) return null;
+    final imageRoute = EmbyRoute(
+      baseUri: route.baseUri.resolve('/img/i/'),
+      proxy: route.proxy,
+    );
+    final result = await _transport.send(
+      globalProxy.routeFor(imageRoute),
+      uri,
+      method: 'GET',
+      headers: {
+        'Accept': 'image/*',
+        'User-Agent': 'Maokai/$_version (${Platform.operatingSystem})',
+      },
+    );
+    return result.statusCode == 200 && result.body.length <= 2 * 1024 * 1024
+        ? result.body
+        : null;
+  }
+
+  Future<List<UhdTitle>> library(
+    EmbyRoute route,
+    String token, {
+    required bool anime,
+    required bool movies,
+    int? weekday,
+  }) async {
+    if (weekday != null && (weekday < 1 || weekday > 7)) {
+      throw const UhdFailure('无效的星期。');
+    }
+    final data = await _request(
+      route,
+      weekday == null ? 'library/hot' : 'library/calendar/items',
+      token: token,
+      query: {
+        'mode': anime ? 'anime' : 'normal',
+        if (weekday != null)
+          'weekday': '$weekday'
+        else ...{
+          'type': movies ? 'movie' : 'tv',
+          'limit': '50',
+        },
+      },
+    );
+    if (data['items'] is! List) throw const UhdFailure('无法读取 UHDNow 片单。');
+    return UhdTitle.parse(data['items'], calendar: weekday != null);
   }
 
   Future<UhdSnapshot> fetch(EmbyRoute route, String token) async {

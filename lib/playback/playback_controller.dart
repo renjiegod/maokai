@@ -8,6 +8,8 @@ import 'package:flutter/foundation.dart';
 import '../diagnostics.dart';
 import '../emby/emby.dart';
 import '../emby/uhd.dart';
+import '../emby/uhd_account.dart';
+import '../emby/uhd_usage.dart';
 import '../network/global_proxy.dart';
 import 'decoder_recovery.dart';
 import 'direct_media.dart';
@@ -18,6 +20,7 @@ import 'player_engine.dart';
 import 'session_reporter.dart';
 import 'sleep_timer.dart';
 import 'subtitle_cues.dart';
+import 'uhd_routes.dart';
 
 class PlaybackController extends ChangeNotifier {
   PlaybackController({
@@ -38,6 +41,8 @@ class PlaybackController extends ChangeNotifier {
     this._originalRetryItemId,
     this._originalRetryCode = 'mpv_software_decode',
     this.decoderMemory,
+    this.uhdRoutes,
+    this.checkUhdBudget,
     this.createDecoder,
     this.onDecoderChanged,
   }) : _engine = engine,
@@ -65,6 +70,17 @@ class PlaybackController extends ChangeNotifier {
   PlayerEngine get engine => _engine;
   final List<EmbyItem> queue;
   final DecoderMemory? decoderMemory;
+  final UhdRoutes? uhdRoutes;
+  final Future<bool> Function(
+    EmbyAccount,
+    UhdEstimate,
+    UhdQuota,
+    bool Function(),
+  )?
+  checkUhdBudget;
+  (String, String, DeliveryMode)? _budgetChecked;
+  bool _choosingInitial = false;
+  bool get choosingInitial => _choosingInitial;
   final PlayerEngine Function(DecoderRecoveryMode?)? createDecoder;
   final void Function(PlayerEngine)? onDecoderChanged;
   final DateTime Function() _clock;
@@ -409,6 +425,26 @@ class PlaybackController extends ChangeNotifier {
     String? sourceId,
     Duration? start,
   }) async {
+    if (_autoRoute &&
+        direct == null &&
+        uhdRoutes != null &&
+        supportsUhdAccount(account.route.baseUri)) {
+      final generation = _generation;
+      final probe = _routeProbe = CancelToken();
+      _choosingInitial = true;
+      _update();
+      final best = await uhdRoutes!.preferred(
+        account,
+        store,
+        api,
+        _proxy,
+        probe,
+      );
+      _choosingInitial = false;
+      if (identical(probe, _routeProbe)) _routeProbe = null;
+      if (!_current(generation)) return;
+      if (_autoRoute && best != null) _account = account.withRoute(best);
+    }
     if (start != null) {
       await _load(item, start, sourceId: sourceId);
       return;
@@ -526,6 +562,7 @@ class PlaybackController extends ChangeNotifier {
       itemId: item.id,
       plan: plan,
       uhdGatewayRejected: reason == 'external_resource_auth',
+      uhdRoutes: uhdRoutes,
       account: account,
       store: store,
       api: api,
@@ -546,6 +583,7 @@ class PlaybackController extends ChangeNotifier {
       }
       return;
     }
+    uhdRoutes?.record(account, _proxy.routeFor(account.route));
     _routes.markFailed(_proxy.routeFor(account.route));
     _playbackEvent(
       'playback_route_switch',
@@ -850,6 +888,15 @@ class PlaybackController extends ChangeNotifier {
         final PlaybackPlan negotiated;
         if (media == null) {
           stage = 'playback_info';
+          // Fetch the optional allowance alongside negotiation. Do not time
+          // a user's decision as part of first-frame performance.
+          final quota =
+              checkUhdBudget != null &&
+                  !retainRetry &&
+                  !anchored &&
+                  supportsUhdAccount(attemptAccount.route.baseUri)
+              ? readUhdQuota(api, store, attemptAccount)
+              : null;
           final info = await api.playbackInfo(
             attemptAccount,
             entry.id,
@@ -925,6 +972,40 @@ class PlaybackController extends ChangeNotifier {
           }
           if (anchored && !negotiated.hls) {
             throw const EmbyException(EmbyErrorKind.server, '当前片源不支持服务端跳转。');
+          }
+          final budgetKey = (entry.id, negotiated.source.id, negotiated.mode);
+          if (quota != null && _budgetChecked != budgetKey) {
+            _startupWatch.stop();
+            final estimate = UhdEstimate.media(
+              entry,
+              source: negotiated.source,
+              startTicks: toTicks(start),
+              transcode: negotiated.mode == DeliveryMode.transcode,
+              bitrate: bitrate,
+            );
+            final allowance = await quota;
+            final proceed =
+                _current(generation) &&
+                await checkUhdBudget!(
+                  attemptAccount,
+                  estimate,
+                  allowance,
+                  () => _current(generation),
+                );
+            if (!_current(generation) || !proceed) {
+              if (info.playSessionId case final idToStop?) {
+                api
+                    .stopEncodings(attemptAccount, idToStop, diagnosticId: id)
+                    .ignore();
+              }
+              if (_current(generation)) {
+                loading = false;
+                _update();
+              }
+              return;
+            }
+            _budgetChecked = budgetKey;
+            _startupWatch.start();
           }
           sources = {
             for (final source in entry.mediaSources) source.id: source,
@@ -1101,6 +1182,13 @@ class PlaybackController extends ChangeNotifier {
       if (!_hasMotion && next.firstFrame) {
         _startupWatch.stop();
         firstFrameMilliseconds = _startupWatch.elapsedMilliseconds;
+        if (direct == null) {
+          uhdRoutes?.record(
+            account,
+            _proxy.routeFor(account.route),
+            firstFrameMs: firstFrameMilliseconds,
+          );
+        }
         _playbackEvent(
           'playback_first_frame',
           context: {'stage': 'first_frame'},
@@ -1591,6 +1679,9 @@ class PlaybackController extends ChangeNotifier {
 
   void _showError(AppDiagnostic failure) {
     _cancelRouteCheck();
+    if (direct == null && _routeFailure(failure)) {
+      uhdRoutes?.record(account, _proxy.routeFor(account.route));
+    }
     error = failure;
     loading = false;
     _startup?.cancel();

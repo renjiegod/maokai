@@ -5,6 +5,8 @@ import 'package:dio/dio.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../emby/emby.dart';
+import '../emby/uhd_account.dart';
+import '../emby/uhd_usage.dart';
 import '../metadata/ratings.dart';
 import '../network/global_proxy.dart';
 import '../playback/direct_media.dart';
@@ -25,6 +27,7 @@ import 'navigation.dart';
 import 'playlists_view.dart';
 import 'stills_view.dart';
 import 'theme.dart';
+import 'uhd_usage_view.dart';
 import 'widgets.dart';
 
 Future<void> openPlayer(
@@ -349,6 +352,27 @@ class _MediaDetailPageState extends State<MediaDetailPage> {
       final target = await _external.choose(context);
       if (target == null || !mounted) return;
       final ticks = item.userData.positionTicks;
+      final position = item.userData.played
+          ? Duration.zero
+          : fromTicks(
+              ticks > 0 || item.id != widget.item.id
+                  ? ticks
+                  : _localResumeTicks,
+            );
+      if (supportsUhdAccount(account.route.baseUri) &&
+          !await checkUhdUsage(
+            context,
+            widget.controller,
+            account,
+            UhdEstimate.media(
+              item,
+              sourceId: sourceId,
+              startTicks: toTicks(position),
+            ),
+          )) {
+        return;
+      }
+      if (!mounted || _account.key != account.key) return;
       final opened = await _external.launch(
         target: target,
         api: _api,
@@ -356,13 +380,7 @@ class _MediaDetailPageState extends State<MediaDetailPage> {
         route: globalProxy.routeFor(account.route),
         itemId: item.id,
         sourceId: sourceId,
-        position: item.userData.played
-            ? Duration.zero
-            : fromTicks(
-                ticks > 0 || item.id != widget.item.id
-                    ? ticks
-                    : _localResumeTicks,
-              ),
+        position: position,
         stillCurrent: () => mounted && _account.key == account.key,
       );
       if (mounted && !opened) {

@@ -293,6 +293,13 @@ class EmbyStore {
         });
       });
 
+  Future<bool> uhdAutoRoute(EmbyAccount account) =>
+      _queued(() async => await _setting('uhd.auto.${account.key}') == '1');
+
+  Future<void> setUhdAutoRoute(EmbyAccount account, bool enabled) => _queued(
+    () => _setSetting('uhd.auto.${account.key}', enabled ? '1' : '0'),
+  );
+
   // Separate, device-local Stream sessions are never exported with Emby.
   Future<String?> uhdToken(EmbyAccount account) =>
       _queued(() => _secrets.read(key: 'uhd.stream.${account.key}'));
@@ -327,6 +334,10 @@ class EmbyStore {
       await _database.customStatement(
         'DELETE FROM emby_accounts WHERE server_id = ? AND user_id = ?',
         [account.serverId, account.userId],
+      );
+      await _database.customStatement(
+        'DELETE FROM app_settings WHERE entry_key = ?',
+        ['uhd.auto.${account.key}'],
       );
       if (await _setting('active_account') == account.key) {
         await _database.customStatement(

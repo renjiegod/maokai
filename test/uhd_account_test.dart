@@ -7,6 +7,12 @@ import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:maokai/emby/emby.dart';
 import 'package:maokai/emby/uhd_account.dart';
+import 'package:maokai/emby/uhd_library.dart';
+import 'package:maokai/emby/uhd_usage.dart';
+import 'package:maokai/ui/app_controller.dart';
+import 'package:maokai/ui/navigation.dart';
+import 'package:maokai/ui/uhd_library_view.dart';
+import 'package:maokai/ui/uhd_usage_view.dart';
 import 'package:maokai/ui/theme.dart';
 import 'package:maokai/ui/uhd_account_view.dart';
 import 'package:material_ui/material_ui.dart';
@@ -69,10 +75,30 @@ class _Server implements EmbyTransport {
       route: route,
     ));
     final (status, data) = switch (uri.path) {
+      '/img/i/poster/a.jpg' => (200, null),
       '/api/v1/stream/login/code' => (loginStatus, {'token': 'uhd-session'}),
       '/api/v1/stream/traffic/me' => (trafficStatus, traffic),
       '/api/v1/stream/subscriptions/me' => (subscriptionStatus, subscription),
       '/api/v1/stream/logout' => (200, null),
+      '/api/v1/stream/library/hot' ||
+      '/api/v1/stream/library/calendar/items' => (
+        200,
+        {
+          'items': [
+            {
+              'title': '远山',
+              'type': uri.queryParameters['type'] ?? 'tv',
+              'rating': 84,
+              'release_year': 2026,
+              'genres': [
+                {'name': '冒险'},
+              ],
+              'tmdb_id': 123,
+              'schedule': {'air_date': '2026-12-24', 'estimated': true},
+            },
+          ],
+        },
+      ),
       '/emby/System/Ext/ServerDomains' => (
         200,
         [
@@ -105,6 +131,9 @@ class _Server implements EmbyTransport {
 }
 
 class _LocalStore extends Fake implements EmbyStore {
+  @override
+  Future<void> close() async {}
+
   String? token;
   @override
   Future<String?> uhdToken(EmbyAccount account) async => token;
@@ -274,10 +303,15 @@ void main() {
     await store.saveAccount(account);
     final second = _account('two');
     await store.saveAccount(second);
+    expect(await store.uhdAutoRoute(account), isFalse);
+    await store.setUhdAutoRoute(account, true);
+    expect(await store.uhdAutoRoute(account), isTrue);
+    expect(await store.uhdAutoRoute(second), isFalse);
     await store.setUhdToken(account, 'private');
     expect(await store.uhdToken(second), isNull);
     await store.setUhdToken(second, 'other');
     await store.removeAccount(account);
+    expect(await store.uhdAutoRoute(account), isFalse);
     expect(await store.uhdToken(account), isNull);
     expect(await store.uhdToken(second), 'other');
     await expectLater(
@@ -352,4 +386,281 @@ void main() {
       );
     },
   );
+
+  test('budget honors the negotiated version, remaining duration and capped transcode', () {
+    const item = EmbyItem(
+      id: 'a',
+      name: 'movie',
+      type: 'Movie',
+      runtimeTicks: 100000000,
+      mediaSources: [
+        EmbyMediaSource(id: 'a', size: 2 * _gb),
+        EmbyMediaSource(id: 'b', size: 8 * _gb),
+      ],
+    );
+    expect(
+      UhdEstimate.media(item, sourceId: 'b', startTicks: 25000000).bytes,
+      6 * _gb,
+    );
+    expect(
+      UhdEstimate.media(
+        item,
+        source: const EmbyMediaSource(id: 'a'),
+        startTicks: 50000000,
+      ).bytes,
+      _gb,
+    );
+    expect(
+      UhdEstimate.media(
+        item,
+        transcode: true,
+        bitrate: 8000000,
+        startTicks: 50000000,
+      ).bytes,
+      5000000,
+    );
+    expect(UhdEstimate.media(item, transcode: true).unknown, 1);
+    expect(UhdEstimate.media(item, sourceId: 'unknown').unknown, 1);
+    final usage = UhdSnapshot(
+      UhdTraffic({'used_bytes': 94 * _gb, 'limit_bytes': 100 * _gb}),
+      null,
+    );
+    expect(
+      UhdEstimate.media(item, sourceId: 'b').warning(usage, downloading: false),
+      contains('超出剩余流量 2.00 GB'),
+    );
+    expect(
+      UhdEstimate.media(item).warning(usage, downloading: true),
+      contains('仅剩 4.00 GB'),
+    );
+    expect(UhdEstimate.media(item).warning(null, downloading: false), isNull);
+  });
+
+  test('season excludes queued, virtual and duplicate episodes, unknown sizes are explicit', () {
+    EmbyItem episode(String id, {bool virtual = false, bool unknown = false}) =>
+        EmbyItem(
+          id: id,
+          type: 'Episode',
+          name: id,
+          locationType: virtual ? 'Virtual' : null,
+          mediaSources: unknown
+              ? []
+              : [const EmbyMediaSource(id: 's', size: 2 * _gb)],
+        );
+    final result = UhdEstimate.season([
+      episode('a'),
+      episode('b'),
+      episode('b'),
+      episode('c', virtual: true),
+      episode('d', unknown: true),
+    ], (id) => id == 'a');
+    expect((result.count, result.bytes, result.unknown), (2, 2 * _gb, 1));
+    expect(result.label, contains('另有 1 集'));
+  });
+
+  test(
+    'diagnosis distinguishes subscriptions, transport and authentication',
+    () {
+      String hint(
+        String code, {
+        UhdSnapshot? data,
+        int? status,
+        bool ok = true,
+      }) => uhdDiagnosis(
+        code: code,
+        status: status,
+        snapshot: data,
+        reachable: ok,
+      );
+      expect(
+        hint(
+          'network',
+          data: UhdSnapshot(
+            null,
+            UhdSubscription({'expires_at': '2021-01-01T00:00:00Z'}),
+          ),
+        ),
+        contains('已到期'),
+      );
+      expect(
+        hint(
+          'network',
+          data: UhdSnapshot(UhdTraffic({'remaining_bytes': 0}), null),
+        ),
+        contains('用尽'),
+      );
+      expect(
+        hint(
+          'network',
+          data: UhdSnapshot(
+            UhdTraffic({
+              'display_unlimited_traffic': true,
+              'remaining_bytes': 0,
+            }),
+            null,
+          ),
+          ok: false,
+        ),
+        contains('线路未通过'),
+      );
+      expect(hint('http_403', status: 403), contains('播放权限'));
+      expect(hint('external_resource_auth', status: 401), contains('播放节点'));
+      expect(hint('http_401'), contains('Emby 登录'));
+      expect(hint('proxy_auth'), contains('代理配置'));
+      expect(hint('tls'), contains('证书'));
+    },
+  );
+
+  test(
+    'Stream discovery matches media by provider or unambiguous title and year',
+    () {
+      final title = UhdTitle.parse([
+        {'title': '远山', 'type': 'tv', 'tmdb_id': 123, 'release_year': 2026},
+      ], calendar: true).single;
+      const exact = EmbyItem(
+        id: 'e',
+        type: 'Series',
+        name: '山',
+        providerIds: {'Tmdb': '123'},
+      );
+      const other = EmbyItem(
+        id: 'o',
+        type: 'Movie',
+        name: '远山',
+        providerIds: {'Tmdb': '123'},
+      );
+      const conflict = EmbyItem(
+        id: 'c',
+        type: 'Series',
+        name: '远山',
+        productionYear: 2026,
+        providerIds: {'Tmdb': '321'},
+      );
+      const text = EmbyItem(
+        id: 't',
+        type: 'Series',
+        name: '远山',
+        productionYear: 2026,
+      );
+      expect(title.match([other, conflict]), isNull);
+      expect(title.match([text, exact]), same(exact));
+      expect(title.match([text]), same(text));
+      expect(title.match([text, text]), isNull);
+      expect(
+        UhdTitle.parse([
+          {},
+          null,
+          {'title': ' ', 'type': 'movie'},
+        ], calendar: false),
+        isEmpty,
+      );
+    },
+  );
+
+  for (final calendar in [false, true]) {
+    testWidgets(
+      'UHD library with Stream only, filters and refresh calendar=$calendar',
+      (tester) async {
+        await tester.binding.setSurfaceSize(
+          calendar ? const Size(360, 640) : const Size(960, 540),
+        );
+        addTearDown(() => tester.binding.setSurfaceSize(null));
+        final controller = AppController(api, store);
+        addTearDown(controller.dispose);
+        final scope = BrowseScope(
+          controller: controller,
+          account: account,
+          television: !calendar,
+        );
+        await tester.pumpWidget(
+          MaterialApp(
+            theme: maokaiTheme(television: !calendar),
+            home: UhdLibraryPage(scope: scope, calendar: calendar),
+          ),
+        );
+        await tester.pumpAndSettle();
+        expect(find.text('前往授权'), findsOneWidget);
+        expect(server.calls, isEmpty);
+        await store.setUhdToken(account, 'session');
+        await tester.tap(find.byTooltip('刷新'));
+        await tester.pumpAndSettle();
+        expect(find.text('远山'), findsOneWidget);
+        expect(find.text('★ 8.4'), findsOneWidget);
+        final call = server.calls.single;
+        expect(call.headers['Authorization'], 'session');
+        expect(call.headers['X-Emby-Token'], isNull);
+        expect(call.uri.queryParameters['mode'], 'normal');
+        expect(
+          call.uri.queryParameters[calendar ? 'weekday' : 'type'],
+          calendar ? DateTime.now().weekday.toString() : 'movie',
+        );
+        if (calendar) {
+          expect(find.textContaining('预计 2026-12-24'), findsOneWidget);
+          final day = DateTime.now().weekday == 1 ? 2 : 1;
+          await tester.tap(find.text(day == 2 ? '周二' : '周一'));
+          await tester.pumpAndSettle();
+          expect(server.calls.last.uri.queryParameters['weekday'], '$day');
+        } else {
+          await tester.tap(find.text('剧集'));
+          await tester.pumpAndSettle();
+          expect(server.calls.last.uri.queryParameters['type'], 'tv');
+        }
+        await tester.tap(find.text('动漫'));
+        await tester.pumpAndSettle();
+        expect(server.calls.last.uri.queryParameters['mode'], 'anime');
+      },
+    );
+  }
+
+  testWidgets('low budget defaults to cancel and can explicitly continue', (
+    tester,
+  ) async {
+    final controller = AppController(api, store);
+    addTearDown(controller.dispose);
+    await store.setUhdToken(account, 'session');
+    bool? decision;
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: Builder(
+            builder: (context) => TextButton(
+              onPressed: () async => decision = await checkUhdUsage(
+                context,
+                controller,
+                account,
+                const UhdEstimate(8 * _gb),
+              ),
+              child: const Text('play'),
+            ),
+          ),
+        ),
+      ),
+    );
+    await tester.tap(find.text('play'));
+    await tester.pumpAndSettle();
+    expect(find.textContaining('超出剩余流量 3.00 GB'), findsOneWidget);
+    await tester.sendKeyEvent(LogicalKeyboardKey.enter);
+    await tester.pumpAndSettle();
+    expect(decision, isFalse);
+    await tester.tap(find.text('play'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('继续播放'));
+    await tester.pumpAndSettle();
+    expect(decision, isTrue);
+  });
+
+  test('UHD library posters stay anonymous and strictly same-origin', () async {
+    for (final address in [
+      'https://elsewhere.test/img/i/b',
+      '/api/v1/stream/traffic/me',
+      '/img/i/a?access=secret',
+      '//v1.uhdnow.com/img/i/other',
+    ]) {
+      expect(await api.uhd.poster(route, address), isNull);
+    }
+    expect(server.calls, isEmpty);
+    expect(await api.uhd.poster(route, '/img/i/poster/a.jpg'), isNotNull);
+    final headers = server.calls.single.headers;
+    expect(headers.keys, unorderedEquals(['Accept', 'User-Agent']));
+  });
 }

@@ -7,6 +7,7 @@ import '../emby/emby.dart';
 import '../emby/uhd.dart';
 import '../network/global_proxy.dart';
 import 'playback_plan.dart';
+import 'uhd_routes.dart';
 
 /// A route that just failed to stream is a poor candidate even if its API
 /// responds quickly. Only reconsider it after a minute of stable playback.
@@ -61,7 +62,9 @@ class PlaybackRoutes {
     required String itemId,
     required PlaybackPlan? plan,
     bool uhdGatewayRejected = false,
+    UhdRoutes? uhdRoutes,
   }) async {
+    final uhd = isUhdRoute(account.route.baseUri);
     final seen = {..._failed, proxy.routeFor(account.route).key};
     final candidates = <({EmbyRoute route, Duration latency})>[];
     Future<void> measure(EmbyRoute route) async {
@@ -83,7 +86,7 @@ class PlaybackRoutes {
       if (token.isCancelled) return;
       await Future.wait([
         for (final route in saved)
-          if ((!uhdGatewayRejected || isUhdRoute(route.baseUri)) &&
+          if ((!(uhd || uhdGatewayRejected) || isUhdRoute(route.baseUri)) &&
               seen.add(proxy.routeFor(route).key))
             measure(route),
       ]);
@@ -96,7 +99,13 @@ class PlaybackRoutes {
     try {
       await bounded(probe(), const Duration(seconds: 3));
       if (token.isCancelled || candidates.isEmpty) return null;
-      candidates.sort((a, b) => a.latency.compareTo(b.latency));
+      int score(EmbyRoute route, Duration latency) =>
+          latency.inMilliseconds +
+          (uhd ? uhdRoutes?.penalty(account, proxy.routeFor(route)) ?? 0 : 0);
+      candidates.sort(
+        (a, b) =>
+            score(a.route, a.latency).compareTo(score(b.route, b.latency)),
+      );
       final first = candidates.first.route;
       if (uhdGatewayRejected) {
         // Smart and v1.uhdnow.com can both point at the same VOD node.
@@ -109,7 +118,8 @@ class PlaybackRoutes {
         return first;
       }
       // Do not start extra transcodes or sample media when there's no choice.
-      if (candidates.length == 1 ||
+      if (uhd ||
+          candidates.length == 1 ||
           plan == null ||
           plan.mode != DeliveryMode.original ||
           plan.hls) {

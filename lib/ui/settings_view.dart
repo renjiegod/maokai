@@ -296,6 +296,20 @@ class _SettingsViewState extends State<SettingsView> {
                     ? null
                     : () => _action('添加 UHDNow 线路', _importUhdRoute),
               ),
+            if (supportsUhdAccount(_account.route.baseUri))
+              FutureBuilder<bool>(
+                key: ValueKey('uhdAutoRoute.${_account.key}'),
+                future: _controller.store.uhdAutoRoute(_account),
+                builder: (context, snapshot) => SwitchListTile(
+                  contentPadding: EdgeInsets.zero,
+                  title: const Text('UHDNow 起播自动选线'),
+                  subtitle: const Text('起播时按延迟、首帧和近期卡顿选择已保存的官方线路。手动选线后关闭。'),
+                  value: snapshot.data ?? false,
+                  onChanged: (value) => _action('设置 UHDNow 自动选线', () async {
+                    await _controller.store.setUhdAutoRoute(_account, value);
+                  }),
+                ),
+              ),
             ConnectionRoutes(
               api: _controller.api,
               store: _controller.store,
@@ -305,7 +319,7 @@ class _SettingsViewState extends State<SettingsView> {
               revision: _routeRevision,
               onSelect: (route) => _action(
                 '切换 Emby 线路',
-                () => _controller.select(_account.withRoute(route)),
+                () => _controller.selectManualRoute(_account.withRoute(route)),
               ),
               onRemove: _removeRoute,
             ),

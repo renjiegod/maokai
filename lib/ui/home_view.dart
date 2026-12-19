@@ -5,6 +5,7 @@ import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../emby/emby.dart';
+import '../emby/uhd_account.dart';
 import '../home_widget/continue_watching.dart';
 import 'browse_controls.dart';
 import 'home_libraries.dart';
@@ -14,6 +15,7 @@ import 'library_views.dart';
 import 'media_widgets.dart';
 import 'navigation.dart';
 import 'theme.dart';
+import 'uhd_library_view.dart';
 import 'widgets.dart';
 
 /// Library types whose newest titles get a row on the home page.
@@ -447,6 +449,34 @@ class _HomeViewState extends State<HomeView> {
                   );
                 },
               ),
+              if (supportsUhdAccount(_account.route.baseUri))
+                Padding(
+                  padding: EdgeInsets.fromLTRB(gutter, 0, gutter, 16),
+                  child: Wrap(
+                    spacing: 12,
+                    runSpacing: 8,
+                    children: [
+                      for (final calendar in [false, true])
+                        OutlinedButton.icon(
+                          icon: Icon(
+                            calendar
+                                ? Icons.calendar_month_rounded
+                                : Icons.local_fire_department_rounded,
+                          ),
+                          label: Text(calendar ? '追剧日历' : 'UHD 热榜'),
+                          onPressed: () => Navigator.push<void>(
+                            context,
+                            MaterialPageRoute(
+                              builder: (_) => UhdLibraryPage(
+                                scope: _scope,
+                                calendar: calendar,
+                              ),
+                            ),
+                          ),
+                        ),
+                    ],
+                  ),
+                ),
               ...<Widget>[
                 _row<List<EmbyItem>>(
                   future: _resume,
