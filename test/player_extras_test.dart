@@ -250,6 +250,7 @@ Future<_Engine> _openPlayer(
   WidgetTester tester,
   PlayerExtras services, {
   _Engine? engine,
+  bool television = false,
 }) async {
   tester.view.physicalSize = const Size(1280, 720);
   tester.view.devicePixelRatio = 1;
@@ -263,6 +264,7 @@ Future<_Engine> _openPlayer(
   await tester.pumpWidget(
     MaterialApp(
       home: PlayerPage(
+        television: television,
         controller: app,
         account: account,
         item: episode(2),
@@ -515,7 +517,7 @@ void main() {
         '/api/v2/comment/780001': comments('手动', 5),
       }),
     );
-    final engine = await _openPlayer(tester, services);
+    final engine = await _openPlayer(tester, services, television: true);
     expect(find.byType(DanmakuOverlay), findsNothing);
 
     await tester.tap(find.byTooltip('开启弹幕'));
@@ -529,6 +531,17 @@ void main() {
     expect(find.byType(DanmakuPanel), findsOneWidget);
     expect(find.text('测试动画 · 第2话'), findsOneWidget);
     expect(find.text('3 条弹幕 · 自动匹配'), findsOneWidget);
+
+    // Navigate past the offset and opacity sliders without changing either.
+    final before = services.danmaku.settings;
+    for (var i = 0; i < 5; i++) {
+      await tester.sendKeyEvent(LogicalKeyboardKey.arrowDown);
+      await tester.pumpAndSettle();
+    }
+    final focusedSlider = FocusManager.instance.primaryFocus?.context
+        ?.findAncestorWidgetOfExactType<Slider>();
+    expect(focusedSlider?.value, before.fontScale);
+    expect(services.danmaku.settings.opacity, before.opacity);
 
     // The offset can be kept for the series.
     tester.widget<Slider>(find.byType(Slider).first).onChanged!(2);
@@ -545,7 +558,14 @@ void main() {
     await tester.tap(find.text('手动匹配'));
     await tester.pumpAndSettle();
     expect(find.widgetWithText(TextField, '测试动画'), findsOneWidget);
-    await tester.tap(find.byTooltip('搜索弹幕作品'));
+    await tester.sendKeyEvent(LogicalKeyboardKey.arrowLeft);
+    await tester.pumpAndSettle();
+    final field = tester.state<EditableTextState>(find.byType(EditableText));
+    expect(field.widget.focusNode.hasFocus, isTrue);
+    await tester.sendKeyEvent(LogicalKeyboardKey.arrowRight);
+    await tester.pumpAndSettle();
+    expect(field.widget.focusNode.hasFocus, isFalse);
+    await tester.sendKeyEvent(LogicalKeyboardKey.enter);
     await tester.pumpAndSettle();
     await tester.tap(find.text('测试动画 第二季'));
     await tester.pumpAndSettle();
@@ -650,6 +670,7 @@ void main() {
       tester,
       services,
       engine: _Engine(adds: true),
+      television: true,
     );
     await tester.pumpAndSettle();
 
@@ -661,6 +682,14 @@ void main() {
     expect(find.byType(OnlineSubtitlePanel), findsOneWidget);
     expect(find.widgetWithText(TextField, '测试动画 S01E02'), findsOneWidget);
     expect(find.widgetWithText(FilterChip, '测试源'), findsOneWidget);
+
+    await tester.sendKeyEvent(LogicalKeyboardKey.arrowLeft);
+    await tester.pumpAndSettle();
+    final field = tester.state<EditableTextState>(find.byType(EditableText));
+    expect(field.widget.focusNode.hasFocus, isTrue);
+    await tester.sendKeyEvent(LogicalKeyboardKey.arrowDown);
+    await tester.pumpAndSettle();
+    expect(Focus.of(tester.element(find.text('测试源'))).hasFocus, isTrue);
 
     await tester.tap(find.byTooltip('搜索字幕'));
     await tester.pumpAndSettle();

@@ -544,6 +544,7 @@ void main() {
     await tester.pumpWidget(
       MaterialApp(
         home: PlayerPage(
+          television: true,
           controller: app,
           account: account,
           item: item,
@@ -594,6 +595,16 @@ void main() {
     ]);
     expect(find.text('第二句台词'), findsOneWidget);
     expect(find.text('简体中文'), findsOneWidget);
+
+    for (var i = 0; i < 2; i++) {
+      await tester.sendKeyEvent(LogicalKeyboardKey.arrowUp);
+      await tester.pumpAndSettle();
+    }
+    final field = tester.state<EditableTextState>(find.byType(EditableText));
+    expect(field.widget.focusNode.hasFocus, isTrue);
+    await tester.sendKeyEvent(LogicalKeyboardKey.arrowDown);
+    await tester.pumpAndSettle();
+    expect(Focus.of(tester.element(find.text('第一句台词'))).hasFocus, isTrue);
 
     await tester.enterText(find.byType(TextField), '很久');
     await tester.pumpAndSettle();
@@ -813,6 +824,7 @@ void main() {
     await tester.pumpWidget(
       MaterialApp(
         home: PlayerPage(
+          television: true,
           controller: app,
           account: account,
           item: episode(1),
@@ -827,9 +839,18 @@ void main() {
     // Before live video dimensions arrive, fall back to source metadata.
     expect(find.text('4K · 原画'), findsOneWidget);
 
+    engine.events.add(
+      PlayerSnapshot(
+        generation: open.generation,
+        state: EngineState.paused,
+        firstFrame: true,
+      ),
+    );
+    await tester.pumpAndSettle();
     await tester.tap(find.text('4K · 原画'));
     await tester.pumpAndSettle();
     expect(find.text('播放信息'), findsOneWidget);
+    expect(Focus.of(tester.element(find.text('关闭'))).hasPrimaryFocus, isTrue);
     expect(find.textContaining('分辨率  4K (3840×2160)'), findsOneWidget);
     expect(find.textContaining('片源分辨率'), findsNothing);
 

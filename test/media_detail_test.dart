@@ -373,6 +373,14 @@ void main() {
     expect(api.queries.last.sortBy.first, 'ProductionYear');
     expect(api.queries.last.descending, isTrue);
 
+    await tester.sendKeyEvent(LogicalKeyboardKey.arrowUp);
+    await tester.pumpAndSettle();
+    final field = tester.state<EditableTextState>(find.byType(EditableText));
+    expect(field.widget.focusNode.hasFocus, isTrue);
+    await tester.sendKeyEvent(LogicalKeyboardKey.arrowDown);
+    await tester.pumpAndSettle();
+    expect(field.widget.focusNode.hasFocus, isFalse);
+
     await tester.tap(find.widgetWithText(ChoiceChip, '名称'));
     await tester.pumpAndSettle();
     expect(api.queries.last.sortBy, ['SortName']);
@@ -563,9 +571,20 @@ void main() {
       tester,
       const EmbyItem(id: 'series', name: '长剧', type: 'Series'),
       keepSize: true,
-      setup: (api) => api.episodeItems = [
-        for (var i = 1; i <= 41; i++) _episode('e$i', 1, i),
-      ],
+      setup: (api) {
+        api.seasonItems = [
+          for (var n = 1; n <= 8; n++)
+            EmbyItem(
+              id: 'season-$n',
+              name: '第 $n 季',
+              type: 'Season',
+              seasonNumber: n,
+            ),
+        ];
+        api.episodeItems = [
+          for (var i = 1; i <= 41; i++) _episode('e$i', 1, i),
+        ];
+      },
     );
     Future<void> key(LogicalKeyboardKey code) async {
       await tester.sendKeyEvent(code);
@@ -573,9 +592,11 @@ void main() {
     }
 
     final range = find.text('第 1–20 集');
-    await tester.ensureVisible(range);
-    Focus.of(tester.element(range)).requestFocus();
+    // The first season sits well to the left of the centered page controls.
+    Focus.of(tester.element(find.text('第 1 季'))).requestFocus();
     await tester.pumpAndSettle();
+    await key(LogicalKeyboardKey.arrowDown);
+    expect(Focus.of(tester.element(range)).hasPrimaryFocus, isTrue);
     await key(LogicalKeyboardKey.enter);
     expect(find.byType(AlertDialog), findsOneWidget);
     await key(LogicalKeyboardKey.arrowRight);

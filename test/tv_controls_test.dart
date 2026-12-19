@@ -91,6 +91,33 @@ Future<void> _page(WidgetTester t, Widget child) async {
 }
 
 void main() {
+  testWidgets('failed TV sign-in keeps Login and error details in view', (
+    tester,
+  ) async {
+    sizeView(tester, size: _screen);
+    final controller = libraryController(LibraryApi())
+      ..account = null
+      ..accounts = [];
+    await tester.pumpWidget(
+      ProviderScope(
+        overrides: [appControllerProvider.overrideWithValue(controller)],
+        child: const MaokaiApp(television: true),
+      ),
+    );
+    await tester.pumpAndSettle();
+    for (var step = 0; step < 4; step++) {
+      await tester.sendKeyEvent(LogicalKeyboardKey.arrowDown);
+      await tester.pumpAndSettle();
+    }
+    await tester.sendKeyEvent(LogicalKeyboardKey.select);
+    await tester.pumpAndSettle();
+    expect(find.text('请填写 Emby 服务器地址。'), findsOneWidget);
+    final login = Focus.of(tester.element(find.text('登录')));
+    expect(login.hasPrimaryFocus, isTrue);
+    expect(login.rect.bottom, lessThanOrEqualTo(540));
+    expect(tester.getRect(find.text('错误详情')).bottom, lessThan(540));
+  });
+
   for (final size in [const Size(854, 480), _screen, const Size(1280, 720)]) {
     testWidgets('shelves and tab re-entry keep the focus visible at $size', (
       t,

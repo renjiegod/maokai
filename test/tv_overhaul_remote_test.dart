@@ -12,6 +12,7 @@ import 'package:maokai/playback/mpv_player.dart';
 import 'package:maokai/ui/app.dart';
 import 'package:maokai/ui/app_controller.dart';
 import 'package:maokai/ui/remote_control_hub.dart';
+import 'package:maokai/ui/widgets.dart';
 import 'package:material_ui/material_ui.dart';
 
 import 'library_fakes.dart';
@@ -543,6 +544,10 @@ void main() {
       (tester) async {
         sizeView(tester, size: const Size(1280, 720));
         final api = LibraryApi()
+          ..onBrowse = ((_) => EmbyPage(
+            [fakeMovie('result', '搜索结果')],
+            total: 1,
+          ))
           ..latestByLibrary[null] = const [
             EmbyItem(id: 'm1', name: '沙丘2', type: 'Movie'),
           ];
@@ -600,6 +605,26 @@ void main() {
         await tester.pumpAndSettle();
         expect(field.controller?.text, '');
 
+        for (final direct in [true, false]) {
+          await tester.tap(find.byType(TextField));
+          await tester.pumpAndSettle();
+          await host.execute(TvRemoteCommand.tvText, {
+            'text': direct ? '电影' : '剧集',
+            'replace': true,
+            'submit': direct,
+          });
+          if (!direct) {
+            await tester.pump(const Duration(milliseconds: 500));
+            await tester.pumpAndSettle();
+            await host.execute(TvRemoteCommand.tvTextAction, {
+              'action': 'submit',
+            });
+          }
+          await tester.pumpAndSettle();
+          expect(host.screen.textInput, isFalse);
+          expect(host.screen.focused, '搜索结果');
+        }
+
         // Remote navigate to Libraries tab.
         await host.execute(TvRemoteCommand.tvNavigate, {'target': 'libraries'});
         await tester.pumpAndSettle();
@@ -615,6 +640,61 @@ void main() {
         expect(result?['applied'], 'search');
         expect(host.screen.page, 'search');
         expect(field.controller?.text, '流浪地球');
+      },
+    );
+
+    testWidgets(
+      'TV can operate another TV with arrows and OK alone',
+      (tester) async {
+        sizeView(tester, size: const Size(960, 540));
+        final controller = libraryController(LibraryApi());
+        final cloud = _StubCloudController(
+          CloudApi('http://127.0.0.1:1'),
+          controller,
+        );
+        addTearDown(cloud.dispose);
+        const device = CloudDevice(
+          id: 'tv-1',
+          name: 'TV',
+          kind: 'tv',
+          platform: 'android',
+          online: true,
+          state: RemoteState(
+            status: RemoteStatus.playing,
+            controlVersion: remoteControlVersion,
+            screen: TvScreenState(page: 'home'),
+          ),
+        );
+        await pumpLibraryApp(
+          tester, controller,
+          TvDisplayScope(
+            television: true,
+            child: Scaffold(body: RemoteControlHub(cloud: cloud, device: device)),
+          ),
+          television: true,
+        );
+        Future<void> press(LogicalKeyboardKey key) => pressKey(tester, key);
+        for (var step = 0; step < 5; step++) {
+          await press(LogicalKeyboardKey.arrowDown);
+        }
+        await press(LogicalKeyboardKey.select);
+        for (final (toCenter, direction) in [
+          (LogicalKeyboardKey.arrowDown, LogicalKeyboardKey.arrowLeft),
+          (LogicalKeyboardKey.arrowRight, LogicalKeyboardKey.arrowRight),
+          (LogicalKeyboardKey.arrowLeft, LogicalKeyboardKey.arrowDown),
+        ]) {
+          await press(toCenter);
+          expect(isFocused(find.widgetWithText(InkWell, 'OK')), isTrue);
+          await press(direction);
+          await press(LogicalKeyboardKey.select);
+        }
+        expect(
+          cloud.commands
+              .where((c) => c.command == 'tvKey')
+              .map((c) => c.args['key']),
+          ['up', 'left', 'right', 'down'],
+        );
+        await tester.pumpWidget(const SizedBox.shrink());
       },
     );
 
