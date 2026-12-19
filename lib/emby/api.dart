@@ -33,7 +33,7 @@ class EmbyApi {
 
   static const _appVersion = String.fromEnvironment(
     'APP_VERSION',
-    defaultValue: '0.30.1',
+    defaultValue: '0.31.0',
   );
   final EmbyTransport _transport;
   late final uhd = UhdAccountClient(_transport, _appVersion);
