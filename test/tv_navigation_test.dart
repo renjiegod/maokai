@@ -168,7 +168,70 @@ void configureTelevision(WidgetTester tester) {
   addTearDown(tester.view.resetPhysicalSize);
 }
 
+class _UhdApi extends FixtureApi {
+  @override
+  Future<Map<Uri, String>> uhdDomains(EmbyAccount account) async => {
+    account.route.baseUri: '已保存线路',
+    Uri.parse('https://v1.uhdgo.com/emby/'): '国际备用',
+  };
+}
+
+class _UhdStore extends FixtureStore {
+  _UhdStore(EmbyRoute route) : super(savedRoutes: [route]);
+
+  @override
+  Future<void> saveRoute(EmbyAccount account, EmbyServer server) async {
+    expect(server.id, account.serverId);
+    savedRoutes.add(server.route);
+  }
+}
+
 void main() {
+  testWidgets(
+    'UHD settings add only the selected verified line without switching',
+    (tester) async {
+      configureTelevision(tester);
+      final route = EmbyRoute(
+        baseUri: Uri.parse('https://smart.uhdnow.com/emby/'),
+        proxy: const EmbyProxy(host: 'localhost', port: 7897),
+      );
+      final account = fixtureAccount.withRoute(route);
+      final api = _UhdApi();
+      final store = _UhdStore(route);
+      final controller = fixtureController(api, store)
+        ..loading = false
+        ..account = account
+        ..accounts = [account];
+      addTearDown(controller.dispose);
+      await tester.pumpWidget(
+        ProviderScope(
+          overrides: [appControllerProvider.overrideWithValue(controller)],
+          child: const MaokaiApp(television: true),
+        ),
+      );
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('设置'));
+      await tester.pumpAndSettle();
+      expect(find.text('UHDNow 流量与套餐'), findsOneWidget);
+      final fetch = find.text('获取 UHDNow 官方线路');
+      await tester.ensureVisible(fetch);
+      await tester.pumpAndSettle();
+      await tester.tap(fetch);
+      await tester.pumpAndSettle();
+      expect(find.text('已保存线路'), findsNothing);
+      expect(find.text('国际备用'), findsOneWidget);
+      expect(api.testedAddress, isNull);
+      await tester.sendKeyEvent(LogicalKeyboardKey.select);
+      await tester.pumpAndSettle();
+      expect(api.testedAddress, 'https://v1.uhdgo.com/emby/');
+      expect(api.testedProxy, same(route.proxy));
+      expect(store.savedRoutes, hasLength(2));
+      expect(controller.account, same(account));
+      await tester.pump(const Duration(seconds: 6));
+      await tester.pumpAndSettle();
+    },
+  );
+
   testWidgets(
     'settings probes the saved routes independently and stays open after switching',
     (tester) async {
@@ -198,6 +261,8 @@ void main() {
       await tester.tap(find.text('设置'));
       await tester.pumpAndSettle();
 
+      expect(find.text('UHDNow 流量与套餐'), findsNothing);
+      expect(find.text('获取 UHDNow 官方线路'), findsNothing);
       Finder tile(String label) =>
           find.ancestor(of: find.text(label), matching: find.byType(ListTile));
       final proxyTile = tile('HTTP 代理 · 192.168.50.20:7897');

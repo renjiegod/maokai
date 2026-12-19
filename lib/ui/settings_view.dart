@@ -2,6 +2,7 @@ import 'package:material_ui/material_ui.dart';
 
 import '../danmaku/danmaku_settings_page.dart';
 import '../emby/emby.dart';
+import '../emby/uhd_account.dart';
 import '../playback/anime4k_view.dart';
 import '../playback/engine_factory.dart';
 import '../playback/seek_preview.dart';
@@ -16,6 +17,7 @@ import 'global_proxy_view.dart';
 import 'home_libraries.dart';
 import 'server_form.dart';
 import 'theme.dart';
+import 'uhd_account_view.dart';
 import 'update_view.dart';
 import 'widgets.dart';
 
@@ -119,6 +121,55 @@ class _SettingsViewState extends State<SettingsView> {
     });
   }
 
+  Future<void> _importUhdRoute() async {
+    final account = _account;
+    final api = _controller.api;
+    final store = _controller.store;
+    final domains = await api.uhdDomains(account);
+    final saved = await store.routes(account);
+    final choices = domains.entries.where(
+      (item) => !saved.any(
+        (route) =>
+            route.baseUri.host == item.key.host &&
+            supportsUhdAccount(route.baseUri),
+      ),
+    );
+    if (!mounted || _account.key != account.key) return;
+    if (choices.isEmpty) {
+      showMessage(context, '没有可添加的 UHDNow 官方线路');
+      return;
+    }
+    final uri = await showDialog<Uri>(
+      context: context,
+      builder: (context) => SimpleDialog(
+        title: const Text('添加 UHDNow 线路'),
+        children: [
+          for (final (index, item) in choices.indexed)
+            ListTile(
+              autofocus: index == 0,
+              title: Text(item.value),
+              subtitle: Text(item.key.host),
+              onTap: () => Navigator.pop(context, item.key),
+            ),
+          const Padding(
+            padding: EdgeInsets.all(16),
+            child: Text('新线路沿用当前线路的代理设置，验证后保存。当前线路保持不变。'),
+          ),
+        ],
+      ),
+    );
+    if (uri == null || !mounted || _account.key != account.key) return;
+    final server = await api.probe(uri.toString(), proxy: account.route.proxy);
+    if (server.route.baseUri != uri) {
+      throw const EmbyException(EmbyErrorKind.invalidAddress, '线路地址已变化，请手动添加。');
+    }
+    await store.saveRoute(account, server);
+    if (mounted) {
+      setState(() => _routeRevision++);
+      showMessage(context, '已添加 ${uri.host}');
+    }
+  }
+
   Future<void> _logout(EmbyAccount account) async {
     final confirmed = await _confirm(
       '退出 Emby 账号',
@@ -191,6 +242,29 @@ class _SettingsViewState extends State<SettingsView> {
                   ],
                 ),
               ),
+            if (supportsUhdAccount(_account.route.baseUri))
+              ListTile(
+                contentPadding: EdgeInsets.zero,
+                leading: const Icon(Icons.data_usage_rounded),
+                title: const Text('UHDNow 流量与套餐'),
+                subtitle: const Text('查看剩余流量、到期时间和设备上限'),
+                trailing: const Icon(Icons.chevron_right_rounded),
+                onTap: _working
+                    ? null
+                    : () {
+                        final account = _account;
+                        Navigator.of(context).push<void>(
+                          MaterialPageRoute(
+                            builder: (_) => UhdAccountPage(
+                              account: account,
+                              client: _controller.api.uhd,
+                              store: _controller.store,
+                              television: widget.television,
+                            ),
+                          ),
+                        );
+                      },
+              ),
           ],
         ),
         const SizedBox(height: 17),
@@ -211,6 +285,17 @@ class _SettingsViewState extends State<SettingsView> {
           ),
           children: [
             GlobalProxyEntry(television: widget.television),
+            if (supportsUhdAccount(_account.route.baseUri))
+              ListTile(
+                contentPadding: EdgeInsets.zero,
+                leading: const Icon(Icons.alt_route_rounded),
+                title: const Text('获取 UHDNow 官方线路'),
+                subtitle: const Text('从当前账号可用的线路中选择添加'),
+                trailing: const Icon(Icons.chevron_right_rounded),
+                onTap: _working
+                    ? null
+                    : () => _action('添加 UHDNow 线路', _importUhdRoute),
+              ),
             ConnectionRoutes(
               api: _controller.api,
               store: _controller.store,

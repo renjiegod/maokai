@@ -293,6 +293,20 @@ class EmbyStore {
         });
       });
 
+  // Separate, device-local Stream sessions are never exported with Emby.
+  Future<String?> uhdToken(EmbyAccount account) =>
+      _queued(() => _secrets.read(key: 'uhd.stream.${account.key}'));
+
+  Future<void> setUhdToken(EmbyAccount account, String? token) =>
+      _queued(() async {
+        final key = 'uhd.stream.${account.key}';
+        if (token == null) return _secrets.delete(key: key);
+        if (!await _accountExists(account)) {
+          throw const EmbyException(EmbyErrorKind.notFound, '找不到已保存的 Emby 账号。');
+        }
+        await _secrets.write(key: key, value: token);
+      });
+
   Future<void> removeAccount(EmbyAccount account) => _queued(() async {
     final unusedRouteIds = <String>[];
     await _database.transaction(() async {
@@ -338,6 +352,7 @@ class EmbyStore {
       }
     });
     await _secrets.delete(key: _tokenKey(account.serverId, account.userId));
+    await _secrets.delete(key: 'uhd.stream.${account.key}');
     for (final id in unusedRouteIds) {
       await _secrets.delete(key: _proxyKey(account.serverId, id));
     }

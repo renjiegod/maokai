@@ -11,6 +11,7 @@ import 'models.dart';
 import 'query.dart';
 import 'transport.dart';
 import 'uhd.dart';
+import 'uhd_account.dart';
 
 const _catalogFields =
     'Overview,SeriesPrimaryImage,ParentId,MediaSources,DateCreated,'
@@ -30,7 +31,13 @@ class EmbyApi {
   }) : _transport = transport ?? DioEmbyTransport(),
        _diagnostics = diagnostics ?? DiagnosticLog.shared;
 
+  static const _appVersion = String.fromEnvironment(
+    'APP_VERSION',
+    defaultValue: '0.30.1',
+  );
   final EmbyTransport _transport;
+  late final uhd = UhdAccountClient(_transport, _appVersion);
+
   final DiagnosticLog _diagnostics;
   final int maxImageCacheBytes;
   final int maxImageCacheEntries;
@@ -110,6 +117,36 @@ class EmbyApi {
     }
     throw rejected ??
         const EmbyException(EmbyErrorKind.invalidAddress, '找不到 Emby 的服务端接口。');
+  }
+
+  Future<Map<Uri, String>> uhdDomains(EmbyAccount account) {
+    if (!supportsUhdAccount(account.route.baseUri)) {
+      throw const EmbyException(
+        EmbyErrorKind.invalidAddress,
+        '请先选择 UHDNow 官方线路。',
+      );
+    }
+    return _call(account, 'System/Ext/ServerDomains', (response) {
+      final payload = _jsonObject(response);
+      if (payload['ok'] != true || payload['data'] is! List) {
+        throw const EmbyException(
+          EmbyErrorKind.invalidResponse,
+          '暂时无法读取 UHDNow 线路。',
+        );
+      }
+      final domains = <Uri, String>{};
+      for (final item in embyObjects(payload['data'])) {
+        final uri = Uri.tryParse(embyString(item['url']) ?? '');
+        if (uri == null ||
+            !const {'', '/', '/emby', '/emby/'}.contains(uri.path)) {
+          continue;
+        }
+        final base = uri.replace(path: '/emby/');
+        if (!supportsUhdAccount(base)) continue;
+        domains[base] = embyString(item['name']) ?? base.host;
+      }
+      return domains;
+    });
   }
 
   Future<Duration> measureRoute(
@@ -1616,14 +1653,10 @@ class EmbyApi {
   }) {
     final device = Uri.encodeComponent(Platform.operatingSystem);
     final id = Uri.encodeComponent(account?.deviceId ?? deviceId ?? 'unknown');
-    final version = const String.fromEnvironment(
-      'APP_VERSION',
-      defaultValue: '0.30.1',
-    );
     return {
       'X-Emby-Authorization':
           'MediaBrowser Client="Maokai", Device="$device", '
-          'DeviceId="$id", Version="$version"${account == null ? '' : ', UserId="${Uri.encodeComponent(account.userId)}"'}',
+          'DeviceId="$id", Version="$_appVersion"${account == null ? '' : ', UserId="${Uri.encodeComponent(account.userId)}"'}',
       if (account != null) 'X-Emby-Token': account.token,
     };
   }
