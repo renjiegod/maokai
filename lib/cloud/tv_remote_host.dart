@@ -74,13 +74,14 @@ class TvRemoteHost extends ChangeNotifier {
     _scheduleSync();
   }
 
-  void _scheduleSync({bool immediate = false}) {
+  void _scheduleSync() {
     if (_disposed || _syncScheduled) return;
     _syncScheduled = true;
     WidgetsBinding.instance.addPostFrameCallback((_) {
       _syncScheduled = false;
       _refreshScreen();
     });
+    WidgetsBinding.instance.ensureVisualUpdate();
   }
 
   void _refreshScreen() {
@@ -96,7 +97,7 @@ class TvRemoteHost extends ChangeNotifier {
       return const TvScreenState(page: 'locked', title: '应用已锁定');
     }
     final focus = FocusManager.instance.primaryFocus;
-    final editable = _findEditable(focus?.context);
+    final editable = _focusedEditable();
     final secret = editable?.widget.obscureText == true;
     final hint = editable == null ? null : _findInputHint(focus?.context);
     final focusedLabel = editable != null
@@ -170,7 +171,7 @@ class TvRemoteHost extends ChangeNotifier {
           submit: submit,
           searchIfIdle: searchIfIdle,
         );
-        _scheduleSync(immediate: true);
+        _scheduleSync();
         return result;
       case TvRemoteCommand.tvTextAction:
         final action = args['action'];
@@ -178,7 +179,7 @@ class TvRemoteHost extends ChangeNotifier {
           throw const RemoteFailure('输入操作无效。');
         }
         await _applyTextAction(action);
-        _scheduleSync(immediate: true);
+        _scheduleSync();
         return null;
       case TvRemoteCommand.tvNavigate:
         final target = args['target'];
@@ -191,7 +192,7 @@ class TvRemoteHost extends ChangeNotifier {
           throw const RemoteFailure('电视当前不在主界面，无法直接跳转。');
         }
         await navigate(target, query: query is String ? query : null);
-        _scheduleSync(immediate: true);
+        _scheduleSync();
         return null;
       case TvRemoteCommand.tvScreen:
         return _screen.toJson();
@@ -199,6 +200,12 @@ class TvRemoteHost extends ChangeNotifier {
   }
 
   Future<void> _dispatchKey(String key) async {
+    if (key == 'back') {
+      final navigator = navigatorKey.currentState;
+      if (navigator == null) throw const RemoteFailure('电视界面尚未就绪。');
+      await navigator.maybePop();
+      return;
+    }
     if (key == 'home') {
       final navigate = onNavigate;
       if (navigate != null) {
@@ -242,11 +249,6 @@ class TvRemoteHost extends ChangeNotifier {
         final ctx = focus?.context;
         if (ctx != null && ctx.mounted) {
           Actions.maybeInvoke<ActivateIntent>(ctx, const ActivateIntent());
-        }
-      case 'back':
-        final nav = navigatorKey.currentState;
-        if (nav != null) {
-          await nav.maybePop();
         }
       case 'menu':
         final ctx = focus?.context;
@@ -318,7 +320,7 @@ class TvRemoteHost extends ChangeNotifier {
     required bool submit,
     required bool searchIfIdle,
   }) async {
-    final editable = _findEditable(FocusManager.instance.primaryFocus?.context);
+    final editable = _focusedEditable();
     if (editable == null) {
       if (searchIfIdle && text.trim().isNotEmpty && onNavigate != null) {
         await onNavigate!('search', query: text.trim());
@@ -349,7 +351,7 @@ class TvRemoteHost extends ChangeNotifier {
   }
 
   Future<void> _applyTextAction(String action) async {
-    final editable = _findEditable(FocusManager.instance.primaryFocus?.context);
+    final editable = _focusedEditable();
     if (editable == null) {
       if (action == 'submit') {
         await _dispatchKey('select');
@@ -396,31 +398,17 @@ class TvRemoteHost extends ChangeNotifier {
     }
   }
 
-  static EditableTextState? _findEditable(BuildContext? context) {
+  static EditableTextState? _focusedEditable() {
+    final focus = FocusManager.instance.primaryFocus;
+    final context = focus?.context;
     if (context == null || !context.mounted) return null;
-    if (context is StatefulElement && context.state is EditableTextState) {
-      return context.state as EditableTextState;
+    final editable = context.findAncestorStateOfType<EditableTextState>();
+    if (editable == null ||
+        editable.widget.focusNode != focus ||
+        editable.widget.readOnly) {
+      return null;
     }
-    EditableTextState? found;
-    context.visitAncestorElements((element) {
-      if (element is StatefulElement && element.state is EditableTextState) {
-        found = element.state as EditableTextState;
-        return false;
-      }
-      return true;
-    });
-    if (found != null) return found;
-    void searchChild(Element element) {
-      if (found != null) return;
-      if (element is StatefulElement && element.state is EditableTextState) {
-        found = element.state as EditableTextState;
-        return;
-      }
-      element.visitChildElements(searchChild);
-    }
-
-    context.visitChildElements(searchChild);
-    return found;
+    return editable;
   }
 
   static String? _findInputHint(BuildContext? context) {
@@ -442,6 +430,7 @@ class TvRemoteHost extends ChangeNotifier {
   }
 
   static String? _extractFocusLabel(FocusNode? node) {
+    if (node is FocusScopeNode) return null;
     if (node == null) return null;
     final ctx = node.context;
     if (ctx != null && ctx.mounted) {

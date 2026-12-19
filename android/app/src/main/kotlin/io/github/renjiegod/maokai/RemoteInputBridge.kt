@@ -17,7 +17,6 @@ internal fun remoteAndroidKeyCode(name: String): Int? = when (name) {
     "left" -> KeyEvent.KEYCODE_DPAD_LEFT
     "right" -> KeyEvent.KEYCODE_DPAD_RIGHT
     "select", "enter", "ok" -> KeyEvent.KEYCODE_DPAD_CENTER
-    "back" -> KeyEvent.KEYCODE_BACK
     "menu" -> KeyEvent.KEYCODE_MENU
     "playPause" -> KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE
     "play" -> KeyEvent.KEYCODE_MEDIA_PLAY

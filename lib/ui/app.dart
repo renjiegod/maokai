@@ -411,6 +411,14 @@ class _LibraryShellState extends State<_LibraryShell> {
     unawaited(SystemNavigator.pop());
   }
 
+  void _selectFromRemote(int index) {
+    _select(index);
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted && _section == index) _focusActiveNav();
+    });
+    WidgetsBinding.instance.ensureVisualUpdate();
+  }
+
   Future<void> _handleRemoteNavigate(String target, {String? query}) async {
     if (!mounted) throw const RemoteFailure('电视暂时无法切换页面。');
     final navigator = Navigator.of(context);
@@ -422,19 +430,19 @@ class _LibraryShellState extends State<_LibraryShell> {
     navigator.popUntil((route) => route.isFirst);
     switch (target) {
       case 'home':
-        _select(0);
+        _selectFromRemote(0);
       case 'libraries':
-        _select(1);
+        _selectFromRemote(1);
       case 'search':
-        _select(2);
+        _selectFromRemote(2);
         if (query != null && query.trim().isNotEmpty) {
           _remoteSearch.value = null;
           _remoteSearch.value = query.trim();
         }
       case 'favorites':
-        _select(3);
+        _selectFromRemote(3);
       case 'settings':
-        _select(4);
+        _selectFromRemote(4);
       case 'refresh':
         _refreshActivity();
       case 'downloads':

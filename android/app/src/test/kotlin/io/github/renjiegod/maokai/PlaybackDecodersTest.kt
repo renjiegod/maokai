@@ -32,7 +32,7 @@ class PlaybackDecodersTest {
     fun mapsRemoteInputKeyNames() {
         assertEquals(android.view.KeyEvent.KEYCODE_DPAD_UP, remoteAndroidKeyCode("up"))
         assertEquals(android.view.KeyEvent.KEYCODE_DPAD_CENTER, remoteAndroidKeyCode("select"))
-        assertEquals(android.view.KeyEvent.KEYCODE_BACK, remoteAndroidKeyCode("back"))
+        assertNull(remoteAndroidKeyCode("back"))
         assertEquals(android.view.KeyEvent.KEYCODE_MENU, remoteAndroidKeyCode("menu"))
         assertNull(remoteAndroidKeyCode("unknown"))
     }

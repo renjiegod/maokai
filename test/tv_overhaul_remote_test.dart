@@ -359,6 +359,97 @@ void main() {
   });
 
   group('Full mobile-to-TV remote control', () {
+    testWidgets('remote Back respects the current route and its PopScope', (
+      tester,
+    ) async {
+      final navigator = GlobalKey<NavigatorState>();
+      final nativeKeys = <String>[];
+      var locked = false;
+      final host = TvRemoteHost(
+        navigatorKey: navigator,
+        isLocked: () => locked,
+        nativeKeyDispatcher: (key) async {
+          nativeKeys.add(key);
+          return true;
+        },
+      );
+      addTearDown(host.dispose);
+      await tester.pumpWidget(
+        MaterialApp(
+          navigatorKey: navigator,
+          home: const Scaffold(body: Text('首页')),
+        ),
+      );
+      var panelOpen = true;
+      navigator.currentState!.push<void>(
+        MaterialPageRoute(
+          builder: (_) => StatefulBuilder(
+            builder: (context, rebuild) => PopScope<void>(
+              canPop: !panelOpen,
+              onPopInvokedWithResult: (popped, _) {
+                if (!popped) rebuild(() => panelOpen = false);
+              },
+              child: Scaffold(body: Text(panelOpen ? '选集' : '播放')),
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      Future<void> back() async {
+        await host.execute(TvRemoteCommand.tvKey, {'key': 'back'});
+        await tester.pumpAndSettle();
+      }
+
+      locked = true;
+      await expectLater(back(), throwsA(isA<RemoteFailure>()));
+      expect(find.text('选集'), findsOneWidget);
+      locked = false;
+      await back();
+      expect(find.text('播放'), findsOneWidget);
+      await back();
+      expect(find.text('首页'), findsOneWidget);
+      await host.execute(TvRemoteCommand.tvKey, {'key': 'right'});
+      expect(nativeKeys, ['right']);
+    });
+
+    testWidgets('a focus container is not a remote input field', (
+      tester,
+    ) async {
+      final navigator = GlobalKey<NavigatorState>();
+      final container = FocusNode();
+      final field = TextEditingController(text: '原有值');
+      addTearDown(container.dispose);
+      addTearDown(field.dispose);
+      final host = TvRemoteHost(navigatorKey: navigator, isLocked: () => false);
+      addTearDown(host.dispose);
+      await tester.pumpWidget(
+        MaterialApp(
+          navigatorKey: navigator,
+          home: Scaffold(
+            body: Focus(
+              focusNode: container,
+              autofocus: true,
+              child: Offstage(child: TextField(controller: field)),
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(container.hasPrimaryFocus, isTrue);
+      await host.execute(TvRemoteCommand.tvScreen, const {});
+      expect(host.screen.textInput, isFalse);
+      expect(host.screen.textValue, isNull);
+      await expectLater(
+        host.execute(TvRemoteCommand.tvText, {'text': '新值'}),
+        throwsA(isA<RemoteFailure>()),
+      );
+      await expectLater(
+        host.execute(TvRemoteCommand.tvTextAction, {'action': 'clear'}),
+        throwsA(isA<RemoteFailure>()),
+      );
+      expect(field.text, '原有值');
+    });
+
     test('RemoteState round-trips TvScreenState and advanced playback fields', () {
       const original = RemoteState(
         status: RemoteStatus.playing,
@@ -514,6 +605,16 @@ void main() {
         await tester.pumpAndSettle();
         expect(host.screen.page, 'libraries');
         expect(host.screen.section, 1);
+        expect(host.screen.textInput, isFalse);
+        expect(host.screen.focused, '媒体库');
+        final result = await host.execute(TvRemoteCommand.tvText, {
+          'text': '流浪地球',
+          'searchIfIdle': true,
+        });
+        await tester.pumpAndSettle();
+        expect(result?['applied'], 'search');
+        expect(host.screen.page, 'search');
+        expect(field.controller?.text, '流浪地球');
       },
     );
 
