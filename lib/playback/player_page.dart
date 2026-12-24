@@ -566,6 +566,13 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
     return null;
   }
 
+  static const _tvConfirmKeys = [
+    LogicalKeyboardKey.select,
+    LogicalKeyboardKey.enter,
+    LogicalKeyboardKey.numpadEnter,
+    LogicalKeyboardKey.gameButtonA,
+  ];
+
   KeyEventResult _keys(FocusNode node, KeyEvent event) {
     if (event is! KeyDownEvent && event is! KeyRepeatEvent) {
       return KeyEventResult.ignored;
@@ -584,12 +591,27 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
       // The panel and error actions use the arrow keys.
       return KeyEventResult.ignored;
     }
-    if (_tv &&
-        !_controls &&
-        _player.nextPrompt != null &&
-        (key == LogicalKeyboardKey.select || key == LogicalKeyboardKey.enter)) {
-      unawaited(_player.playNext());
-      return KeyEventResult.handled;
+    // After a skip the controls may be visible with focus still on the video.
+    final unfocused = _tv && _shortcutsFocus.hasPrimaryFocus;
+    if (_tv && _tvConfirmKeys.contains(key)) {
+      // A held OK must not activate the play button again after focus moves.
+      if (event is KeyRepeatEvent) return KeyEventResult.handled;
+      if (!_controls && _shownNext != null) {
+        unawaited(_player.playNext());
+        return KeyEventResult.handled;
+      }
+      // A preview can start a frame before the seek bar receives focus.
+      final scrub = _scrub;
+      if (scrub != null && (unfocused || _seekFocus.hasPrimaryFocus)) {
+        _commitSeek(scrub);
+        return KeyEventResult.handled;
+      }
+      if (!_controls || unfocused) {
+        _reveal(focus: true);
+        if (_player.plan != null) unawaited(_player.toggle());
+        return KeyEventResult.handled;
+      }
+      // Let the focused control handle OK.
     }
     if (key == LogicalKeyboardKey.mediaPlayPause ||
         (!_tv &&
@@ -609,11 +631,6 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
       unawaited(_danmaku.setEnabled(!_danmaku.enabled));
       return KeyEventResult.handled;
     }
-    // With the controls up but none of them focused, such as after a skip,
-    // the remote would have nowhere to go: left and right go on seeking,
-    // and the other keys move onto play/pause.
-    final unfocused =
-        _tv && identical(FocusManager.instance.primaryFocus, _shortcutsFocus);
     if ((!_controls || _desktop || unfocused) &&
         (key == LogicalKeyboardKey.arrowLeft ||
             key == LogicalKeyboardKey.arrowRight)) {
@@ -1164,14 +1181,6 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
       },
       onKeyEvent: (_, event) {
         final key = event.logicalKey;
-        final scrub = _scrub;
-        if (scrub != null &&
-            event is KeyDownEvent &&
-            (key == LogicalKeyboardKey.select ||
-                key == LogicalKeyboardKey.enter)) {
-          _commitSeek(scrub);
-          return KeyEventResult.handled;
-        }
         if (key != LogicalKeyboardKey.arrowLeft &&
             key != LogicalKeyboardKey.arrowRight) {
           return KeyEventResult.ignored;

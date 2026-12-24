@@ -518,6 +518,121 @@ void main() {
     );
   });
 
+  group('TV player OK', () {
+    late _Engine engine;
+
+    Future<void> start(WidgetTester tester) async {
+      engine = _Engine();
+      final app = AppController(EmbyApi(transport: _Transport()), _Store())
+        ..account = account
+        ..accounts = [account];
+      addTearDown(app.dispose);
+      final first = episode(1, chapters: chapters);
+      await tester.pumpWidget(
+        MaterialApp(
+          home: PlayerPage(
+            television: true,
+            controller: app,
+            account: account,
+            item: first,
+            queue: [first, episode(2)],
+            originalOnly: true,
+            resume: false,
+            engine: engine,
+          ),
+        ),
+      );
+      await tester.pump();
+      engine.emit(EngineState.playing);
+      await tester.pump();
+      await tester.pump(const Duration(seconds: 10));
+      await tester.pumpAndSettle();
+      expect(find.byTooltip('暂停'), findsNothing);
+    }
+
+    testWidgets('one press pauses with controls hidden, another resumes', (
+      tester,
+    ) async {
+      await start(tester);
+      await tester.sendKeyDownEvent(LogicalKeyboardKey.select);
+      await tester.pumpAndSettle();
+      expect(engine.pauses, 1);
+      engine.emit(EngineState.paused);
+      await tester.pumpAndSettle();
+      expect(find.byTooltip('播放'), findsOneWidget);
+
+      // Repeats reach the newly focused play button while OK is held.
+      await tester.sendKeyRepeatEvent(LogicalKeyboardKey.select);
+      await tester.sendKeyUpEvent(LogicalKeyboardKey.select);
+      await tester.pumpAndSettle();
+      expect(engine.plays, 0);
+      await tester.sendKeyEvent(LogicalKeyboardKey.select);
+      await tester.pumpAndSettle();
+      expect(engine.plays, 1);
+      await tester.pumpWidget(const SizedBox.shrink());
+    });
+
+    testWidgets('Enter pauses after a skip with no button focused', (
+      tester,
+    ) async {
+      await start(tester);
+      await tester.sendKeyEvent(LogicalKeyboardKey.arrowRight);
+      await tester.pumpAndSettle();
+      expect(engine.seeks, [const Duration(seconds: 10)]);
+      await tester.sendKeyEvent(LogicalKeyboardKey.enter);
+      await tester.pumpAndSettle();
+      expect(engine.pauses, 1);
+      await tester.pumpWidget(const SizedBox.shrink());
+    });
+
+    testWidgets('a focused button still receives OK', (tester) async {
+      await start(tester);
+      await tester.sendKeyEvent(LogicalKeyboardKey.arrowUp);
+      await tester.pumpAndSettle();
+      expect(engine.pauses, 0);
+      Focus.of(tester.element(find.byIcon(Icons.forward_10_rounded)))
+          .requestFocus();
+      await tester.pumpAndSettle();
+      await tester.sendKeyEvent(LogicalKeyboardKey.select);
+      await tester.pumpAndSettle();
+      expect(engine.seeks, [const Duration(seconds: 10)]);
+      expect(engine.pauses, 0);
+      await tester.pumpWidget(const SizedBox.shrink());
+    });
+
+    testWidgets('OK confirms a seek preview without pausing', (tester) async {
+      await start(tester);
+      await tester.sendKeyEvent(LogicalKeyboardKey.arrowUp);
+      await tester.pumpAndSettle();
+      await tester.sendKeyEvent(LogicalKeyboardKey.arrowUp);
+      await tester.pumpAndSettle();
+      await tester.sendKeyDownEvent(LogicalKeyboardKey.arrowRight);
+      await tester.pump();
+      expect(engine.seeks, isEmpty);
+      await tester.sendKeyEvent(LogicalKeyboardKey.select);
+      await tester.pump();
+      expect(engine.seeks, [const Duration(seconds: 10)]);
+      expect(engine.pauses, 0);
+      await tester.sendKeyUpEvent(LogicalKeyboardKey.arrowRight);
+      await tester.pumpWidget(const SizedBox.shrink());
+    });
+
+    testWidgets('the next episode prompt keeps priority', (tester) async {
+      await start(tester);
+      engine.emit(
+        EngineState.playing,
+        position: const Duration(minutes: 23, seconds: 45),
+      );
+      await tester.pumpAndSettle();
+      expect(find.byType(NextEpisodeCard), findsOneWidget);
+      await tester.sendKeyEvent(LogicalKeyboardKey.select);
+      await tester.pump();
+      expect(engine.opens.last.url.path, '/emby/Videos/episode-2/stream');
+      expect(engine.pauses, 0);
+      await tester.pumpWidget(const SizedBox.shrink());
+    });
+  });
+
   testWidgets('the player opens chapters and the subtitle timeline', (
     tester,
   ) async {
@@ -927,19 +1042,7 @@ class _Harness {
     EngineState state, {
     Duration position = Duration.zero,
     List<PlayerTrack> subtitles = const [],
-  }) {
-    engine.events.add(
-      PlayerSnapshot(
-        generation: engine.opens.last.generation,
-        state: state,
-        position: position,
-        duration: const Duration(minutes: 24),
-        seekable: true,
-        firstFrame: true,
-        subtitleTracks: subtitles,
-      ),
-    );
-  }
+  }) => engine.emit(state, position: position, subtitles: subtitles);
 
   Future<void> close() async {
     await controller.close();
@@ -965,6 +1068,24 @@ class _Engine extends PlayerEngine {
   final fits = <VideoFit>[];
   int pauses = 0;
   int plays = 0;
+
+  void emit(
+    EngineState state, {
+    Duration position = Duration.zero,
+    List<PlayerTrack> subtitles = const [],
+  }) {
+    events.add(
+      PlayerSnapshot(
+        generation: opens.last.generation,
+        state: state,
+        position: position,
+        duration: const Duration(minutes: 24),
+        seekable: true,
+        firstFrame: true,
+        subtitleTracks: subtitles,
+      ),
+    );
+  }
 
   @override
   Stream<PlayerSnapshot> get snapshots => events.stream;
