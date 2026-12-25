@@ -740,6 +740,85 @@ void main() {
   );
 
   testWidgets(
+    'search field keeps focus and editable state when the keyboard shrinks the viewport',
+    (tester) async {
+      for (final scenario in [
+        (television: false, size: const Size(390, 760), keyboard: 360.0),
+        (television: true, size: const Size(960, 540), keyboard: 240.0),
+      ]) {
+        tester.view.devicePixelRatio = 1;
+        tester.view.physicalSize = scenario.size;
+        tester.view.viewInsets = FakeViewPadding.zero;
+        addTearDown(tester.view.resetDevicePixelRatio);
+        addTearDown(tester.view.resetPhysicalSize);
+        addTearDown(tester.view.resetViewInsets);
+
+        final api = _Api();
+        final controller = _controller(api, accounts: [home, friend]);
+        addTearDown(controller.dispose);
+        final scope = BrowseScope(
+          controller: controller,
+          account: home,
+          television: scenario.television,
+        );
+        await tester.pumpWidget(
+          MaterialApp(
+            home: Scaffold(
+              body: SearchView(
+                key: ValueKey(scenario.television),
+                scope: scope,
+                revision: 0,
+              ),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        final field = find.byType(TextField);
+        await tester.tap(field);
+        await tester.pumpAndSettle();
+        final editable = tester.state<EditableTextState>(
+          find.byType(EditableText),
+        );
+        expect(editable.widget.focusNode.hasFocus, isTrue);
+
+        // Keyboard opens and shrinks height below the 440 compact threshold.
+        tester.view.viewInsets = FakeViewPadding(bottom: scenario.keyboard);
+        await tester.pumpAndSettle();
+        expect(
+          tester.state<EditableTextState>(find.byType(EditableText)),
+          same(editable),
+        );
+        expect(editable.widget.focusNode.hasFocus, isTrue);
+        tester.testTextInput.enterText('星际');
+        await tester.pump();
+        expect(find.text('星际'), findsOneWidget);
+
+        // Even an extreme height drop below 180 and dismissing the keyboard
+        // keep the same text field instance alive.
+        tester.view.viewInsets = FakeViewPadding(
+          bottom: scenario.size.height - 160,
+        );
+        await tester.pumpAndSettle();
+        expect(
+          tester.state<EditableTextState>(find.byType(EditableText)),
+          same(editable),
+        );
+        expect(editable.widget.focusNode.hasFocus, isTrue);
+
+        tester.view.viewInsets = FakeViewPadding.zero;
+        await tester.pumpAndSettle();
+        expect(
+          tester.state<EditableTextState>(find.byType(EditableText)),
+          same(editable),
+        );
+        expect(editable.widget.focusNode.hasFocus, isTrue);
+        expect(tester.takeException(), isNull);
+      }
+    },
+  );
+
+  testWidgets(
     'personal favorites merge by title, isolate IDs and open with the selected login',
     (tester) async {
       _desktop(tester);

@@ -51,6 +51,7 @@ class SearchView extends StatefulWidget {
 
 class _SearchViewState extends State<SearchView> {
   final _field = TextEditingController();
+  final _fieldFocus = FocusNode();
   Timer? _timer;
   String _query = '';
   SearchKind _kind = SearchKind.all;
@@ -104,6 +105,7 @@ class _SearchViewState extends State<SearchView> {
     widget.remoteQuery?.removeListener(_onRemoteQuery);
     _timer?.cancel();
     _field.dispose();
+    _fieldFocus.dispose();
     super.dispose();
   }
 
@@ -213,16 +215,21 @@ class _SearchViewState extends State<SearchView> {
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
-                  if (!short) ...[
-                    const PageHeading(title: '搜索'),
-                    const SizedBox(height: 17),
-                  ],
+                  if (short)
+                    const SizedBox.shrink()
+                  else
+                    const Padding(
+                      padding: EdgeInsets.only(bottom: 17),
+                      child: PageHeading(title: '搜索'),
+                    ),
                   ConstrainedBox(
+                    key: const ValueKey('search-field'),
                     constraints: const BoxConstraints(maxWidth: 560),
                     child: DpadTextField.tv(
                       enabled: _scope.television,
                       child: TextField(
                         controller: _field,
+                        focusNode: _fieldFocus,
                         textInputAction: TextInputAction.search,
                         onChanged: _change,
                         onSubmitted: (value) =>
