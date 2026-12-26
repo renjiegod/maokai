@@ -131,10 +131,36 @@ void main() {
         retry(failure('PlatformException', {'stage': 'open_engine'})),
         PlayerKernel.mpv,
       );
+      expect(
+        retry(
+          failure('playback_stalled', {
+            'stage': 'engine_event',
+            'engineCode': 'ERROR_CODE_TIMEOUT',
+            'reason': 'stuck_playing_no_progress',
+          }),
+        ),
+        PlayerKernel.mpv,
+      );
+      expect(
+        android.canRetryMpvSoftware(
+          PlayerKernel.exoplayer,
+          failure('playback_stalled', {
+            'stage': 'engine_event',
+            'engineCode': 'ERROR_CODE_TIMEOUT',
+            'reason': 'stuck_playing_no_progress',
+          }),
+        ),
+        isTrue,
+      );
       for (final other in [
         failure('network_timeout', {
           'stage': 'engine_event',
           'engineCode': 'ERROR_CODE_IO_NETWORK_CONNECTION_TIMEOUT',
+        }),
+        failure('playback_stalled', {
+          'stage': 'engine_event',
+          'engineCode': 'ERROR_CODE_TIMEOUT',
+          'reason': 'stuck_buffering_no_progress',
         }),
         failure('http_404', {'stage': 'engine_event'}),
         failure('startup_timeout', {'stage': 'first_frame'}),
@@ -847,6 +873,138 @@ void main() {
         reopened.dispose();
       },
     );
+
+    test('recovers ExoPlayer playing stalls to compatible mpv without blaming buffering stalls', () async {
+      final transport = _Transport();
+      final item = episode(3);
+      final initial = _Engine();
+      final copy = _Engine();
+      final player = PlaybackController(
+        account: account,
+        item: item,
+        queue: [item],
+        api: EmbyApi(transport: transport),
+        store: _Store(),
+        engine: initial,
+        originalOnly: true,
+        bitrate: null,
+        createDecoder: (mode) {
+          expect(mode, DecoderRecoveryMode.compatible);
+          return copy;
+        },
+      );
+      await player.begin(resume: false, sourceId: 'source');
+      final gen = initial.opens.single.generation;
+      initial.events.add(
+        PlayerSnapshot(
+          generation: gen,
+          state: EngineState.playing,
+          firstFrame: true,
+          position: const Duration(milliseconds: 6784),
+          buffered: const Duration(milliseconds: 7074),
+        ),
+      );
+      await Future<void>.delayed(Duration.zero);
+
+      initial.events.add(
+        PlayerSnapshot(
+          generation: gen,
+          state: EngineState.error,
+          firstFrame: true,
+          position: const Duration(milliseconds: 6784),
+          buffered: const Duration(milliseconds: 6784),
+          errorCode: 'playback_stalled',
+          errorDetails: nativeDiagnosticDetails({
+            'nativeStage': 'media3',
+            'engineCode': 'ERROR_CODE_TIMEOUT',
+            'engineCodeNumber': 1003,
+            'reason': 'stuck_playing_no_progress',
+          }),
+        ),
+      );
+      await Future<void>.delayed(Duration.zero);
+
+      expect(player.error, isNull);
+      expect(copy.opens, hasLength(1));
+      expect(copy.opens.single.position, const Duration(milliseconds: 6784));
+      expect(player.originalMediaFailure?.code, 'playback_stalled');
+      expect(
+        player.originalMediaFailure?.context['reason'],
+        'stuck_playing_no_progress',
+      );
+      await player.close();
+      player.dispose();
+
+      final bufferingEngine = _Engine();
+      var decoderCalls = 0;
+      final bufferingPlayer = PlaybackController(
+        account: account,
+        item: item,
+        queue: [item],
+        api: EmbyApi(transport: transport),
+        store: _Store(),
+        engine: bufferingEngine,
+        originalOnly: true,
+        bitrate: null,
+        createDecoder: (_) {
+          decoderCalls++;
+          return _Engine();
+        },
+      );
+      await bufferingPlayer.begin(resume: false, sourceId: 'source');
+      bufferingEngine.events.add(
+        PlayerSnapshot(
+          generation: bufferingEngine.opens.single.generation,
+          state: EngineState.error,
+          errorCode: 'playback_stalled',
+          errorDetails: nativeDiagnosticDetails({
+            'nativeStage': 'media3',
+            'engineCode': 'ERROR_CODE_TIMEOUT',
+            'engineCodeNumber': 1003,
+            'reason': 'stuck_buffering_no_progress',
+          }),
+        ),
+      );
+      await Future<void>.delayed(Duration.zero);
+
+      expect(decoderCalls, 0);
+      expect(bufferingPlayer.error?.code, 'playback_stalled');
+      expect(
+        bufferingPlayer.error?.context['reason'],
+        'stuck_buffering_no_progress',
+      );
+      await bufferingPlayer.close();
+      bufferingPlayer.dispose();
+    });
+
+    test('preserves stuck reason and normalizes MIME audio/video codecs in diagnostic uploads', () {
+      final details = nativeDiagnosticDetails({
+        'nativeStage': 'media3',
+        'engineCode': 'ERROR_CODE_TIMEOUT',
+        'engineCodeNumber': 1003,
+        'reason': 'stuck_playing_no_progress',
+      });
+      expect(details['reason'], 'stuck_playing_no_progress');
+
+      final payload = diagnosticPayload({
+        'eventId': '276eb679-52f9-4b3f-b42f-b6062af709aa',
+        'id': 'e963d4ba-1e5c-4765-aa67-84af28715057',
+        'time': '2026-12-26T13:54:30.245Z',
+        'version': '0.32.4',
+        'level': 'error',
+        'code': 'playback_stalled',
+        'context': {
+          ...details,
+          'audioCodec': 'audio/eac3',
+          'videoCodec': 'video/avc',
+        },
+      });
+      expect(payload, isNotNull);
+      final context = payload!['context'] as Map<String, Object?>;
+      expect(context['reason'], 'stuck_playing_no_progress');
+      expect(context['audioCodec'], 'audio.eac3');
+      expect(context['videoCodec'], 'video.avc');
+    });
   });
 
   group('kernel handoff', () {

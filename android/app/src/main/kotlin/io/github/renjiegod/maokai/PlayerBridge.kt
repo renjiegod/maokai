@@ -22,6 +22,7 @@ import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
 import androidx.media3.common.TrackSelectionOverride
 import androidx.media3.common.Tracks
+import androidx.media3.common.util.StuckPlayerException
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.datasource.DataSource
 import androidx.media3.datasource.DefaultDataSource
@@ -316,6 +317,7 @@ internal class PlayerBridge(
         private var preferredAudioId: String? = null
         private var preferredSubtitleId: String? = null
         private var audioCodec: String? = null
+        private var audioMimeType: String? = null
         private var videoCodec: String? = null
         private var videoWidth: Int? = null
         private var videoHeight: Int? = null
@@ -385,6 +387,7 @@ internal class PlayerBridge(
             droppedFrames = 0
             videoCodec = null
             audioCodec = null
+            audioMimeType = null
             videoWidth = null
             videoHeight = null
             videoDecoder = null
@@ -435,7 +438,8 @@ internal class PlayerBridge(
                 override fun onPlayerError(failure: PlaybackException) {
                     if (player !== current) return
                     val next = failure.recovery(
-                        activity, retry != null, current.isTunnelingEnabled, preferFfmpeg, videoDecoder,
+                        activity, retry != null, current.isTunnelingEnabled, preferFfmpeg,
+                        videoDecoder, audioMimeType, audioDecoder,
                     )
                     if (next != null && !retryPending) {
                         // Never release the player inside its own listener dispatch.
@@ -458,12 +462,14 @@ internal class PlayerBridge(
                     val causes = generateSequence(failure as Throwable) { it.cause }.take(12).toList()
                     val status = causes.filterIsInstance<HttpDataSource.InvalidResponseCodeException>()
                         .firstOrNull()?.responseCode
+                    val stuck = causes.filterIsInstance<StuckPlayerException>().firstOrNull()
                     error = describePlaybackError(failure, route, causes, status)
                     errorDetails = buildMap {
                         putAll(failure.diagnosticDetails("media3"))
                         put("engineCode", failure.errorCodeName)
                         put("engineCodeNumber", failure.errorCode)
                         failure.component()?.let { put("component", it) }
+                        if (stuck != null) put("reason", stuckReason(stuck.stuckType))
                         val httpStatus = status ?: 407.takeIf { error?.code == "proxy_auth" }
                         if (httpStatus != null) put("httpStatus", httpStatus)
                     }
@@ -518,6 +524,7 @@ internal class PlayerBridge(
                 ) {
                     if (player !== current) return
                     audioCodec = format.codecs ?: format.sampleMimeType
+                    audioMimeType = format.sampleMimeType
                 }
             })
             view?.player = current
@@ -729,6 +736,12 @@ internal class PlayerBridge(
             PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_FAILED,
             PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_TIMEOUT,
             PlaybackException.ERROR_CODE_IO_UNSPECIFIED -> networkProblem(error, route)
+            PlaybackException.ERROR_CODE_TIMEOUT ->
+                if (causes.any { it is StuckPlayerException }) {
+                    NetworkProblem("playback_stalled", "播放进度长时间没有变化")
+                } else {
+                    NetworkProblem("playback", "播放失败（" + error.errorCodeName + "）")
+                }
             else -> {
                 if (causes.any { it is RouteFailure || it is javax.net.ssl.SSLException }) {
                     networkProblem(error, route)

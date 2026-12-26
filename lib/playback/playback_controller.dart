@@ -547,8 +547,15 @@ class PlaybackController extends ChangeNotifier {
     'proxy_tunnel' => true,
     'server' ||
     'http_error' => const {408, 502, 503, 504}.contains(failure.statusCode),
-    'startup_timeout' || 'playback_stalled' =>
+    'startup_timeout' =>
       snapshot.buffered <= snapshot.position + const Duration(seconds: 1),
+    'playback_stalled' =>
+      !const {
+            'stuck_playing_no_progress',
+            'stuck_playing_not_ending',
+            'stuck_suppressed',
+          }.contains(failure.context['reason']) &&
+          snapshot.buffered <= snapshot.position + const Duration(seconds: 1),
     _ => false,
   };
 
@@ -1485,10 +1492,18 @@ class PlaybackController extends ChangeNotifier {
       direct == null &&
       _proxyConnection != ProxyConnection.reconnecting;
 
-  bool _tryCompatible(String code) =>
+  static bool _isPlayingStuck(String code, Map<String, Object?> context) =>
+      code == 'playback_stalled' &&
+      const {
+        'stuck_playing_no_progress',
+        'stuck_playing_not_ending',
+      }.contains(context['reason']);
+
+  bool _tryCompatible(String code, [Map<String, Object?> context = const {}]) =>
       _autoRecoveryAvailable &&
       _mode == null &&
-      const {'decode', 'unsupported_format'}.contains(code) &&
+      (const {'decode', 'unsupported_format'}.contains(code) ||
+          _isPlayingStuck(code, context)) &&
       !_forced &&
       plan != null &&
       plan?.mode != DeliveryMode.transcode &&
@@ -1529,7 +1544,7 @@ class PlaybackController extends ChangeNotifier {
     final cachedFailed =
         mode != null && _remembered == mode && (failedMode || compatibleFailed);
     if (cachedFailed) _forgetDecoder(mode);
-    if (_tryCompatible(failure.code)) {
+    if (_tryCompatible(failure.code, failure.context)) {
       _originalMediaFailure ??= failure;
       _retryDecoder(DecoderRecoveryMode.compatible);
       return true;
@@ -1581,7 +1596,7 @@ class PlaybackController extends ChangeNotifier {
         const {'network', 'network_timeout'}.contains(code);
     final retryTranscode =
         !originalOnly &&
-        !_tryCompatible(code) &&
+        !_tryCompatible(code, context) &&
         !_attemptedModes.contains(DecoderRecoveryMode.transcode) &&
         _mode?.usesOriginal != true &&
         item.id != _originalRetryItemId &&
@@ -1589,11 +1604,12 @@ class PlaybackController extends ChangeNotifier {
         _directAttempt == null &&
         !_forced &&
         active?.mode != DeliveryMode.transcode &&
-        const {
-          'unsupported_format',
-          'decode',
-          'startup_timeout',
-        }.contains(code);
+        (const {
+              'unsupported_format',
+              'decode',
+              'startup_timeout',
+            }.contains(code) ||
+            _isPlayingStuck(code, context));
     final directSource = _directAttempt != null;
     final failure = DiagnosticLog.shared.record(
       id: _diagnosticId,

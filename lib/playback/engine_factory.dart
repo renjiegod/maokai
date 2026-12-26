@@ -74,12 +74,14 @@ class PlayerEngines {
   bool canRetryMpvSoftware(PlayerKernel? kernel, AppDiagnostic? failure) =>
       android &&
       kernel == PlayerKernel.exoplayer &&
-      const {'decode', 'unsupported_format'}.contains(failure?.code);
+      (const {'decode', 'unsupported_format'}.contains(failure?.code) ||
+          isPlayingStuckFailure(failure));
 
   /// Whether the engine failed on the media itself rather than on reaching
   /// it: an unsupported or broken format, or a decoder or audio output error.
   static bool isMediaFailure(AppDiagnostic failure) {
-    if (const {'unsupported_format', 'decode'}.contains(failure.code)) {
+    if (const {'unsupported_format', 'decode'}.contains(failure.code) ||
+        isPlayingStuckFailure(failure)) {
       return true;
     }
     return switch (failure.context) {
@@ -89,6 +91,16 @@ class PlayerEngines {
       _ => false,
     };
   }
+
+  /// Whether a stall happened while actively playing rather than buffering.
+  static bool isPlayingStuckReason(Object? reason) => const {
+    'stuck_playing_no_progress',
+    'stuck_playing_not_ending',
+  }.contains(reason);
+
+  static bool isPlayingStuckFailure(AppDiagnostic? failure) =>
+      failure?.code == 'playback_stalled' &&
+      isPlayingStuckReason(failure?.context['reason']);
 
   static final _mediaErrors = RegExp(
     r'^ERROR_CODE_(DECOD|AUDIO_TRACK_|PARSING_|VIDEO_FRAME_PROCESS)',

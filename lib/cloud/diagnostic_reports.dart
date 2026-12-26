@@ -358,9 +358,7 @@ Map<String, Object?>? diagnosticPayload(Map<String, Object?> entry) {
       'httpStatus': status,
     'context': {
       for (final key in _identifiers)
-        if (details[key] case final String value
-            when _identifier.hasMatch(value))
-          key: value,
+        key: ?_diagnosticIdentifierValue(key, details[key]),
       for (final key in _numbers)
         if (details[key] case final int value when value.abs() <= 1 << 53)
           key: value,
@@ -371,4 +369,13 @@ Map<String, Object?>? diagnosticPayload(Map<String, Object?> entry) {
           if (_frame.firstMatch(line)?.group(1) case final String frame) frame,
       ],
   };
+}
+
+String? _diagnosticIdentifierValue(String key, Object? raw) {
+  if (raw is! String) return null;
+  final normalized =
+      (key == 'audioCodec' || key == 'videoCodec') && raw.contains('/')
+      ? raw.replaceAll('/', '.')
+      : raw;
+  return _identifier.hasMatch(normalized) ? normalized : null;
 }

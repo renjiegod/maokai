@@ -1,5 +1,6 @@
 package io.github.renjiegod.maokai
 
+import androidx.media3.common.util.StuckPlayerException
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Test
@@ -14,6 +15,40 @@ class PlaybackDecodersTest {
         assertNull(decoderRetry(4003, "video", false, false, true, false))
         assertNull(decoderRetry(4003, null, false, false, true, true))
         assertNull(decoderRetry(2004, "audio", true, false, true, true))
+    }
+
+    @Test
+    fun mapsStuckReasonsAndRetriesPlayingStallsOnce() {
+        assertEquals("stuck_buffering_not_loading", stuckReason(StuckPlayerException.STUCK_BUFFERING_NOT_LOADING))
+        assertEquals("stuck_buffering_no_progress", stuckReason(StuckPlayerException.STUCK_BUFFERING_NO_PROGRESS))
+        assertEquals("stuck_playing_no_progress", stuckReason(StuckPlayerException.STUCK_PLAYING_NO_PROGRESS))
+        assertEquals("stuck_playing_not_ending", stuckReason(StuckPlayerException.STUCK_PLAYING_NOT_ENDING))
+        assertEquals("stuck_suppressed", stuckReason(StuckPlayerException.STUCK_SUPPRESSED))
+
+        assertEquals(
+            DecoderRetry.NORMAL_OUTPUT,
+            stuckRetry(StuckPlayerException.STUCK_PLAYING_NO_PROGRESS, tunneling = true, tried = false, canDecodeAudio = true),
+        )
+        assertEquals(
+            DecoderRetry.FFMPEG_AUDIO,
+            stuckRetry(StuckPlayerException.STUCK_PLAYING_NO_PROGRESS, tunneling = false, tried = false, canDecodeAudio = true),
+        )
+        assertEquals(
+            DecoderRetry.FFMPEG_AUDIO,
+            stuckRetry(StuckPlayerException.STUCK_PLAYING_NOT_ENDING, tunneling = false, tried = false, canDecodeAudio = true),
+        )
+        assertNull(
+            stuckRetry(StuckPlayerException.STUCK_PLAYING_NO_PROGRESS, tunneling = false, tried = true, canDecodeAudio = true),
+        )
+        assertNull(
+            stuckRetry(StuckPlayerException.STUCK_PLAYING_NO_PROGRESS, tunneling = false, tried = false, canDecodeAudio = false),
+        )
+        assertNull(
+            stuckRetry(StuckPlayerException.STUCK_BUFFERING_NO_PROGRESS, tunneling = true, tried = false, canDecodeAudio = true),
+        )
+        assertNull(
+            stuckRetry(StuckPlayerException.STUCK_SUPPRESSED, tunneling = true, tried = false, canDecodeAudio = true),
+        )
     }
 
     @Test

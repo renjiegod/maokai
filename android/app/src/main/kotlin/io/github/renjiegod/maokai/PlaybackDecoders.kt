@@ -9,6 +9,7 @@ import androidx.media3.common.C
 import androidx.media3.common.Format
 import androidx.media3.common.MimeTypes
 import androidx.media3.common.PlaybackException
+import androidx.media3.common.util.StuckPlayerException
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.decoder.ffmpeg.FfmpegLibrary
 import androidx.media3.exoplayer.DefaultLoadControl
@@ -22,6 +23,32 @@ import androidx.media3.exoplayer.video.MediaCodecVideoRenderer
 import androidx.media3.exoplayer.video.VideoRendererEventListener
 
 internal enum class DecoderRetry { NORMAL_OUTPUT, FFMPEG_AUDIO, OTHER_VIDEO }
+
+internal fun stuckReason(stuckType: Int): String = when (stuckType) {
+    StuckPlayerException.STUCK_BUFFERING_NOT_LOADING -> "stuck_buffering_not_loading"
+    StuckPlayerException.STUCK_BUFFERING_NO_PROGRESS -> "stuck_buffering_no_progress"
+    StuckPlayerException.STUCK_PLAYING_NO_PROGRESS -> "stuck_playing_no_progress"
+    StuckPlayerException.STUCK_PLAYING_NOT_ENDING -> "stuck_playing_not_ending"
+    StuckPlayerException.STUCK_SUPPRESSED -> "stuck_suppressed"
+    else -> "stuck_unknown"
+}
+
+internal fun stuckRetry(
+    stuckType: Int,
+    tunneling: Boolean,
+    tried: Boolean,
+    canDecodeAudio: Boolean,
+): DecoderRetry? {
+    if (tried || stuckType !in setOf(
+            StuckPlayerException.STUCK_PLAYING_NO_PROGRESS,
+            StuckPlayerException.STUCK_PLAYING_NOT_ENDING,
+        )) return null
+    return when {
+        tunneling -> DecoderRetry.NORMAL_OUTPUT
+        canDecodeAudio -> DecoderRetry.FFMPEG_AUDIO
+        else -> null
+    }
+}
 
 internal fun decoderRetry(
     code: Int,
@@ -65,9 +92,23 @@ internal fun PlaybackException.recovery(
     tunneling: Boolean,
     preferFfmpeg: Boolean,
     failedVideoDecoder: String?,
+    audioMime: String? = null,
+    audioDecoder: String? = null,
 ): DecoderRetry? {
+    if (tried) return null
+    if (errorCode == PlaybackException.ERROR_CODE_TIMEOUT) {
+        val stuck = generateSequence(this as Throwable) { it.cause }
+            .take(12)
+            .filterIsInstance<StuckPlayerException>()
+            .firstOrNull() ?: return null
+        val canDecodeAudio = !preferFfmpeg &&
+            audioDecoder != "FfmpegAudioRenderer" &&
+            audioMime != null &&
+            FfmpegLibrary.supportsFormat(audioMime)
+        return stuckRetry(stuck.stuckType, tunneling, tried, canDecodeAudio)
+    }
     val exo = this as? ExoPlaybackException ?: return null
-    if (tried || exo.type != ExoPlaybackException.TYPE_RENDERER) return null
+    if (exo.type != ExoPlaybackException.TYPE_RENDERER) return null
     val format = exo.rendererFormat
     val mime = format?.sampleMimeType
     val component = component()
